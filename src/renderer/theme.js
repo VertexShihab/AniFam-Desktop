@@ -1,0 +1,50 @@
+// Loaded before app.js so the palette is already on <html> by the time anything
+// paints. Two values are in play and they are not the same one: the *preference*
+// is what was chosen (auto, dark, light) and the *theme* is what that resolves to
+// right now. Only the resolved value reaches the DOM, which is what keeps the
+// stylesheet down to two palettes instead of three.
+
+const KEY = "anifam.theme";
+export const THEMES = ["auto", "dark", "light"];
+
+const listeners = new Set();
+
+let preference = localStorage.getItem(KEY);
+if (!THEMES.includes(preference)) preference = "auto";
+
+const system = window.matchMedia("(prefers-color-scheme: light)");
+
+/** The chosen option: "auto", "dark" or "light". */
+export const getTheme = () => preference;
+
+/** What the choice currently resolves to: "dark" or "light". */
+export const resolvedTheme = () => (preference === "auto" ? (system.matches ? "light" : "dark") : preference);
+
+export function onThemeChange(fn) {
+  listeners.add(fn);
+  return () => listeners.delete(fn);
+}
+
+function paint() {
+  const theme = resolvedTheme();
+  document.documentElement.dataset.theme = theme;
+  // The window behind the page is painted by the main process, so a light page
+  // over a dark frame shows dark bands while the window is resized.
+  window.desktop?.setTheme?.(theme);
+  for (const fn of listeners) fn(theme);
+}
+
+export function setTheme(next) {
+  if (!THEMES.includes(next) || next === preference) return;
+  preference = next;
+  localStorage.setItem(KEY, next);
+  paint();
+}
+
+// While the choice is Auto the OS can flip underneath us, and the page has to
+// follow it then and there rather than at the next start.
+system.addEventListener("change", () => {
+  if (preference === "auto") paint();
+});
+
+paint();

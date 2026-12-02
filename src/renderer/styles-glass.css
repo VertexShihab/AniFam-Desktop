@@ -1,0 +1,729 @@
+/* ==========================================================================
+   AniFam — Glass redesign (styles-glass.css)
+   Loaded AFTER styles.css, so everything here is an override, not a fork.
+   Design sources (apple-design skill):
+   - liquid-glass.md: glass ONLY on the functional layer (sidebar + top bar).
+     Content stays opaque. Regular variant: blur 20-40px, fill 60-80%,
+     saturation boost ~1.2-1.5x, hairline highlight, scroll-edge fade.
+   - sidebars.md: at most two levels, hideable, no critical action at the
+     bottom, content extends beneath the sidebar.
+   - dark-mode.md: semantic colours, 4.5:1 contrast, soften whites.
+   - color.md › Liquid Glass color: glass has no inherent colour; colour is
+     applied sparingly. Labels stay monochrome over colourful glass.
+   - motion.md: motion purposeful, brief, cancellable; honour reduced motion.
+   Round 4 (2026-12-02): the theme is the REAL ytm-rs v0.4.0 app's own,
+   sampled off the running build (signed out) and the user's signed-in
+   screenshots. Static: near-black plum #0c0a0e with a faint #1e0517
+   glow at the top, sidebar darker than the page (#0e040f), active nav a
+   muted #342932 pill with white text, accent the logo red #ff3048.
+   Playing: the blurred poster cover tints the whole page (24% wash),
+   so a pink poster lands the page centre at #3c0731, and only the
+   playing episode's title goes pink #dc0da5. The player and the detail
+   hero pin their own dark variables (styles.css), so video and key art
+   are never washed out.
+   ========================================================================== */
+
+/* Round 4 (2026-12-02): the theme is the REAL ytm-rs v0.4.0 app's own,
+   sampled off the running build. The tint is the poster's colour at
+   24% — the same mix the real app's blurred cover makes. With the
+   default tint (#0c0a0e, accent.js) the mix computes back to the static
+   bases, so a fresh home is near-black; with a pink poster the page
+   centre lands at #3c0731, exactly the real app's cover-tinted centre. */
+[data-theme="dark"][data-tinted="1"] {
+  --bg: color-mix(in srgb, rgb(var(--tint-rgb)) 24%, #0c0a0e);
+  --bg-2: color-mix(in srgb, rgb(var(--tint-rgb)) 28%, #141017);
+  --card: color-mix(in srgb, rgb(var(--tint-rgb)) 20%, #1c1820);
+  --raised: color-mix(in srgb, rgb(var(--tint-rgb)) 24%, #26222a);
+}
+/* Light, tinted: the same hue, only a few percent — a pastel wash. Bases
+   are ytm-rs's light tokens: #f6f4f8, #edeaf0, #fcfbfd, #efedf2. */
+[data-theme="light"][data-tinted="1"] {
+  --bg: color-mix(in srgb, rgb(var(--tint-rgb)) 7%, #f6f4f8);
+  --bg-2: color-mix(in srgb, rgb(var(--tint-rgb)) 9%, #edeaf0);
+  --card: color-mix(in srgb, rgb(var(--tint-rgb)) 5%, #fcfbfd);
+  --raised: color-mix(in srgb, rgb(var(--tint-rgb)) 7%, #efedf2);
+}
+/* Round 4, real app: the page background is two layers on #app (full
+   viewport, non-scrolling). The bottom layer is the static near-black
+   gradient — a faint #1e0517 glow at the top holding through the middle
+   and fading into #0c0a0e at the bottom, the real app's nothing-playing
+   look (sampled: top #1e0517, mid #1a0614, bottom #0e0511). The top
+   layer is the cover wash: the poster tint at 19%, centred
+   upper-middle and fading to the edges — the real app's blurred-cover
+   ambient background. (19%, not 24%: solving the two measured states —
+   static mid #1a0614 and pink-cover centre #3c0731 — gives a ~19%
+   mix over this base.) With the default tint (#0c0a0e) the wash layer
+   is invisible, so a fresh home is just the static gradient; with a
+   pink poster the centre lands at #3c0731.
+   #view itself is transparent, so the wash shows through everywhere. */
+[data-theme="dark"] #app {
+  background:
+    radial-gradient(120% 80% at 50% 42%, color-mix(in srgb, rgb(var(--tint-rgb)) 19%, transparent) 0%, color-mix(in srgb, rgb(var(--tint-rgb)) 19%, transparent) 30%, transparent 75%),
+    linear-gradient(180deg, rgb(30 5 23 / .55) 0%, rgb(29 5 21 / .55) 60%, rgb(12 10 14 / .75) 100%);
+}
+[data-theme="dark"] #view { background: transparent; }
+
+/* Round 6 — the blurred-poster backdrop (ytm-rs CoverStatic, see
+   THEME_ANALYSIS_R6.md): the poster image itself, blurred, dimmed and
+   slightly enlarged, behind the whole app. Two layers crossfade over 1.4s
+   when the poster changes, exactly like the hero carousel. #app's own
+   gradient above is translucent and uses the SAME colours as the backdrop's
+   base, so with no poster the composite is exactly the round-4 static
+   gradient above; with a poster the art shows through at the tuned
+   strength. A CSS background-image has no CORS problem, so this shows the
+   poster's real colours even where palette sampling falls back. */
+#bg-art {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: linear-gradient(180deg, #1e0517 0%, #1d0515 60%, #0c0a0e 100%);
+}
+#bg-art .bg-layer {
+  position: absolute;
+  inset: -6%;
+  background-size: cover;
+  background-position: center 30%;
+  filter: blur(90px) saturate(1.35) brightness(0.5);
+  transform: scale(1.12);
+  opacity: 0;
+  transition: opacity 1.4s ease;
+}
+#bg-art .bg-layer.on { opacity: 1; }
+#bg-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgb(0 0 0 / .05), rgb(0 0 0 / .25));
+}
+/* Light: the art at full strength under the white wash (ytm-rs light does
+   the same: 212/255 white over the art), and the light page base behind it. */
+[data-theme="light"] #app { background: transparent; }
+[data-theme="light"] #bg-art { background: #f6f4f8; }
+[data-theme="light"] #bg-art .bg-layer { filter: blur(90px) saturate(1.1) brightness(1); }
+[data-theme="light"] #bg-scrim { background: rgb(255 255 255 / .83); }
+[data-theme="light"][data-tinted="1"] #view {
+  background: radial-gradient(120% 90% at 50% 22%, color-mix(in srgb, rgb(var(--tint-rgb)) 5%, transparent), transparent 72%);
+}
+
+/* Profile page: never re-run the page fade on an in-place repaint. The
+   profile re-renders when the account refreshes, and replaying `pagein`
+   on every repaint is what made the whole page visibly flicker (user
+   video, 2026-11-28). Navigation to the profile still feels instant,
+   the page itself just appears. */
+#view > .pf { animation: none !important; }
+
+:root {
+  --sidebar-w: 248px;
+  --sidebar-w-collapsed: 68px;
+  --topbar-h: 56px;
+  /* Dark-mode tint, set at runtime by accent.js. The fallback is the
+     static base #0c0a0e (round 4) — with no poster open the wash is
+     invisible and the page is just the static near-black gradient. */
+  --tint: #0c0a0e;
+  --tint-rgb: 12 10 14;
+}
+
+/* ------------------------------ app shell ------------------------------ */
+
+#app {
+  display: flex;
+  height: 100vh;
+  width: 100vw;
+  overflow: hidden;
+  position: relative;
+  z-index: 1;
+  background: var(--bg);
+}
+
+#main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+/* The original stylesheet sized #view against a 59px top bar. In the new
+   shell the column does the sizing instead. */
+#view {
+  height: auto !important;
+  flex: 1;
+  min-height: 0;
+}
+
+/* ------------------------------ glass sidebar ------------------------------ */
+
+#sidebar {
+  width: var(--sidebar-w);
+  flex: 0 0 auto;
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  z-index: 40;
+  /* Regular Liquid Glass: blur + saturation + translucent fill + hairline. */
+  background: var(--glass-fill);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+  border-right: 1px solid var(--line);
+  /* A hairline of light along the top edge and a faint falloff below it, so
+     the bar reads as a surface with depth instead of a flat coloured box.
+     The fill itself stays the round-4 real-app colour (#0e040f dark). */
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 160px);
+  /* A hairline of light along the top edge and a faint falloff below it, so
+     the bar reads as a surface with depth instead of a flat coloured box.
+     The fill itself stays the round-4 real-app colour (#0e040f dark). */
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 160px);
+  transition: width var(--slow) var(--ease), background var(--slow) var(--ease);
+  overflow: hidden;
+}
+
+/* Light: clean white glass, exactly the current AniFam light look. */
+[data-theme="light"] #sidebar {
+  --glass-fill: rgba(255, 255, 255, 0.72);
+}
+
+/* Round 4, real app: the sidebar is DARKER than the page, not glass-
+   lifted — static #0e040f, tinted ~#1f061f with a pink poster. The fill
+   mixes the poster tint in at 8%, so it follows the cover the same way
+   the real app's sidebar does. */
+[data-theme="dark"] #sidebar {
+  --glass-fill: color-mix(in srgb, rgb(var(--tint-rgb)) 8%, #0e040f);
+}
+
+/* Same fill tinted or not — the mix above already accounts for the tint. */
+[data-theme="dark"][data-tinted="1"] #sidebar {
+  --glass-fill: color-mix(in srgb, rgb(var(--tint-rgb)) 8%, #0e040f);
+}
+
+.side-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: var(--topbar-h);
+  padding: 0 16px;
+  flex: 0 0 auto;
+  cursor: pointer;
+  -webkit-app-region: drag;
+}
+.side-brand .mark { width: 28px; height: 28px; object-fit: contain; flex: 0 0 auto; }
+/* Hamburger lives in the sidebar header, left of the logo — exactly like the
+   Music app (☰ then the logo), not out in the top bar. The brand row is a
+   drag region, so the button opts out of dragging or its clicks never land. */
+.side-brand #hamburger { -webkit-app-region: no-drag; flex: 0 0 auto; }
+[data-theme="light"] .side-brand .mark { content: url(logo-light.png); }
+.side-brand .word { font-weight: 800; font-size: 17px; letter-spacing: -0.3px; color: var(--text-strong); white-space: nowrap; }
+.side-version {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--ov-1);
+  border: 1px solid var(--line);
+  border-radius: var(--pill);
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+
+/* Sidebar nav: vertical rows, two levels max (sidebars.md). The original
+   #nav rules were for a horizontal top bar — everything below overrides
+   them for the sidebar context. */
+#sidebar #nav {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 12px 12px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  position: static;
+  transform: none;
+  align-self: auto;
+}
+.side-group { margin-bottom: 24px; }
+.side-group:last-child { margin-bottom: 0; }
+.side-label {
+  /* Sentence case, no tracking (unslop › Type): the label sits 24px below
+     the group above it and 8px above its own items. */
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+  padding: 0 12px 8px;
+  white-space: nowrap;
+}
+#sidebar #nav a {
+  position: static;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 10px;
+  text-decoration: none;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 13.5px;
+  white-space: nowrap;
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+#sidebar #nav a::after { display: none; }
+#sidebar #nav a:hover { color: var(--text); background: var(--ov-1); }
+#sidebar #nav a.active {
+  color: var(--text-strong);
+  font-weight: 700;
+  background: var(--ov-2);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+/* Round 4, real app: the active nav item is a muted grey-mauve pill
+   #342932 with white #f2f0f5 text (icon included) — no pink anywhere
+   on the nav. Light keeps the base rule. */
+[data-theme="dark"] #sidebar #nav a.active {
+  background: #342932;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: #f2f0f5;
+}
+[data-theme="dark"] #sidebar #nav a.active .nav-ico { color: #f2f0f5; }
+.nav-ico {
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+}
+.nav-ico svg { width: 18px; height: 18px; }
+.nav-label { overflow: hidden; text-overflow: ellipsis; }
+
+.side-foot {
+  flex: 0 0 auto;
+  padding: 12px;
+  border-top: 1px solid var(--line);
+  position: relative;
+}
+.side-settings {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  height: 36px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 13.5px;
+  cursor: pointer;
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.side-settings:hover { color: var(--text); background: var(--ov-1); }
+
+/* Collapsed sidebar: icons only, labels fade out. Width animates; the
+   content column grows to take the freed space. */
+body.sidebar-collapsed #sidebar { width: var(--sidebar-w-collapsed); }
+body.sidebar-collapsed .side-brand .word,
+body.sidebar-collapsed .side-version,
+body.sidebar-collapsed .side-label,
+body.sidebar-collapsed .nav-label { display: none; }
+/* Collapsed: the logo mark hides too, so the hamburger alone sits centred
+   at the top of the narrow sidebar — still visible, still clickable. */
+body.sidebar-collapsed .side-brand .mark { display: none; }
+body.sidebar-collapsed #sidebar #nav a,
+body.sidebar-collapsed .side-settings { justify-content: center; padding: 0; }
+body.sidebar-collapsed .side-brand { justify-content: center; padding: 0; }
+
+/* ------------------------------ glass top bar ------------------------------ */
+
+#topbar {
+  height: var(--topbar-h);
+  flex: 0 0 auto;
+  padding: 0 8px 0 16px;
+  gap: 10px;
+  /* Glass, like the sidebar — the bar floats above scrolling content. */
+  background: var(--glass-fill);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+  border-bottom: 1px solid var(--line);
+  /* Frameless window: the bar is the drag handle. */
+  -webkit-app-region: drag;
+  transition: background var(--slow) var(--ease), box-shadow var(--slow) var(--ease);
+}
+[data-theme="light"] #topbar { --glass-fill: rgba(255, 255, 255, 0.72); }
+/* Round 4, real app: the top bar has no visible lift of its own — it is
+   transparent and shows the page gradient/wash behind it, exactly like
+   the real app's top strip. The search field and the window cluster
+   carry their own glass. */
+[data-theme="dark"] #topbar { --glass-fill: transparent; }
+[data-theme="dark"][data-tinted="1"] #topbar { --glass-fill: transparent; }
+#topbar.lifted { box-shadow: var(--shadow); }
+
+/* Everything interactive in the bar opts out of dragging. */
+#topbar button, #topbar input, #topbar form, #topbar a { -webkit-app-region: no-drag; }
+
+/* The old centred-tab rule must not apply to the sidebar nav. */
+@media (min-width: 1240px) {
+  #sidebar #nav { position: static; transform: none; left: auto; }
+}
+
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+.icon-btn:hover { background: var(--ov-2); color: var(--text); }
+.icon-btn:active { transform: scale(0.94); }
+.icon-btn:disabled { opacity: 0.35; cursor: default; }
+.icon-btn svg { width: 18px; height: 18px; }
+
+.nav-arrows { display: flex; gap: 2px; align-items: center; }
+
+/* Search glass (dark): 0.08 fill, thin border, subtle backdrop blur —
+   the real app's search field samples #331b2a, which is exactly white
+   0.08 over the top glow. The field floats on the bar. The fill lives on
+   the form now (the input inside it is transparent), and only while the
+   bar is open — collapsed it is a plain icon button. */
+[data-theme="dark"] #searchform.open {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  backdrop-filter: blur(12px) saturate(1.2);
+}
+
+/* ------------------------------ window controls ------------------------------
+   Music-app style: profile avatar + min/max/close live together in ONE
+   pill at the far right of the top bar — not as separate loose buttons.
+   The pill is darker than the bar in dark mode, light grey in light mode,
+   so the cluster reads as one control group, exactly like the reference. */
+
+.top-right-cluster {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+  margin-left: auto;
+  height: 38px;
+  padding: 4px;
+  border-radius: 12px;
+  border: 1px solid var(--line);
+  -webkit-app-region: no-drag;
+  transition: background var(--slow) var(--ease), border-color var(--slow) var(--ease);
+}
+[data-theme="light"] .top-right-cluster {
+  /* Clean white pill on the white glass bar, hairline border only. */
+  background: rgba(255, 255, 255, 0.78);
+  -webkit-backdrop-filter: blur(12px) saturate(1.2);
+  backdrop-filter: blur(12px) saturate(1.2);
+}
+[data-theme="dark"] .top-right-cluster {
+  /* Same 0.08 glass as the search field, so the cluster reads as one
+     control group on the transparent bar. */
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.12);
+}
+[data-theme="dark"][data-tinted="1"] .top-right-cluster {
+  background: rgba(255, 255, 255, 0.08);
+}
+/* The account chip loses its own pill inside the cluster — the cluster IS
+   the pill. Signed-out it is just text, signed-in just the avatar. */
+.top-right-cluster .account {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  flex: 0 0 auto;
+}
+.top-right-cluster .account .ac-mini {
+  width: 28px;
+  height: 28px;
+  /* Subtle accent ring so the avatar reads as part of the cluster. */
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.cluster-sep {
+  width: 1px;
+  height: 20px;
+  flex: 0 0 auto;
+  background: var(--line);
+}
+[data-theme="dark"] .cluster-sep { background: rgba(255, 255, 255, 0.14); }
+
+.win-controls {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  margin-left: 0;
+  -webkit-app-region: no-drag;
+}
+.win-btn {
+  width: 32px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  border-radius: 6px;
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+/* Thin-line SVG glyphs (icons.js: winMin / winMax / close), 1px-ish strokes. */
+.win-btn svg { width: 12px; height: 12px; display: block; }
+.win-btn:hover { background: var(--ov-2); color: var(--text); }
+/* Close sits at the pill's right edge: its red hover follows the pill's
+   curve on the right side. */
+.win-btn.close:hover { background: #e81123; color: #fff; border-radius: 4px 9px 9px 4px; }
+/* The old standalone separator is gone — the cluster replaces it. */
+.topbar-sep { display: none; }
+
+/* ------------------------------ page transitions ------------------------------ */
+
+#view > * { animation: pagein 220ms var(--ease) both; }
+@keyframes pagein { from { opacity: 0; transform: translateY(6px); } }
+
+/* Cards lift a touch on hover — the one signature motion in the app. */
+.card { transition: transform var(--slow) var(--ease), box-shadow var(--slow) var(--ease); }
+.card:hover { transform: translateY(-3px); }
+
+/* ------------------------------ detail page tint ------------------------------ */
+
+/* In dark mode the anime detail hero picks up the poster tint at 35%,
+   so the hero, page, sidebar and top bar read as one coloured room —
+   the real app's blurred-cover look. Light mode: untouched. */
+[data-theme="dark"][data-tinted="1"] .detail-hero::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, color-mix(in srgb, rgb(var(--tint-rgb)) 35%, transparent), transparent 70%);
+  pointer-events: none;
+}
+
+/* ------------------------------ accessibility ------------------------------ */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+  #view { scroll-behavior: auto; }
+}
+
+/* Reduce Transparency / Increase Contrast: glass falls back to opaque fills
+   so the UI stays legible (liquid-glass.md › Review checklist). */
+@media (prefers-reduced-transparency: reduce) {
+  #sidebar, #topbar { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  [data-theme="light"] #sidebar, [data-theme="light"] #topbar { background: #fff; }
+  [data-theme="dark"] #sidebar, [data-theme="dark"] #topbar { background: #0e040f; }
+}
+@media (prefers-contrast: more) {
+  #sidebar, #topbar { border-color: var(--line-2); }
+  #sidebar #nav a.active { background: var(--ov-3); }
+}
+
+/* Narrow window: sidebar collapses on its own (sidebars.md, desktop). */
+@media (max-width: 1080px) {
+  body:not(.sidebar-pinned) #sidebar { width: var(--sidebar-w-collapsed); }
+  body:not(.sidebar-pinned) .side-brand .word,
+  body:not(.sidebar-pinned) .side-version,
+  body:not(.sidebar-pinned) .side-label,
+  body:not(.sidebar-pinned) .nav-label { display: none; }
+  body:not(.sidebar-pinned) #sidebar #nav a,
+  body:not(.sidebar-pinned) .side-settings { justify-content: center; padding: 0; }
+  body:not(.sidebar-pinned) .side-brand { justify-content: center; padding: 0; }
+  body:not(.sidebar-pinned) .side-brand .mark { display: none; }
+}
+
+/* ------------------------------ style polish (both themes) ------------------------------
+   Small, tasteful tightening from the 2026-11-28 style pass: section headers
+   read as one system, cards lift with a shadow (not just a nudge), the hero
+   sits on the page instead of floating off it. Nothing structural changes. */
+.section { padding-top: 24px; }
+/* ytm-rs section headings (preset.rs): 24px bold. */
+.section h2 { font-size: 24px; letter-spacing: -0.4px; }
+.sec-head { margin-bottom: 2px; }
+.sec-link {
+  padding: 4px 10px;
+  border-radius: var(--pill);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.sec-link:hover { background: var(--ov-1); }
+.card:hover {
+  transform: translateY(-4px);
+  filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.28));
+}
+.hero { box-shadow: var(--shadow); }
+.hero-info h1 { letter-spacing: -0.8px; }
+.btn { transition: background var(--fast) var(--ease), transform var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.btn:hover { transform: translateY(-1px); }
+.btn.primary { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22); }
+.btn.primary:hover { box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28); }
+.grid { gap: 16px; }
+/* Round 4, real app: category chips are translucent dark mauve
+   rgba(255, 255, 255, 0.08) with a subtle backdrop blur and a thin
+   border — the real app's chips sample #2f1b28, which is exactly white
+   0.08 over the page. Covers the hero tag pills, detail sub/dub chips,
+   option pills, filter/sort pills and the small badges. */
+[data-theme="dark"] .pill,
+[data-theme="dark"] .an-chip.sub,
+[data-theme="dark"] .an-chip.dub,
+[data-theme="dark"] .opt-pill,
+[data-theme="dark"] .fw-filter,
+[data-theme="dark"] .cmt-sort,
+[data-theme="dark"] .w2g-tab {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+[data-theme="dark"] .eb,
+[data-theme="dark"] .eb.sub,
+[data-theme="dark"] .eb.dub,
+[data-theme="dark"] .eb.fill {
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+/* .eb.watched is NOT in that list: its base rule already paints the
+   muted pill (accent-dim fill + accent-soft text). */
+
+/* Round 4, real app: every "on" chip is the same muted pill as the
+   active nav item — #342932 fill, hairline border, white text. The base
+   rules already use --accent-dim/--accent-edge; this only makes the
+   treatment explicit in dark mode. */
+[data-theme="dark"] .pill.accent,
+[data-theme="dark"] .opt-pill.on,
+[data-theme="dark"] .fs-chips .opt-pill.on {
+  background: #342932;
+  border-color: rgba(255, 255, 255, 0.14);
+  color: #f2f0f5;
+}
+
+/* Round 4, real app: the "now playing" item — the episode card for the
+   episode in progress (.seen = has saved progress) sits on the tinted
+   card surface, and ONLY its title goes pink #dc0da5, the real app's
+   playing-track pink. Pink appears nowhere else in the UI. */
+[data-theme="dark"] .epcard.seen {
+  background: var(--card);
+  border: 1px solid var(--line-2);
+}
+[data-theme="dark"] .epcard.seen .epname { color: #dc0da5; }
+
+/* Tinted pages: the big surfaces get a hairline highlight so the wash reads
+   as glass, not as a flat colour fill. */
+[data-tinted="1"] .pf-hero,
+[data-tinted="1"] .pf-card,
+[data-tinted="1"] .pf-maker,
+[data-tinted="1"] .detail-hero {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), var(--shadow);
+}
+
+/* ------------------------------ player: always a way out ------------------------------
+   The back button is the way out of the player, so it must never be hidden
+   by the idle timer. Before this fix the whole .player-top (back button
+   included) went opacity:0 + pointer-events:none after 1.8s of stillness,
+   so the back button the user saw in the screenshot was only there because
+   the mouse had just moved — wait a moment and there was nothing to click.
+   Round 9: the top is two rows now — row 1 (title bar) stays and only drops
+   its solid surface, row 2 fades its title + party chip. The back chip
+   itself never fades: the row is never faded as a whole (opacity on a parent
+   would hide the back chip too), only the title + party fade individually,
+   so the back chip stays put and clickable, floating cleanly over the
+   picture. */
+#player-root.idle .player-top {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+  background: transparent;
+}
+#player-root.idle .player-sub .player-title,
+#player-root.idle .player-sub .p-party {
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+}
+#player-root.idle .player-sub .p-back {
+  opacity: 1;
+  transform: none;
+  pointer-events: auto;
+}
+/* Nothing may ever paint over the way out: the back chip sits above the
+   video, the vignette and the spinner, so a click on it always lands on it. */
+#player-root .p-back {
+  position: relative;
+  z-index: 10;
+}
+#player-root .player-top { pointer-events: auto; }
+
+/* Download dialog: transparent glass tinted with the anime being
+   downloaded. downloads.js sets --dl-tint / --dl-tint-rgb on the dialog
+   from the poster's dominant colour (falling back to the page --tint);
+   the base fill stays theme-aware so the text keeps its contrast, and
+   the footer stays translucent instead of opaque. */
+.modal.dl-options {
+  background: color-mix(in srgb, rgb(var(--dl-tint-rgb, var(--tint-rgb))) 26%, rgb(255 255 255 / 0.74));
+  backdrop-filter: blur(24px) saturate(1.5);
+  -webkit-backdrop-filter: blur(24px) saturate(1.5);
+  border-color: color-mix(in srgb, rgb(var(--dl-tint-rgb, var(--tint-rgb))) 45%, transparent);
+}
+[data-theme="dark"] .modal.dl-options {
+  background: color-mix(in srgb, rgb(var(--dl-tint-rgb, var(--tint-rgb))) 30%, rgb(12 10 14 / 0.72));
+}
+.modal.dl-options .dl-opt-foot {
+  background: transparent;
+  border-top-color: color-mix(in srgb, rgb(var(--dl-tint-rgb, var(--tint-rgb))) 30%, var(--line));
+}
+
+/* ------------------------------ round 10: player chrome ------------------------------
+   These rules live here, at the end of the last-loaded sheet, on purpose:
+   they must win ties against the idle rules in the "always a way out"
+   section above (same specificity, later in the cascade). */
+
+/* In the player, fullscreen (F / fullscreen button) or a maximised window
+   leaves only the player — the slim title bar (row 1) is gone entirely.
+   Outside the player this never applies: the rules only match inside
+   #player-root, so home / details / other pages keep their title bar when
+   F is pressed or the window is maximised. Row 2 slides up to the top
+   edge where row 1 was. */
+#player-root:fullscreen .player-top,
+#player-root.win-max .player-top { display: none; }
+#player-root:fullscreen .player-sub,
+#player-root.win-max .player-sub { top: 0; }
+
+/* Fullscreen idle hides ALL chrome: row 1 is already gone above; row 2
+   (back chip + title) and the bottom bar fade out as well, and so does the
+   skip button. Windowed idle keeps the round-9 rules (row 1 stays, the
+   back chip stays). Mouse move or a click wakes it again via the normal
+   idle timer. The back chip's own glass rule keeps it visible and
+   clickable on windowed idle, so fullscreen idle clears its pointer
+   events here too (the parent's opacity: 0 already hides it visually). */
+#player-root:fullscreen.idle .player-sub,
+#player-root:fullscreen.idle .player-bottom,
+#player-root:fullscreen.idle #p-skip {
+  opacity: 0;
+  pointer-events: none;
+}
+#player-root:fullscreen.idle .player-sub .p-back { pointer-events: none; }
+
+/* Right-click clean player: every control hides at once and stays hidden
+   while the mouse moves — clean is its own switch, separate from idle, so
+   the idle timer cannot wake it; only a second right-click turns it off.
+   The back chip's pointer-events override is needed for the same reason
+   as above: the "always a way out" rule would otherwise keep it
+   clickable under a hidden row. The cursor hides too, so the picture is
+   truly clean. */
+#player-root.clean .player-top,
+#player-root.clean .player-sub,
+#player-root.clean .player-bottom,
+#player-root.clean #p-skip,
+#player-root.clean .p-menu {
+  opacity: 0;
+  pointer-events: none;
+}
+#player-root.clean .player-sub .p-back { pointer-events: none; }
+#player-root.clean { cursor: none; }

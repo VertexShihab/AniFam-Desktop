@@ -1,0 +1,1000 @@
+import * as api from "./api.js";
+import * as auth from "./auth.js";
+import * as library from "./library.js";
+import { animeView, playEpisode as playAnimeEpisode, stepEpisode as stepAnimeEpisode } from "./anime.js";
+import { card, rankedRow, row } from "./cards.js";
+import { communityView, stopCommunity } from "./community.js";
+import { continueView } from "./continue.js";
+import { downloadsView, openDownloadOptions, teardown as stopDownloads } from "./downloads.js";
+import {
+  clear,
+  el,
+  empty,
+  errorState,
+  img,
+  isNavCurrent,
+  navToken,
+  nextNav,
+  offlineState,
+  pageLoading,
+  skeletonGrid,
+  skeletonHome,
+} from "./dom.js";
+import { icon } from "./icons.js";
+import { listView } from "./list.js";
+import { openSignIn, requireSignIn } from "./modal.js";
+import { Player } from "./player.js";
+import { profileView } from "./profile.js";
+import { settingsView } from "./settings.js";
+import { setTheme, resolvedTheme, onThemeChange } from "./theme.js";
+import { applyAnimeAccent, applyDefaultTint, reapplyStoredTint } from "./accent.js";
+import { currentAnime, clearAnimeAccent } from "./anime.js";
+import { paintAppVersion, autoCheckForUpdates } from "./updater.js";
+
+const view = document.getElementById("view");
+const suggestBox = document.getElementById("suggest");
+const searchBox = document.getElementById("searchbox");
+const accountBtn = document.getElementById("account");
+
+/* ------------------------------ helpers ------------------------------ */
+
+function showSkeleton(node) {
+  clear(view);
+  view.append(node);
+}
+
+function fail(err) {
+  clear(view);
+  view.append(
+    api.isOffline()
+      ? offlineState(() => route())
+      : errorState({ title: "Could not load this page", message: err?.message || String(err), retry: () => route() })
+  );
+}
+
+const paged = (resp) => (Array.isArray(resp) ? resp : resp?.data || resp?.items || []);
+const pagedMeta = (resp) => (Array.isArray(resp) ? {} : resp?.meta || resp || {});
+
+/* ------------------------------ cards ------------------------------ */
+
+/* ---------------------------- my list control ---------------------------- */
+
+function closePopovers() {
+  document.querySelectorAll(".popover, .an-menu").forEach((n) => n.remove());
+  document.removeEventListener("click", closePopovers);
+}
+
+/* ------------------------------ home ------------------------------ */
+
+/* Every shelf opens onto more of itself. Top 10 is the odd one out: it is ten
+   items by definition, so it carries its own Today/Week/Month switch instead of
+   a "See all" that would lead nowhere. */
+const HOME_ROWS = [
+  { key: "trending", title: "Trending Now", ranked: true },
+  { key: "latest", title: "Latest Episodes" },
+  { key: "new_releases", title: "New Releases" },
+  { key: "top_airing", title: "Top Airing" },
+  { key: "most_popular", title: "Most Popular" },
+  { key: "completed", title: "Completed" },
+  { key: "top_movies", title: "Top Movies" },
+];
+
+const TOP10_TABS = [
+  ["today", "Today"],
+  ["week", "Week"],
+  ["month", "Month"],
+];
+
+function shelfHead(title, ...trailing) {
+  return el("div", { class: "sec-head" }, el("h2", {}, title), ...trailing);
+}
+
+function top10Section(byPeriod) {
+  const wrap = el("div", { class: "rank-slot" });
+  let period = "today";
+
+  // The API sends the same ten titles for all three periods, so a switch over
+  // them changes nothing on screen. It comes back the moment the lists differ.
+  const sig = (key) => (byPeriod[key] || []).map((a) => a.id).join();
+  const periodsDiffer = TOP10_TABS.some(([key]) => sig(key) !== sig(TOP10_TABS[0][0]));
+
+  if (!periodsDiffer) {
+    const list = byPeriod.today || [];
+    if (list.length) wrap.append(rankedRow(list));
+    return el("div", { class: "section" }, shelfHead("Top 10"), wrap);
+  }
+  const tabs = TOP10_TABS.map(([key, label]) => {
+    const b = el("button", { class: "opt-pill", type: "button" }, label);
+    b.onclick = () => {
+      period = key;
+      paint();
+    };
+    b.dataset.period = key;
+    return b;
+  });
+
+  function paint() {
+    for (const b of tabs) b.classList.toggle("on", b.dataset.period === period);
+    clear(wrap);
+    const list = byPeriod[period] || [];
+    if (list.length) wrap.append(rankedRow(list));
+  }
+
+  paint();
+  return el(
+    "div",
+    { class: "section" },
+    shelfHead("Top 10", el("div", { class: "opt-pills top10-tabs" }, tabs)),
+    wrap
+  );
+}
+
+/* The spotlight is the server's list, in the server's order — eleven titles at
+   the moment, re-ranked whenever the site's staff change it. It pages through
+   the first eight on its own, and arrows and dots move it by hand.
+   Two stacked layers let a slide cross-fade without the hero going black while
+   the next banner is still downloading. */
+const HERO_MS = 7000;
+const HERO_POLL = 2000;
+
+// The slide the hero is showing — the page tint follows it, and the player
+// close restores it. Updated in paint() even while the player is open, so a
+// close lands on the slide that is actually showing.
+let heroCurrent = null;
+
+// The hero has no episode list; fetch it, then open the same download sheet
+// the detail page and the player use, for episode 1. With no episodes (or a
+// failed fetch) the detail page is the sensible fallback — its Download
+// button opens the season checklist.
+async function downloadHero(a) {
+  try {
+    const resp = await api.getEpisodes(a.id);
+    const eps = resp?.data || [];
+    if (eps.length) return openDownloadOptions(eps[0], a);
+  } catch {
+    /* fall through to the detail page */
+  }
+  location.hash = `#/anime/${a.id}`;
+}
+
+function heroCarousel(items) {
+  const slides = items.filter((a) => a.banner || a.poster).slice(0, 8);
+  if (!slides.length) return null;
+
+  const art = (a) => api.assetUrl(a.banner || a.poster);
+  const layers = [el("div", { class: "hero-bg" }), el("div", { class: "hero-bg" })];
+  const info = el("div", { class: "hero-info" });
+  const dots = slides.map((a, i) =>
+    el("button", {
+      class: "hero-dot",
+      type: "button",
+      "aria-label": `Show ${a.title}`,
+      onclick: () => go(i),
+    })
+  );
+
+  const warmed = new Set();
+  function warm(i) {
+    const url = art(slides[(i + slides.length) % slides.length]);
+    if (warmed.has(url)) return;
+    warmed.add(url);
+    new Image().src = url;
+  }
+
+  // `index` is what the hero is showing; `want` is where the arrows are counting
+  // from. They part company while a banner is still downloading, and without the
+  // second one two quick clicks in the same direction would both land on the
+  // slide the first one asked for.
+  let index = -1;
+  let want = 0;
+  let front = 0;
+
+  // The timer that walks the hero on its own. Re-armed from paint(), so a
+  // hand-paged slide gets the same full turn on screen as an automatic one.
+  let timer = null;
+  let hold = false;
+
+  function arm() {
+    clearTimeout(timer);
+    timer = null;
+    if (hold || slides.length < 2) return;
+    // A minimised window should not keep paging banners nobody can see, but it
+    // still has to pick the clock back up when it comes back.
+    if (document.hidden) {
+      timer = setTimeout(arm, HERO_POLL);
+      return;
+    }
+    timer = setTimeout(() => {
+      // Off the home page the hero is detached: stop rather than keep a timer
+      // alive behind every later view.
+      if (root.isConnected) go(index + 1);
+    }, HERO_MS);
+  }
+
+  const slideInfo = (a) =>
+    el(
+      "div",
+      { class: "hero-in" },
+      el("h1", {}, a.title),
+      el(
+        "div",
+        { class: "meta" },
+        a.type ? el("span", { class: "pill accent" }, a.type) : null,
+        a.rating ? el("span", { class: "pill" }, a.rating) : null,
+        a.sub ? el("span", { class: "pill" }, `Sub ${a.sub}`) : null,
+        a.dub ? el("span", { class: "pill" }, `Dub ${a.dub}`) : null,
+        ...(a.genres || []).slice(0, 3).map((g) => el("span", { class: "pill" }, g.name))
+      ),
+      el("p", {}, (a.synopsis || "").slice(0, 320)),
+      el(
+        "div",
+        { class: "btns" },
+        el(
+          "button",
+          { class: "btn primary", onclick: () => (location.hash = `#/anime/${a.id}`) },
+          el("span", { html: icon("play", 16) }),
+          "Watch Now"
+        ),
+        el(
+          "button",
+          { class: "btn", onclick: () => downloadHero(a) },
+          el("span", { html: icon("download", 16) }),
+          "Download"
+        )
+      )
+    );
+
+  function paint() {
+    const a = slides[index];
+    layers[front].style.backgroundImage = `url('${art(a)}')`;
+    layers[front].classList.add("on");
+    layers[1 - front].classList.remove("on");
+    front = 1 - front;
+    info.replaceChildren(slideInfo(a));
+    heroCurrent = a;
+    // The page tint follows the slide's poster, like ytm-rs follows the
+    // playing track's cover. The player overlay sits over home and the hero
+    // keeps rotating behind it, so its paint must not steal the playing
+    // anime's tint — the close restores the hero slide (see restorePageTint).
+    if (player.root.hidden) applyAnimeAccent(a);
+    dots.forEach((d, i) => d.classList.toggle("on", i === index));
+    warm(index + 1);
+    warm(index - 1);
+    arm();
+  }
+
+  function go(next) {
+    const i = (next + slides.length) % slides.length;
+    if (i === want) return;
+    want = i;
+    const url = art(slides[i]);
+    if (warmed.has(url)) {
+      index = i;
+      paint();
+      return;
+    }
+    // First visit: hold the cross-fade until the banner exists, so the layer
+    // never fades up empty.
+    const probe = new Image();
+    probe.onload = probe.onerror = () => {
+      warmed.add(url);
+      if (want !== i) return;
+      index = i;
+      paint();
+    };
+    probe.src = url;
+  }
+
+  index = 0;
+  want = 0;
+  paint();
+
+  const root = el(
+    "div",
+    {
+      class: "hero",
+      // Hovering the hero is the moment someone is about to page through it;
+      // that is soon enough to fetch the banners beyond the next one. It also
+      // stops the auto-advance, so a banner never changes under a pointer that
+      // is resting on the arrows.
+      onpointerenter: () => {
+        hold = true;
+        slides.forEach((_, i) => warm(i));
+        arm();
+      },
+      onpointerleave: () => {
+        hold = false;
+        arm();
+      },
+    },
+    ...layers,
+    info,
+    // One control cluster in the corner rather than arrows on both edges: a
+    // two-line title reaches the middle of the hero, where an edge arrow would
+    // sit on top of it.
+    slides.length > 1
+      ? el(
+          "div",
+          { class: "hero-ctrl" },
+          el("button", {
+            class: "hero-nav",
+            type: "button",
+            "aria-label": "Previous",
+            html: icon("chevronLeft", 18),
+            onclick: () => go(index - 1),
+          }),
+          el("button", {
+            class: "hero-nav",
+            type: "button",
+            "aria-label": "Next",
+            html: icon("chevronRight", 18),
+            onclick: () => go(index + 1),
+          }),
+          el("div", { class: "hero-dots" }, dots)
+        )
+      : null
+  );
+
+  return root;
+}
+
+async function homeView() {
+  const gen = navToken();
+  showSkeleton(skeletonHome());
+  const data = await api.getHome();
+  // A newer route may have taken over while this was loading; never paint
+  // over the page the user is actually on now.
+  if (!isNavCurrent(gen)) return;
+  clear(view);
+
+  const spot = data.spotlight || [];
+  const hero = spot.length ? heroCarousel(spot) : null;
+  if (hero) view.append(hero);
+
+  const cont = await library.continueWatching(14);
+  if (!isNavCurrent(gen)) return;
+  if (cont.length) {
+    view.append(
+      el(
+        "div",
+        { class: "section" },
+        el(
+          "div",
+          { class: "sec-head" },
+          el("h2", {}, "Continue Watching"),
+          el("a", { class: "sec-link", href: "#/continue" }, "See all")
+        ),
+        el(
+          "div",
+          { class: "row-items" },
+          cont.map((e) => {
+            const resume = () =>
+              openPlayerFor({ animeId: e.animeId, animeTitle: e.animeTitle, poster: e.poster, slug: e.slug, epId: e.epId, epNumber: e.epNumber, epTitle: e.epTitle, track: e.track });
+            return el(
+              "div",
+              {
+                class: "card",
+                role: "link",
+                tabindex: "0",
+                "aria-label": `${e.animeTitle}, episode ${e.epNumber ?? ""}`,
+                onclick: resume,
+                onkeydown: (ev) => {
+                  if (ev.key === "Enter" || ev.key === " ") {
+                    ev.preventDefault();
+                    resume();
+                  }
+                },
+              },
+              el("div", { class: "art" }, el("img", { src: api.assetUrl(e.poster), loading: "lazy", alt: "" })),
+              el("div", { class: "t" }, e.animeTitle),
+              el("div", { class: "s" }, `EP ${e.epNumber ?? ""}`),
+              el("div", { class: "progress" }, el("i", { style: `width:${Math.min(100, (e.time / e.duration) * 100)}%` }))
+            );
+          })
+        )
+      )
+    );
+  }
+
+  for (const { key, title, ranked } of HOME_ROWS) {
+    const items = data[key];
+    if (!items?.length) continue;
+    view.append(
+      el(
+        "div",
+        { class: "section" },
+        shelfHead(title, el("a", { class: "sec-link", href: `#/list?src=${key}` }, "See all")),
+        ranked ? rankedRow(items) : row(items)
+      )
+    );
+    if (key === "new_releases" && data.top10) view.append(top10Section(data.top10));
+  }
+}
+
+/* ------------------------------ player ------------------------------ */
+
+const player = new Player({
+  onClose: () => restorePageTint(),
+  onNext: () => stepEpisode(1),
+  onPrev: () => stepEpisode(-1),
+  onEnded: () => stepEpisode(1),
+});
+
+let activeCtx = null;
+
+function openPlayerFor(ctx) {
+  activeCtx = ctx;
+  player.serverIndex = 0;
+  player.open(ctx);
+  // The theme follows the playing anime's poster, like ytm-rs follows the
+  // playing track's cover.
+  if (ctx?.poster) applyAnimeAccent({ poster: ctx.poster, title: ctx.animeTitle });
+}
+
+// The player is an overlay over the current route, so closing it must put
+// back the tint of the page underneath: the detail anime, the hero slide,
+// or the default.
+function restorePageTint() {
+  const parts = location.hash.replace(/^#\/?/, "").split("/");
+  if (parts[0] === "anime") {
+    const a = currentAnime();
+    if (a) return applyAnimeAccent(a);
+  }
+  if (!parts[0] && heroCurrent) return applyAnimeAccent(heroCurrent);
+  applyDefaultTint();
+}
+
+function playOffline(entry) {
+  const track = entry.track || "sub";
+  openPlayerFor({
+    offline: entry.offline,
+    animeId: entry.animeId,
+    animeTitle: entry.animeTitle,
+    poster: entry.poster,
+    slug: entry.slug,
+    epId: entry.epId,
+    epNumber: entry.epNumber,
+    epTitle: entry.epTitle,
+    track,
+    tracks: [track],
+  });
+}
+
+function stepEpisode(delta) {
+  // The play response names the episodes either side of the one playing, so
+  // stepping works from anywhere in the app — a Continue Watching tile or a
+  // download — not only from the show's own page, whose episode list is the
+  // fallback for when the server named nothing.
+  const sib = player.sibling(delta);
+  if (sib) {
+    const c = activeCtx || {};
+    openPlayerFor({
+      animeId: c.animeId,
+      animeTitle: c.animeTitle,
+      poster: c.poster,
+      slug: c.slug,
+      epId: sib.ep.id,
+      epNumber: sib.ep.number,
+      epTitle: null,
+      track: sib.track,
+      tracks: c.tracks,
+    });
+    return;
+  }
+  const next = stepAnimeEpisode(delta, activeCtx);
+  if (next) {
+    playAnimeEpisode(next.ep, next.track);
+    return;
+  }
+  if (player.ctx) player.notify(delta > 0 ? "This is the last episode." : "This is the first episode.");
+}
+
+/* ------------------------------ search ------------------------------ */
+
+async function searchView(q) {
+  const gen = navToken();
+  showSkeleton(skeletonGrid());
+  const resp = await api.search(q, 1);
+  if (!isNavCurrent(gen)) return;
+  const items = paged(resp);
+  clear(view);
+  view.append(el("div", { class: "section" }, el("h2", {}, `Results for “${q}”`)));
+  const grid = el("div", { class: "grid" });
+  view.append(grid);
+  if (!items.length) grid.append(el("div", { class: "empty" }, "No results."));
+  items.forEach((it) => grid.append(card(it)));
+}
+
+/* ------------------------------ my list ------------------------------ */
+
+async function myListView() {
+  clear(view);
+  let status = "";
+
+  view.append(
+    el(
+      "div",
+      { class: "section head-row" },
+      el("h2", { style: "margin:0" }, "My List"),
+      el("span", { class: "grow" }),
+      el(
+        "select",
+        {
+          onchange: (e) => {
+            status = e.target.value;
+            load(true);
+          },
+        },
+        el("option", { value: "" }, "All"),
+        library.LIST_STATUSES.map((s) => el("option", { value: s.key }, s.label))
+      )
+    )
+  );
+
+  const note = auth.isSignedIn()
+    ? el("p", { class: "muted small-note" }, `Synced with anifam.net as @${auth.getUser()?.username || ""}.`)
+    : el(
+        "p",
+        { class: "muted small-note" },
+        "Saved on this computer only. ",
+        el("a", { class: "link", href: "#", onclick: (e) => { e.preventDefault(); openSignIn(); } }, "Sign in"),
+        " to sync it across devices."
+      );
+  view.append(note);
+
+  const grid = el("div", { class: "grid" });
+  const pager = el("div", { class: "pager" });
+  view.append(grid, pager);
+
+  let page = 1;
+  async function load(reset) {
+    if (reset) {
+      page = 1;
+      clear(grid);
+      grid.append(skeletonGrid(6));
+      clear(pager);
+    }
+    let resp;
+    try {
+      resp = await library.loadList(page, status || undefined);
+    } catch (e) {
+      clear(grid);
+      grid.append(empty("Could not load your list: " + (e.message || e)));
+      return;
+    }
+    if (reset) clear(grid);
+    if (reset && !resp.items.length) {
+      grid.append(
+        empty(auth.isSignedIn() ? "Nothing here yet." : "Nothing saved yet. Open an anime and press “＋ My List”.")
+      );
+    }
+    resp.items.forEach((it) => grid.append(card(it)));
+
+    clear(pager);
+    if (resp.hasMore) {
+      const btn = el("button", { class: "btn" }, "Load more");
+      btn.onclick = () => {
+        page++;
+        btn.disabled = true;
+        btn.textContent = "Loading…";
+        load(false);
+      };
+      pager.append(btn);
+    }
+  }
+  load(true);
+}
+
+/* ------------------------------ genres ------------------------------ */
+
+async function genresView() {
+  const gen = navToken();
+  showSkeleton(skeletonGrid());
+  let genres = [];
+  try {
+    genres = (await api.getGenres()) || [];
+  } catch (e) {
+    if (!isNavCurrent(gen)) return;
+    clear(view);
+    view.append(
+      errorState({
+        title: "Could not load genres",
+        message: e.message || String(e),
+        offline: api.isOffline(),
+        retry: () => route(),
+      })
+    );
+    return;
+  }
+  if (!isNavCurrent(gen)) return;
+  clear(view);
+  view.append(el("div", { class: "section head-row" }, el("h2", { style: "margin:0" }, "Genres")));
+  if (!genres.length) {
+    view.append(empty("No genres returned."));
+    return;
+  }
+  view.append(
+    el(
+      "div",
+      { class: "genre-grid" },
+      genres.map((g) =>
+        el(
+          "button",
+          { class: "genre-tile", onclick: () => (location.hash = `#/browse?genre=${encodeURIComponent(g.slug)}`) },
+          g.image ? img(api.assetUrl(g.image), g.name, "gt-bg") : null,
+          el("span", { class: "gt-name" }, g.name)
+        )
+      )
+    )
+  );
+}
+
+/* ------------------------------ router ------------------------------ */
+
+/* Navigation is instant and never waits on the network. The old router queued
+   routes: while one page's request was still in flight (offline, one request
+   walks four mirrors at 15 s each), a click on Genres or Community only set a
+   flag and the view stayed put — the click looked dead. Now every navigation
+   takes a fresh generation token, paints the new page's shell synchronously,
+   and starts loading; a route whose token is stale when its request finally
+   settles bails out instead of painting over the current page (each view
+   checks isNavCurrent after its awaits; the router checks before fail()). */
+const ROUTE_TITLES = {
+  "": "Home",
+  continue: "Continue Watching",
+  genres: "Genres",
+  list: "My List",
+  browse: "Browse",
+  community: "Community",
+  profile: "Profile",
+  settings: "Settings",
+  mylist: "My List",
+  downloads: "Downloads",
+  search: "Search",
+  anime: "",
+};
+
+function route() {
+  runRoute(nextNav());
+}
+
+async function runRoute(gen) {
+  const hash = location.hash || "#/";
+  const [path, query] = hash.slice(2).split("?");
+  const parts = path.split("/").filter(Boolean);
+  const params = new URLSearchParams(query);
+
+  // The chat poller and download listeners belong to their views alone.
+  if (parts[0] !== "community") stopCommunity();
+  if (parts[0] !== "downloads") stopDownloads();
+  closePopovers();
+
+  document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === hash));
+  // Pages that are drilled into from a tab light that tab; ones reached from
+  // anywhere light nothing.
+  const PAGES = { anime: null, search: null, list: null, browse: null, continue: "#/", settings: null };
+  const activeNav = !parts.length ? "#/" : parts[0] in PAGES ? PAGES[parts[0]] : "#/" + parts[0];
+  if (activeNav) {
+    document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === activeNav));
+  }
+
+  // Page tint follows the page: anime detail pages tint to the poster's
+  // colour, Home follows the hero slide's poster (round 6), and everything
+  // else (My List, Genres, …) uses the default near-black, so the whole
+  // app — not just sidebar + top bar — reads as one coloured room, like
+  // the Music-app reference (user, 2026-11-28).
+  if (parts[0] !== "anime") applyDefaultTint();
+
+  // The switch itself happens here, synchronously, before any data loads:
+  // the old page is gone and the new page's shell is on screen the moment
+  // the click lands, online or offline. The view replaces the shell with
+  // its own content (or an offline state with a retry button) when ready.
+  clear(view);
+  view.append(pageLoading(ROUTE_TITLES[parts[0]] ?? "Home"));
+
+  try {
+    if (!parts.length) return await homeView();
+    if (parts[0] === "continue") return await continueView(view, { play: openPlayerFor });
+    if (parts[0] === "genres") return await genresView();
+    if (parts[0] === "list") return await listView(view, params);
+    if (parts[0] === "browse") return await listView(view, params);
+    if (parts[0] === "community") return await communityView(view);
+    if (parts[0] === "profile") return await profileView(view);
+    if (parts[0] === "settings") return await settingsView(view);
+    if (parts[0] === "mylist") return await myListView();
+    if (parts[0] === "downloads") return await downloadsView(view, { play: playOffline, animeId: parts[1] });
+    if (parts[0] === "anime") {
+      await animeView(view, parts[1], { openPlayer: openPlayerFor });
+      if (!isNavCurrent(gen)) return;
+      // animeView already applied the accent; re-apply in case the theme
+      // flipped while the page was loading.
+      const a = currentAnime();
+      if (a) applyAnimeAccent(a);
+      return;
+    }
+    if (parts[0] === "search") return await searchView(params.get("q") || "");
+    return await homeView();
+  } catch (e) {
+    if (isNavCurrent(gen)) fail(e);
+  }
+}
+
+window.addEventListener("hashchange", () => {
+  view.scrollTop = 0;
+  topbar.classList.remove("lifted");
+  route();
+});
+
+// Clicking the nav item for the page you are already on must still re-route:
+// an anchor whose href equals the current hash fires no hashchange, so
+// without this, clicking Home while on Home would do nothing at all.
+document.querySelectorAll("#nav a").forEach((a) => {
+  a.addEventListener("click", () => {
+    if (a.getAttribute("href") === location.hash) route();
+  });
+});
+
+const topbar = document.getElementById("topbar");
+view.addEventListener(
+  "scroll",
+  () => topbar.classList.toggle("lifted", view.scrollTop > 6),
+  { passive: true }
+);
+
+/* ------------------------------ search box ------------------------------ */
+
+const searchForm = document.getElementById("searchform");
+const searchToggle = document.getElementById("search-toggle");
+const searchCloseBtn = document.getElementById("search-close");
+searchToggle.innerHTML = icon("search", 18);
+searchCloseBtn.innerHTML = icon("close", 14);
+
+// The search is an icon until opened: the bar expands from the magnifier
+// (and collapses back) with a width transition. Esc, the X, and clicking
+// the magnifier again all close it; the query is kept, so reopening
+// restores what was typed.
+function openSearch() {
+  if (searchForm.classList.contains("open")) return;
+  searchForm.classList.add("open");
+  searchBox.focus();
+  searchBox.select();
+}
+function closeSearch() {
+  if (!searchForm.classList.contains("open")) return;
+  searchForm.classList.remove("open");
+  suggestBox.hidden = true;
+  searchBox.blur();
+}
+searchToggle.addEventListener("click", () => {
+  if (searchForm.classList.contains("open")) closeSearch();
+  else openSearch();
+});
+searchCloseBtn.addEventListener("click", closeSearch);
+
+// Ctrl/Cmd+K opens the search from anywhere, the way every other app
+// does it; the visible hint chip is gone, the shortcut itself stays.
+// Escape first dismisses the suggestions, then closes the bar. The
+// preventDefault matters: a search input clears itself natively on Esc,
+// which would eat the query the bar is supposed to keep.
+window.addEventListener("keydown", (e) => {
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    openSearch();
+  } else if (e.key === "Escape" && document.activeElement === searchBox) {
+    e.preventDefault();
+    if (!suggestBox.hidden) suggestBox.hidden = true;
+    else closeSearch();
+  }
+});
+
+let suggestTimer;
+searchBox.addEventListener("input", () => {
+  clearTimeout(suggestTimer);
+  const q = searchBox.value.trim();
+  if (q.length < 2) {
+    suggestBox.hidden = true;
+    return;
+  }
+  suggestTimer = setTimeout(async () => {
+    try {
+      const items = await api.suggest(q);
+      // The fetch is debounced: by the time it lands the bar may have
+      // been closed. Never re-show the dropdown over a closed bar — it
+      // would render as a narrow strip the width of the collapsed icon.
+      if (!searchForm.classList.contains("open")) {
+        suggestBox.hidden = true;
+        return;
+      }
+      if (!items?.length) {
+        suggestBox.hidden = true;
+        return;
+      }
+      clear(suggestBox);
+      items.slice(0, 8).forEach((it) =>
+        suggestBox.append(
+          el(
+            "div",
+            { class: "s", onclick: () => { suggestBox.hidden = true; searchBox.value = ""; location.hash = `#/anime/${it.id}`; } },
+            el("img", { src: api.assetUrl(it.poster) }),
+            el("div", {}, el("div", {}, it.title), el("small", {}, [it.type, it.sub ? `${it.sub} sub` : null].filter(Boolean).join(" · ")))
+          )
+        )
+      );
+      suggestBox.hidden = false;
+    } catch {
+      suggestBox.hidden = true;
+    }
+  }, 220);
+});
+
+document.getElementById("searchform").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const q = searchBox.value.trim();
+  if (!q) return;
+  suggestBox.hidden = true;
+  location.hash = `#/search?q=${encodeURIComponent(q)}`;
+});
+
+document.addEventListener("click", (e) => {
+  if (!e.target.closest("#searchform")) suggestBox.hidden = true;
+});
+
+/* ------------------------------ account chip ------------------------------ */
+
+function renderAccount() {
+  const user = auth.getUser();
+  if (auth.isSignedIn() && user) {
+    const url = user.avatar ? api.assetUrl(user.avatar) : null;
+    accountBtn.replaceChildren(
+      url
+        ? img(url, user.name, "ac-mini")
+        : el("span", { class: "ac-mini fallback" }, (user.name || "?").charAt(0).toUpperCase())
+    );
+    accountBtn.classList.add("on");
+    accountBtn.title = `${user.name} · ${(user.zrc?.points ?? 0).toLocaleString()} ZRC`;
+  } else {
+    // Signed out, the chip is a neutral guest avatar — a glyph on a disc,
+    // never the user's photo. Clicking it opens the same sign-in view the
+    // old "Sign in" text button opened (accountBtn.onclick below).
+    accountBtn.replaceChildren(el("span", { class: "ac-mini guest", html: icon("user", 16) }));
+    accountBtn.classList.remove("on");
+    accountBtn.title = "Sign in to anifam.net";
+  }
+}
+
+accountBtn.onclick = () => {
+  if (auth.isSignedIn()) location.hash = "#/profile";
+  else openSignIn();
+};
+
+// Re-route only when the sign-in STATE flips (sign in / sign out / session
+// expired). The old code re-routed on every auth emit — including the
+// profile refresh that fires at boot and after every profile edit — which
+// rebuilt the current page (and replayed its fade-in) underneath the user.
+// That was the second half of the profile flicker (user video, 2026-11-28).
+// Profile edits repaint in place via profile.js's repaint() instead.
+let lastSignedIn = auth.isSignedIn();
+auth.onChange(() => {
+  renderAccount();
+  const now = auth.isSignedIn();
+  if (now !== lastSignedIn) {
+    lastSignedIn = now;
+    route();
+  }
+});
+
+/* ------------------------------ connectivity ------------------------------ */
+
+const netChip = document.getElementById("net");
+
+function renderNet() {
+  netChip.hidden = !api.isOffline();
+}
+
+api.onNetworkChange((up) => {
+  renderNet();
+  if (up) route();
+});
+
+/* ------------------------------ boot ------------------------------ */
+
+renderAccount();
+renderNet();
+api.getConfig().catch(() => {});
+if (auth.isSignedIn()) auth.refresh();
+route();
+
+/* ------------------------- glass shell wiring ------------------------- */
+// Hamburger + sidebar collapse (sidebars.md: hideable, discoverable).
+const sidebarToggle = () => {
+  const collapsed = document.body.classList.toggle("sidebar-collapsed");
+  document.body.classList.toggle("sidebar-pinned", !collapsed);
+  try {
+    localStorage.setItem("anifam.sidebar", collapsed ? "collapsed" : "open");
+  } catch { /* ignore */ }
+};
+try {
+  if (localStorage.getItem("anifam.sidebar") === "collapsed") {
+    document.body.classList.add("sidebar-collapsed");
+  }
+} catch { /* ignore */ }
+document.getElementById("hamburger")?.addEventListener("click", sidebarToggle);
+
+// Top-bar navigation: back / forward / reload (Music-app style).
+document.getElementById("nav-back")?.addEventListener("click", () => history.back());
+document.getElementById("nav-fwd")?.addEventListener("click", () => history.forward());
+document.getElementById("nav-reload")?.addEventListener("click", () => route());
+
+// Theme: the top-bar icon is a direct Light <-> Dark flip — every click must
+// visibly change the page. It used to cycle Auto -> Light -> Dark, and the
+// step onto Auto looked like nothing happened whenever Auto resolved to the
+// theme already on screen (Dark -> Auto on a dark system, Auto -> Light on
+// a light one), so one click in three appeared dead. Auto still exists, but
+// only on the Settings page, in the Appearance section.
+const themeBtn = document.getElementById("theme-btn");
+function paintThemeBtn() {
+  const resolved = resolvedTheme();
+  if (themeBtn) {
+    themeBtn.innerHTML = icon(resolved === "dark" ? "sun" : "moon", 18);
+    themeBtn.title = `Theme: ${resolved} (click for ${resolved === "dark" ? "light" : "dark"})`;
+  }
+  // Tint survives a theme flip in both themes now (light = soft pastel
+  // wash); with no stored tint, fall back to the default violet.
+  if (!reapplyStoredTint()) applyDefaultTint();
+}
+themeBtn?.addEventListener("click", () => {
+  setTheme(resolvedTheme() === "dark" ? "light" : "dark");
+});
+onThemeChange(paintThemeBtn);
+paintThemeBtn();
+
+// The sidebar gear opens the Settings page now, not the old popover: every
+// setting lives on #/settings, in one place.
+const settingsBtn = document.getElementById("settings-btn");
+settingsBtn?.addEventListener("click", () => {
+  if (location.hash === "#/settings") route();
+  else location.hash = "#/settings";
+});
+
+// Reduce motion is read from storage on startup; the switch itself lives on
+// the Settings page (motion.md: motion is optional, never the only signal).
+try {
+  if (localStorage.getItem("anifam.reduce-motion") === "1") document.body.classList.add("reduce-motion");
+} catch { /* ignore */ }
+
+// Custom window controls (frameless window, main.js).
+document.getElementById("win-min")?.addEventListener("click", () => window.desktop?.windowMinimize?.());
+document.getElementById("win-max")?.addEventListener("click", () => window.desktop?.windowMaximize?.());
+document.getElementById("win-close")?.addEventListener("click", () => window.desktop?.windowClose?.());
+// Double-click the top bar toggles maximise, like a native title bar.
+document.getElementById("topbar")?.addEventListener("dblclick", (e) => {
+  if (e.target.closest("button, input, form, a")) return;
+  window.desktop?.windowMaximize?.();
+});
+
+// Sidebar + top-bar icons (icons.js). data-icon on each nav link.
+document.querySelectorAll("#nav a[data-icon]").forEach((a) => {
+  const ico = a.querySelector(".nav-ico");
+  if (ico) ico.innerHTML = icon(a.dataset.icon, 18);
+  // Collapsed rail: labels are hidden, so the name becomes the tooltip.
+  a.title = a.querySelector(".nav-label")?.textContent || "";
+});
+const setIco = (id, name, size = 18) => {
+  const n = document.getElementById(id);
+  if (n) n.innerHTML = icon(name, size);
+};
+setIco("hamburger", "menu");
+setIco("nav-back", "chevronLeft");
+setIco("nav-fwd", "chevronRight");
+setIco("nav-reload", "refresh");
+setIco("settings-ico", "gear");
+// Window controls: thin-line SVGs (icons.js), not typed glyphs.
+setIco("win-min", "winMin", 12);
+setIco("win-max", "winMax", 11);
+setIco("win-close", "close", 12);
+
+// Round 10: the sidebar version badge shows the real build version, and a
+// newer GitHub release is offered once per launch, in the background.
+paintAppVersion();
+autoCheckForUpdates();

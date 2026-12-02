@@ -1,0 +1,1277 @@
+//! Offline episode downloads, ported from Electron `src/downloads.js`
+//! faithfully (behaviour, bugs included, except where noted).
+//!
+//! The API hands out a download grant that is just a playback source plus
+//! a `download_id` and an expiry, so an episode is stored as the HLS
+//! playlist it came from, rewritten to point at local segment files. The
+//! renderer then plays it back through the normal hls.js path against the
+//! loopback file server ([`start_server`]).
+//!
+//! Notes on the port:
+//!
+//! * `pick_variant` returns just the chosen URL (`Option<String>`); the JS
+//!   returns `{ url, height }`. The height is only used for the choice, so
+//!   nothing is lost — the recorded cases assert the URL (and the height
+//!   is recorded in the case files for reference).
+//! * Where the JS `new URL(uri, base)` throws on a malformed base/URI,
+//!   `pick_variant` skips that variant and `relink` leaves that URI
+//!   untouched instead of throwing: a single bad line in a playlist must
+//!   not fail a whole download in the Tauri build, where there is no
+//!   renderer `try/catch` around the call. Valid URLs behave identically
+//!   (see `tests/cases/`).
+//! * `run_grab` takes the `cancelled` set explicitly (the JS keeps a
+//!   module-level `Set`); on `Err("cancelled")` the caller deletes the
+//!   folder with [`remove_local`], mirroring the JS `dl:start` handler.
+//! * `start_server` binds a fresh listener per call (the JS keeps a
+//!   singleton); the Tauri layer calls it once and keeps the port.
+//! * `downloads.js` `getText`/`getBytes` use bare `fetch` (no timeout);
+//!   this port likewise sets no request timeout on the download client.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use url::Url;
+
+/// MIME map from `downloads.js:10-17`.
+fn mime_for(path: &Path) -> &'static str {
+    match path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_lowercase)
+        .as_deref()
+    {
+        Some("m3u8") => "application/vnd.apple.mpegurl",
+        Some("ts") => "video/mp2t",
+        Some("m4s") | Some("mp4") => "video/mp4",
+        Some("vtt") => "text/vtt",
+        Some("json") => "application/json",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Segment/key download job produced by [`relink`].
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DownloadJob {
+    pub url: String,
+    pub name: String,
+}
+
+/// Progress report, mirroring the JS `dl:progress` patch
+/// `{ id, state, done, total, bytes }` (state is always `"downloading"`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ProgressEvent {
+    pub id: String,
+    pub state: String,
+    pub done: usize,
+    pub total: usize,
+    pub bytes: u64,
+}
+
+/// Download concurrency (`downloads.js` `CONCURRENCY`).
+pub const CONCURRENCY: usize = 4;
+
+/// Extension of a URI's path part (query/fragment stripped), lowercased
+/// with the dot — JS `extOf`, `/\.([a-z0-9]{1,5})$/i`. `""` when there is
+/// no such extension.
+pub fn ext_of(uri: &str) -> String {
+    let pathname = uri.split(['?', '#']).next().unwrap_or("");
+    let Some(dot) = pathname.rfind('.') else {
+        return String::new();
+    };
+    let ext = &pathname[dot + 1..];
+    if ext.is_empty() || ext.len() > 5 || !ext.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        return String::new();
+    }
+    format!(".{}", ext.to_ascii_lowercase())
+}
+
+/// Parse `KEY=VALUE,KEY="QUOTED VALUE"` attribute lists — JS `parseAttrs`,
+/// `/([A-Z0-9-]+)=("[^"]*"|[^,]*)/g`.
+fn parse_attrs(line: &str) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if !(b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-') {
+            i += 1;
+            continue;
+        }
+        let key_start = i;
+        while i < bytes.len()
+            && (bytes[i].is_ascii_uppercase() || bytes[i].is_ascii_digit() || bytes[i] == b'-')
+        {
+            i += 1;
+        }
+        let key = &line[key_start..i];
+        if i >= bytes.len() || bytes[i] != b'=' {
+            continue;
+        }
+        i += 1;
+        let value;
+        if i < bytes.len() && bytes[i] == b'"' {
+            i += 1;
+            let val_start = i;
+            while i < bytes.len() && bytes[i] != b'"' {
+                i += 1;
+            }
+            value = line[val_start..i].to_string();
+            if i < bytes.len() {
+                i += 1; // closing quote
+            }
+        } else {
+            let val_start = i;
+            while i < bytes.len() && bytes[i] != b',' {
+                i += 1;
+            }
+            value = line[val_start..i].to_string();
+        }
+        out.insert(key.to_string(), value);
+    }
+    out
+}
+
+fn resolve_url(uri: &str, base: &str) -> Option<String> {
+    Url::parse(base)
+        .and_then(|b| b.join(uri))
+        .ok()
+        .map(|u| u.to_string())
+}
+
+/// JS `Number(x)` for a resolution height: decimal floats parse, anything
+/// else is `0` (including `""`, which JS `Number("")` also reads as `0`).
+/// Hex strings (`"0x10"`) differ — JS reads them as 16 — but RESOLUTION
+/// heights are decimal in practice.
+fn js_number(s: &str) -> f64 {
+    s.trim().parse::<f64>().unwrap_or(0.0)
+}
+
+/// Pick the variant closest to (but not above) the granted quality —
+/// JS `pickVariant(master, baseUrl, wantHeight)`. `quality == 0` means
+/// "no limit" (the JS `!wanted` branch), so the highest variant wins.
+/// Returns the resolved variant URL, or `None` when the master lists no
+/// usable variant.
+pub fn pick_variant(master: &str, base_url: &str, quality: u32) -> Option<String> {
+    let lines: Vec<&str> = master.split('\n').collect();
+    let mut variants: Vec<(String, f64)> = Vec::new();
+    for (i, raw) in lines.iter().enumerate() {
+        let line = raw.trim();
+        if !line.starts_with("#EXT-X-STREAM-INF") {
+            continue;
+        }
+        let attrs = parse_attrs(line);
+        let mut uri = "";
+        for next in lines.iter().skip(i + 1) {
+            let next = next.trim();
+            if next.is_empty() || next.starts_with('#') {
+                continue;
+            }
+            uri = next;
+            break;
+        }
+        if uri.is_empty() {
+            continue;
+        }
+        let Some(url) = resolve_url(uri, base_url) else {
+            continue;
+        };
+        let height = attrs
+            .get("RESOLUTION")
+            .and_then(|r| r.split('x').nth(1))
+            .map_or(0.0, js_number);
+        variants.push((url, height));
+    }
+    if variants.is_empty() {
+        return None;
+    }
+    let wanted = f64::from(quality);
+    let under: Vec<&(String, f64)> = variants
+        .iter()
+        .filter(|(_, h)| wanted == 0.0 || *h <= wanted)
+        .collect();
+    let pool: &[&(String, f64)] = if under.is_empty() {
+        &variants.iter().collect::<Vec<_>>()
+    } else {
+        &under
+    };
+    // `reduce((a, b) => b.height > a.height ? b : a)` — first max wins.
+    let best = pool
+        .iter()
+        .fold(None, |acc: Option<&&(String, f64)>, v| match acc {
+            None => Some(v),
+            Some(a) => {
+                if v.1 > a.1 {
+                    Some(v)
+                } else {
+                    Some(a)
+                }
+            }
+        })?;
+    Some(best.0.clone())
+}
+
+/// Rewrite every URI in a media playlist to a flat local filename — JS
+/// `relink(text, mediaUrl)`. Segments become `seg_00000.<ext>` (default
+/// `.ts`), key/map URIs become `key_<n>.<ext>` (default `.bin`), and the
+/// returned jobs carry the absolute URLs. Lines are split on `\r?\n` and
+/// rejoined with `\n`, exactly like the JS.
+pub fn relink(text: &str, media_url: &str) -> (String, Vec<DownloadJob>) {
+    let mut jobs: Vec<DownloadJob> = Vec::new();
+    let mut segs = 0usize;
+    let mut keys = 0usize;
+    let mut out_lines: Vec<String> = Vec::new();
+    for raw_line in text.split('\n') {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            out_lines.push(line.to_string());
+            continue;
+        }
+        if trimmed.starts_with('#') {
+            // Replace every URI="..." (JS global regex /URI="([^"]+)"/g).
+            let mut out = String::with_capacity(line.len());
+            let mut rest = line;
+            while let Some(start) = rest.find("URI=\"") {
+                let after = &rest[start + 5..];
+                match after.find('"') {
+                    Some(0) => {
+                        // Empty URI="": the JS regex needs [^"]+, so this
+                        // position does not match; move past it.
+                        out.push_str(&rest[..start + 5]);
+                        rest = after;
+                    }
+                    Some(end) => {
+                        let uri = &after[..end];
+                        let ext = ext_of(uri);
+                        let ext = if ext.is_empty() { ".bin" } else { ext.as_str() };
+                        let name = format!("key_{keys}{ext}");
+                        keys += 1;
+                        if let Some(url) = resolve_url(uri, media_url) {
+                            jobs.push(DownloadJob {
+                                url,
+                                name: name.clone(),
+                            });
+                            out.push_str(&rest[..start]);
+                            out.push_str(&format!("URI=\"{name}\""));
+                        } else {
+                            out.push_str(&rest[..start]);
+                            out.push_str(&format!("URI=\"{uri}\""));
+                        }
+                        rest = &after[end + 1..];
+                    }
+                    None => break,
+                }
+            }
+            out.push_str(rest);
+            out_lines.push(out);
+            continue;
+        }
+        let ext = ext_of(trimmed);
+        let ext = if ext.is_empty() { ".ts" } else { ext.as_str() };
+        let name = format!("seg_{segs:05}{ext}", segs = segs);
+        segs += 1;
+        if let Some(url) = resolve_url(trimmed, media_url) {
+            jobs.push(DownloadJob {
+                url,
+                name: name.clone(),
+            });
+        }
+        out_lines.push(name);
+    }
+    (out_lines.join("\n"), jobs)
+}
+
+fn download_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .build()
+            .expect("failed to build download HTTP client")
+    })
+}
+
+fn fetch_bytes(url: &str, headers: &HashMap<String, String>) -> Result<Vec<u8>, String> {
+    let mut req = download_client().get(url);
+    for (k, v) in headers {
+        req = req.header(k.as_str(), v.as_str());
+    }
+    let res = req
+        .send()
+        .map_err(|e| format!("fetch failed for {url}: {e}"))?;
+    if !res.status().is_success() {
+        let pathname = Url::parse(url)
+            .map(|u| u.path().to_string())
+            .unwrap_or_else(|_| url.to_string());
+        return Err(format!("HTTP {} for {pathname}", res.status().as_u16()));
+    }
+    res.bytes()
+        .map(|b| b.to_vec())
+        .map_err(|e| format!("read failed for {url}: {e}"))
+}
+
+fn fetch_text(url: &str, headers: &HashMap<String, String>) -> Result<String, String> {
+    let bytes = fetch_bytes(url, headers)?;
+    String::from_utf8(bytes).map_err(|e| format!("response from {url} is not UTF-8 text: {e}"))
+}
+
+/// JS `String(v)`: numbers/booleans stringify, `null` -> `"null"`,
+/// missing -> `"undefined"`.
+fn js_string(v: Option<&serde_json::Value>) -> String {
+    match v {
+        None => "undefined".to_string(),
+        Some(serde_json::Value::Null) => "null".to_string(),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Bool(b)) => b.to_string(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::Array(_)) | Some(serde_json::Value::Object(_)) => {
+            "[object Object]".to_string()
+        }
+    }
+}
+
+/// JS `grant.field || null`: falsy (`false`, `0`, `""`, `null`, missing)
+/// becomes JSON `null`, everything else passes through untouched.
+fn js_or_null(v: Option<&serde_json::Value>) -> serde_json::Value {
+    match v {
+        None => serde_json::Value::Null,
+        Some(serde_json::Value::Null) => serde_json::Value::Null,
+        Some(serde_json::Value::Bool(false)) => serde_json::Value::Null,
+        Some(serde_json::Value::Number(n)) => {
+            if n.as_f64().is_some_and(|f| f == 0.0) {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::Number(n.clone())
+            }
+        }
+        Some(serde_json::Value::String(s)) => {
+            if s.is_empty() {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String(s.clone())
+            }
+        }
+        Some(other) => other.clone(),
+    }
+}
+
+/// `new Date().toISOString()` — UTC, `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+fn iso_now() -> String {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let secs = now.as_secs() as i64;
+    let millis = now.subsec_millis();
+    let days = secs.div_euclid(86_400);
+    let secs_of_day = secs.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{millis:03}Z",
+        secs_of_day / 3600,
+        (secs_of_day / 60) % 60,
+        secs_of_day % 60,
+    )
+}
+
+/// Days since 1970-01-01 -> (year, month, day); Howard Hinnant's
+/// civil-from-days algorithm.
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (if m <= 2 { y + 1 } else { y }, m, d)
+}
+
+fn grant_headers(grant: &serde_json::Value) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if let Some(serde_json::Value::Object(map)) = grant.get("media_headers") {
+        for (k, v) in map {
+            let s = match v {
+                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::Bool(b) => b.to_string(),
+                serde_json::Value::Number(n) => n.to_string(),
+                _ => continue,
+            };
+            out.insert(k.clone(), s);
+        }
+    }
+    out
+}
+
+fn grant_quality(grant: &serde_json::Value) -> u32 {
+    match grant.get("quality") {
+        Some(serde_json::Value::Number(n)) => n.as_u64().unwrap_or(0) as u32,
+        Some(serde_json::Value::String(s)) => s.parse::<f64>().unwrap_or(0.0) as u32,
+        _ => 0,
+    }
+}
+
+/// Download one granted episode into `root/<download_id>/`, mirroring
+/// `downloads.js` `grab()` (:155-252). Progress is reported through
+/// `on_progress` — first `done: 0`, then every 4th segment or on
+/// completion — and the returned `serde_json::Value` is the `meta.json`
+/// entry (also written to disk).
+///
+/// `cancelled` is checked between jobs; when the id is present the grab
+/// aborts with `Err("cancelled")` and the caller deletes the folder with
+/// [`remove_local`], exactly like the JS `dl:start` handler.
+pub fn run_grab(
+    root: &Path,
+    grant: &serde_json::Value,
+    meta: &serde_json::Value,
+    cancelled: &Arc<Mutex<HashSet<String>>>,
+    on_progress: &(dyn Fn(ProgressEvent) + Sync),
+) -> Result<serde_json::Value, String> {
+    let id = js_string(grant.get("download_id"));
+    let dir = root.join(&id);
+    let headers = grant_headers(grant);
+    let url = grant
+        .get("url")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "bad_grant".to_string())?
+        .to_string();
+
+    fs::create_dir_all(&dir).map_err(|e| format!("failed to create {dir:?}: {e}"))?;
+
+    let master = fetch_text(&url, &headers)?;
+    let mut media_url = url.clone();
+    let mut media_text = master;
+    if media_text.contains("#EXT-X-STREAM-INF") {
+        if let Some(variant) = pick_variant(&media_text, &url, grant_quality(grant)) {
+            media_url = variant;
+            media_text = fetch_text(&media_url, &headers)?;
+        }
+    }
+
+    let (text, jobs) = relink(&media_text, &media_url);
+    let total = jobs.len();
+    let bytes = Arc::new(AtomicU64::new(0));
+    let done = Arc::new(AtomicUsize::new(0));
+    let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    on_progress(ProgressEvent {
+        id: id.clone(),
+        state: "downloading".to_string(),
+        done: 0,
+        total,
+        bytes: 0,
+    });
+
+    let record_error = |first_error: &Arc<Mutex<Option<String>>>, msg: String| {
+        if let Ok(mut slot) = first_error.lock() {
+            if slot.is_none() {
+                *slot = Some(msg);
+            }
+        }
+    };
+    let is_cancelled = |cancelled: &Arc<Mutex<HashSet<String>>>| {
+        cancelled
+            .lock()
+            .map(|set| set.contains(&id))
+            .unwrap_or(false)
+    };
+
+    let jobs = Arc::new(jobs);
+    let dir = Arc::new(dir);
+    std::thread::scope(|s| {
+        let workers = CONCURRENCY.min(total.max(1));
+        let cursor = Arc::new(AtomicUsize::new(0));
+        for _ in 0..workers {
+            let jobs = Arc::clone(&jobs);
+            let dir = Arc::clone(&dir);
+            let bytes = Arc::clone(&bytes);
+            let done = Arc::clone(&done);
+            let first_error = Arc::clone(&first_error);
+            let cursor = Arc::clone(&cursor);
+            let id = id.clone();
+            let headers = headers.clone();
+            s.spawn(move || loop {
+                if is_cancelled(cancelled) {
+                    record_error(&first_error, "cancelled".to_string());
+                    return;
+                }
+                let index = cursor.fetch_add(1, Ordering::SeqCst);
+                if index >= jobs.len() {
+                    return;
+                }
+                if is_cancelled(cancelled) {
+                    record_error(&first_error, "cancelled".to_string());
+                    return;
+                }
+                let job = &jobs[index];
+                match fetch_bytes(&job.url, &headers) {
+                    Ok(buf) => {
+                        if let Err(e) = fs::write(dir.join(&job.name), &buf) {
+                            record_error(
+                                &first_error,
+                                format!("failed to write {}: {e}", job.name),
+                            );
+                            return;
+                        }
+                        bytes.fetch_add(buf.len() as u64, Ordering::SeqCst);
+                        let new_done = done.fetch_add(1, Ordering::SeqCst) + 1;
+                        if new_done.is_multiple_of(4) || new_done == total {
+                            on_progress(ProgressEvent {
+                                id: id.clone(),
+                                state: "downloading".to_string(),
+                                done: new_done,
+                                total,
+                                bytes: bytes.load(Ordering::SeqCst),
+                            });
+                        }
+                    }
+                    Err(e) => {
+                        record_error(&first_error, e);
+                        return;
+                    }
+                }
+            });
+        }
+    });
+
+    if let Some(err) = first_error.lock().ok().and_then(|g| g.clone()) {
+        return Err(err);
+    }
+
+    fs::write(dir.join("index.m3u8"), &text)
+        .map_err(|e| format!("failed to write index.m3u8: {e}"))?;
+    let total_bytes = bytes.load(Ordering::SeqCst);
+
+    // Subtitles: only the languages the caller listed (`subLangs`,
+    // English first), first track per language; a missing track must not
+    // fail the whole download.
+    let wanted: Option<Vec<String>> = grant.get("subLangs").and_then(|v| {
+        v.as_array().map(|a| {
+            a.iter()
+                .filter_map(|l| l.as_str().map(|s| s.to_lowercase()))
+                .collect()
+        })
+    });
+    let mut by_lang: HashMap<String, &serde_json::Value> = HashMap::new();
+    if let Some(serde_json::Value::Array(subs)) = grant.get("subtitles") {
+        for sub in subs {
+            let lang = sub
+                .get("lang")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_lowercase();
+            if !lang.is_empty() && !by_lang.contains_key(&lang) {
+                by_lang.insert(lang, sub);
+            }
+        }
+    }
+    let picked: Vec<&serde_json::Value> = match &wanted {
+        Some(wanted) => wanted
+            .iter()
+            .filter_map(|l| by_lang.get(l).copied())
+            .collect(),
+        None => grant
+            .get("subtitles")
+            .and_then(serde_json::Value::as_array)
+            .map(|a| a.iter().collect())
+            .unwrap_or_default(),
+    };
+
+    let mut subtitles: Vec<serde_json::Value> = Vec::new();
+    let mut sub_bytes: u64 = 0;
+    for sub in picked {
+        let Some(sub_url) = sub.get("url").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let name = format!("sub_{}.vtt", subtitles.len());
+        match fetch_bytes(sub_url, &headers) {
+            Ok(buf) => {
+                if fs::write(dir.join(&name), &buf).is_err() {
+                    continue;
+                }
+                sub_bytes += buf.len() as u64;
+                let mut obj = serde_json::Map::new();
+                if let Some(lang) = sub.get("lang") {
+                    obj.insert("lang".to_string(), lang.clone());
+                }
+                if let Some(label) = sub.get("label") {
+                    obj.insert("label".to_string(), label.clone());
+                }
+                let default = match &wanted {
+                    Some(_) => subtitles.is_empty(),
+                    None => sub
+                        .get("default")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false),
+                };
+                obj.insert("default".to_string(), serde_json::Value::Bool(default));
+                obj.insert("file".to_string(), serde_json::Value::String(name));
+                subtitles.push(serde_json::Value::Object(obj));
+            }
+            Err(_) => {
+                // A missing subtitle track should not fail the download.
+            }
+        }
+    }
+
+    let mut entry = serde_json::Map::new();
+    entry.insert("id".to_string(), serde_json::Value::String(id));
+    entry.insert(
+        "downloadedAt".to_string(),
+        serde_json::Value::String(iso_now()),
+    );
+    entry.insert("keepUntil".to_string(), js_or_null(grant.get("keep_until")));
+    entry.insert("quality".to_string(), js_or_null(grant.get("quality")));
+    entry.insert("track".to_string(), js_or_null(grant.get("track")));
+    entry.insert("duration".to_string(), js_or_null(grant.get("duration")));
+    entry.insert("server".to_string(), js_or_null(grant.get("server")));
+    entry.insert("skip".to_string(), js_or_null(grant.get("skip")));
+    entry.insert(
+        "bytes".to_string(),
+        serde_json::Value::Number((total_bytes + sub_bytes).into()),
+    );
+    entry.insert(
+        "segments".to_string(),
+        serde_json::Value::Number(total.into()),
+    );
+    entry.insert(
+        "playlist".to_string(),
+        serde_json::Value::String("index.m3u8".to_string()),
+    );
+    entry.insert("subtitles".to_string(), serde_json::Value::Array(subtitles));
+    // ...meta last, so caller metadata overrides the built-in fields.
+    if let Some(meta_map) = meta.as_object() {
+        for (k, v) in meta_map {
+            entry.insert(k.clone(), v.clone());
+        }
+    }
+    let entry = serde_json::Value::Object(entry);
+    fs::write(
+        dir.join("meta.json"),
+        serde_json::to_string_pretty(&entry).unwrap_or_else(|_| "{}".to_string()),
+    )
+    .map_err(|e| format!("failed to write meta.json: {e}"))?;
+    Ok(entry)
+}
+
+fn read_entry(root: &Path, id: &str) -> Option<serde_json::Value> {
+    let raw = fs::read_to_string(root.join(id).join("meta.json")).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+/// List stored downloads (`downloads.js` `listLocal`): every `*/meta.json`
+/// that parses, with `ready` set iff its playlist file exists, sorted by
+/// `downloadedAt` descending. A missing root reads as an empty list.
+pub fn list_local(root: &Path) -> Vec<serde_json::Value> {
+    let Ok(ids) = fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out: Vec<serde_json::Value> = Vec::new();
+    for entry in ids.flatten() {
+        let id = entry.file_name().to_string_lossy().into_owned();
+        let Some(mut value) = read_entry(root, &id) else {
+            continue;
+        };
+        let playlist = value
+            .get("playlist")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("index.m3u8")
+            .to_string();
+        let ready = root.join(&id).join(playlist).exists();
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert("ready".to_string(), serde_json::Value::Bool(ready));
+        }
+        out.push(value);
+    }
+    out.sort_by_key(|a| std::cmp::Reverse(js_string(a.get("downloadedAt"))));
+    out
+}
+
+/// Drop folders left behind by a download that never finished (`downloads.js`
+/// `sweepOrphans`): any entry without a readable `meta.json` is removed.
+pub fn sweep_orphans(root: &Path) {
+    let Ok(ids) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in ids.flatten() {
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if read_entry(root, &id).is_none() {
+            // JS fsp.rm(..., { recursive: true, force: true }) removes
+            // files as well as folders.
+            let p = root.join(&id);
+            if p.is_dir() {
+                let _ = fs::remove_dir_all(&p);
+            } else {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+/// Lexically normalize a path (resolve `.`/`..` without touching the
+/// filesystem), making it absolute against the current directory when
+/// relative. Mirrors `path.resolve` for the traversal guard.
+fn resolve_lexical(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("/"))
+            .join(path)
+    };
+    let mut out = PathBuf::new();
+    for comp in absolute.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Delete one stored download (`downloads.js` `removeLocal`). The resolved
+/// directory must stay strictly inside `root` (the JS guard rejects the
+/// root itself too: `dir.startsWith(base + path.sep)`); anything else is
+/// refused with `PermissionDenied`. A missing directory is a no-op success
+/// (the JS `rm(..., { force: true })`).
+pub fn remove_local(root: &Path, id: &str) -> std::io::Result<()> {
+    let base = resolve_lexical(root);
+    let dir = resolve_lexical(&base.join(id));
+    let base_prefix = format!("{}{}", base.display(), std::path::MAIN_SEPARATOR);
+    if !dir.to_string_lossy().starts_with(&base_prefix) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!("refused: {id:?} escapes the downloads root"),
+        ));
+    }
+    match fs::remove_dir_all(&dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => {
+            // The JS rm(..., { recursive: true }) also removes a lone
+            // file; keep that behaviour for a file entry.
+            if dir.is_file() {
+                fs::remove_file(&dir)
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+/// The downloads root for an app-data directory. On Windows, an existing
+/// `%APPDATA%\\AniFam\\downloads` wins, so the Tauri build keeps the
+/// Electron build's downloads; otherwise `<app_data_dir>/downloads`.
+pub fn downloads_root(app_data_dir: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Ok(appdata) = std::env::var("APPDATA") {
+            let legacy = PathBuf::from(appdata).join("AniFam").join("downloads");
+            if legacy.exists() {
+                return legacy;
+            }
+        }
+    }
+    app_data_dir.join("downloads")
+}
+
+fn write_http_response(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+) {
+    let mut out = format!("HTTP/1.1 {status} {reason}\r\n");
+    for (k, v) in headers {
+        out.push_str(&format!("{k}: {v}\r\n"));
+    }
+    out.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    out.push_str("Connection: close\r\n\r\n");
+    let _ = stream.write_all(out.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn handle_file_connection(mut stream: TcpStream, base: PathBuf) {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
+    let mut reader = BufReader::new(match stream.try_clone() {
+        Ok(s) => s,
+        Err(_) => return,
+    });
+    let mut request_line = String::new();
+    if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
+        return;
+    }
+    // Consume the remaining request headers.
+    loop {
+        let mut line = String::new();
+        match reader.read_line(&mut line) {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {}
+        }
+        if line.trim_end().is_empty() {
+            break;
+        }
+    }
+    drop(reader);
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
+    if parts.len() < 2 {
+        write_http_response(&mut stream, 400, "Bad Request", &[], b"");
+        return;
+    }
+    // JS: decodeURIComponent(new URL(req.url, "http://127.0.0.1").pathname).
+    let Some(rel) = raw_path_decode(parts[1]) else {
+        write_http_response(&mut stream, 400, "Bad Request", &[], b"");
+        return;
+    };
+    let full = resolve_lexical(&base.join(rel.trim_start_matches('/')));
+    let base_prefix = format!("{}{}", base.display(), std::path::MAIN_SEPARATOR);
+    if full != base && !full.to_string_lossy().starts_with(&base_prefix) {
+        write_http_response(&mut stream, 403, "Forbidden", &[], b"");
+        return;
+    }
+    match fs::read(&full) {
+        Ok(buf) => {
+            let headers = vec![
+                ("Content-Type".to_string(), mime_for(&full).to_string()),
+                ("Cache-Control".to_string(), "no-store".to_string()),
+                ("Access-Control-Allow-Origin".to_string(), "*".to_string()),
+            ];
+            write_http_response(&mut stream, 200, "OK", &headers, &buf);
+        }
+        Err(_) => {
+            write_http_response(&mut stream, 404, "Not Found", &[], b"");
+        }
+    }
+}
+
+/// Percent-decode a URL path the way `decodeURIComponent` does: `%XX`
+/// sequences must be valid hex and decode to UTF-8, or the URL is bad.
+/// A literal `+` stays a `+` (it is not a space in a path).
+fn percent_decode_path(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            let byte = u8::from_str_radix(hex, 16).ok()?;
+            out.push(byte);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Split the request target at `?`/`#`, percent-decode the path part.
+fn raw_path_decode(raw_target: &str) -> Option<String> {
+    let raw_path = raw_target.split(['?', '#']).next().unwrap_or("");
+    percent_decode_path(raw_path)
+}
+
+/// Start the loopback file server on 127.0.0.1 with an ephemeral port and
+/// return the port. The listener thread is detached and lives for the
+/// process lifetime. Serves `root` only: same MIME map as `downloads.js`,
+/// `Content-Length`, `Cache-Control: no-store`,
+/// `Access-Control-Allow-Origin: *`, traversal guard (403), missing file
+/// (404), bad URL (400).
+pub fn start_server(root: PathBuf) -> std::io::Result<u16> {
+    let listener = TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let base = resolve_lexical(&root);
+    std::thread::spawn(move || {
+        for conn in listener.incoming() {
+            match conn {
+                Ok(stream) => {
+                    let b = base.clone();
+                    std::thread::spawn(move || handle_file_connection(stream, b));
+                }
+                Err(_) => continue,
+            }
+        }
+    });
+    Ok(port)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::sync::mpsc;
+
+    pub(crate) fn temp_root(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("anifam-core-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn ext_of_matches_js() {
+        assert_eq!(ext_of("seg0.ts"), ".ts");
+        assert_eq!(ext_of("seg1.M4S"), ".m4s");
+        assert_eq!(ext_of("seg0.ts?token=abc"), ".ts");
+        assert_eq!(ext_of("seg0.ts#frag"), ".ts");
+        assert_eq!(ext_of("segment0"), "");
+        assert_eq!(ext_of("key.php?id=7"), ".php");
+        assert_eq!(ext_of("a.abcdef"), "");
+        assert_eq!(ext_of("a.b-c"), "");
+        assert_eq!(ext_of("dir.name/seg"), "");
+        assert_eq!(ext_of(".ts"), ".ts");
+    }
+
+    #[test]
+    fn parse_attrs_matches_js() {
+        let attrs = parse_attrs("#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720");
+        assert_eq!(attrs.get("BANDWIDTH").map(String::as_str), Some("800000"));
+        assert_eq!(
+            attrs.get("RESOLUTION").map(String::as_str),
+            Some("1280x720")
+        );
+        let attrs = parse_attrs("#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x1234");
+        assert_eq!(attrs.get("URI").map(String::as_str), Some("key.bin"));
+        assert_eq!(attrs.get("IV").map(String::as_str), Some("0x1234"));
+        let attrs = parse_attrs("#EXT-X-MAP:URI=\"init.mp4\"");
+        assert_eq!(attrs.get("URI").map(String::as_str), Some("init.mp4"));
+    }
+
+    #[test]
+    fn list_sweep_remove_round_trip() {
+        let root = temp_root("list");
+        // A ready entry and an orphan folder.
+        let good = root.join("ep1");
+        fs::create_dir_all(&good).unwrap();
+        fs::write(
+            good.join("meta.json"),
+            r#"{"id":"ep1","downloadedAt":"2026-11-30T10:00:00.000Z","playlist":"index.m3u8"}"#,
+        )
+        .unwrap();
+        fs::write(good.join("index.m3u8"), "#EXTM3U\n").unwrap();
+        let stale = root.join("ep2");
+        fs::create_dir_all(&stale).unwrap();
+        fs::write(
+            stale.join("meta.json"),
+            r#"{"id":"ep2","downloadedAt":"2026-11-30T11:00:00.000Z"}"#,
+        )
+        .unwrap();
+        fs::create_dir_all(root.join("orphan")).unwrap();
+        fs::write(root.join("bad.json"), "not json").unwrap();
+
+        let mut entries = list_local(&root);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].get("id").and_then(|v| v.as_str()), Some("ep2"));
+        assert_eq!(
+            entries[0].get("ready").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(
+            entries[1].get("ready").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+
+        sweep_orphans(&root);
+        assert!(!root.join("orphan").exists());
+        assert!(
+            !root.join("bad.json").exists(),
+            "a stray file without meta.json is swept too, like the JS fsp.rm"
+        );
+        entries = list_local(&root);
+        assert_eq!(entries.len(), 2);
+
+        remove_local(&root, "ep1").unwrap();
+        assert!(!root.join("ep1").exists());
+        assert!(remove_local(&root, "..").is_err());
+        assert!(remove_local(&root, "../escape").is_err());
+        assert!(
+            remove_local(&root, "").is_err(),
+            "the root itself is refused, like the JS guard"
+        );
+        remove_local(&root, "missing").unwrap();
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn downloads_root_appends_downloads() {
+        let dir = PathBuf::from("/tmp/some-app-data");
+        assert_eq!(
+            downloads_root(&dir),
+            PathBuf::from("/tmp/some-app-data/downloads")
+        );
+    }
+
+    #[test]
+    fn iso_now_shape() {
+        let s = iso_now();
+        assert_eq!(s.len(), 24, "{s}");
+        assert!(s.ends_with('Z'));
+        assert_eq!(&s[10..11], "T");
+        assert_eq!(&s[19..20], ".");
+    }
+
+    /// Loopback HTTP fixture for run_grab: serves canned bodies per path.
+    fn spawn_fixture(routes: HashMap<String, (String, Vec<u8>)>) -> (u16, mpsc::Receiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut stream) = conn else { continue };
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut first = String::new();
+                if reader.read_line(&mut first).is_err() {
+                    continue;
+                }
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) | Err(_) => break,
+                        Ok(_) => {}
+                    }
+                    if line.trim_end().is_empty() {
+                        break;
+                    }
+                }
+                drop(reader);
+                let path = first
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .split('?')
+                    .next()
+                    .unwrap_or("/")
+                    .to_string();
+                let _ = tx.send(path.clone());
+                let (ct, body) = routes
+                    .get(&path)
+                    .cloned()
+                    .unwrap_or_else(|| ("text/plain".to_string(), b"not found".to_vec()));
+                let status = if routes.contains_key(&path) {
+                    "200 OK"
+                } else {
+                    "404 Not Found"
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+        (port, rx)
+    }
+
+    #[test]
+    fn run_grab_full_flow_against_loopback() {
+        let mut routes: HashMap<String, (String, Vec<u8>)> = HashMap::new();
+        let master = "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nmid.m3u8\n";
+        let media = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\"\n#EXTINF:10,\nseg0.ts\n#EXTINF:10,\nseg1.ts\n#EXTINF:10,\nseg2.m4s\n#EXTINF:10,\nseg3.ts\n";
+        routes.insert(
+            "/master.m3u8".into(),
+            (
+                "application/vnd.apple.mpegurl".into(),
+                master.as_bytes().to_vec(),
+            ),
+        );
+        routes.insert(
+            "/mid.m3u8".into(),
+            (
+                "application/vnd.apple.mpegurl".into(),
+                media.as_bytes().to_vec(),
+            ),
+        );
+        routes.insert(
+            "/low.m3u8".into(),
+            (
+                "application/vnd.apple.mpegurl".into(),
+                media.as_bytes().to_vec(),
+            ),
+        );
+        routes.insert("/seg0.ts".into(), ("video/mp2t".into(), vec![0u8; 100]));
+        routes.insert("/seg1.ts".into(), ("video/mp2t".into(), vec![1u8; 200]));
+        routes.insert("/seg2.m4s".into(), ("video/mp4".into(), vec![2u8; 300]));
+        routes.insert("/seg3.ts".into(), ("video/mp2t".into(), vec![3u8; 400]));
+        routes.insert(
+            "/key.bin".into(),
+            ("application/octet-stream".into(), vec![9u8; 16]),
+        );
+        routes.insert(
+            "/sub-en.vtt".into(),
+            ("text/vtt".into(), b"WEBVTT\n".to_vec()),
+        );
+        let (port, _rx) = spawn_fixture(routes);
+
+        let root = temp_root("grab");
+        let grant = json!({
+            "download_id": 42,
+            "url": format!("http://127.0.0.1:{port}/master.m3u8"),
+            "media_headers": {},
+            "quality": 720,
+            "track": "sub",
+            "duration": 1200,
+            "server": "Server 1",
+            "skip": {"intro": 90},
+            "keep_until": "2026-12-07T00:00:00.000Z",
+            "subLangs": ["en", "ja"],
+            "subtitles": [
+                {"lang": "en", "label": "English", "default": false, "url": format!("http://127.0.0.1:{port}/sub-en.vtt")},
+                {"lang": "ja", "label": "Japanese", "default": true, "url": format!("http://127.0.0.1:{port}/missing-ja.vtt")}
+            ]
+        });
+        let meta = json!({"animeTitle": "Test Anime", "epId": 7, "epNumber": 1});
+        let cancelled = Arc::new(Mutex::new(HashSet::new()));
+        let events: Arc<Mutex<Vec<ProgressEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_clone = Arc::clone(&events);
+        let entry = run_grab(&root, &grant, &meta, &cancelled, &move |e| {
+            events_clone.lock().unwrap().push(e);
+        })
+        .expect("grab succeeds");
+
+        assert_eq!(entry.get("id").and_then(|v| v.as_str()), Some("42"));
+        assert_eq!(entry.get("quality").and_then(|v| v.as_u64()), Some(720));
+        assert_eq!(entry.get("track").and_then(|v| v.as_str()), Some("sub"));
+        assert_eq!(entry.get("segments").and_then(|v| v.as_u64()), Some(5));
+        // 100+200+300+400 segment bytes + 16 key bytes + 7 subtitle bytes.
+        assert_eq!(entry.get("bytes").and_then(|v| v.as_u64()), Some(1023));
+        assert_eq!(
+            entry.get("playlist").and_then(|v| v.as_str()),
+            Some("index.m3u8")
+        );
+        assert_eq!(
+            entry.get("animeTitle").and_then(|v| v.as_str()),
+            Some("Test Anime")
+        );
+        let subs = entry.get("subtitles").and_then(|v| v.as_array()).unwrap();
+        assert_eq!(subs.len(), 1, "missing ja track is swallowed");
+        assert_eq!(subs[0].get("lang").and_then(|v| v.as_str()), Some("en"));
+        assert_eq!(
+            subs[0].get("default").and_then(|v| v.as_bool()),
+            Some(true),
+            "first picked track is default when subLangs listed"
+        );
+        assert_eq!(
+            subs[0].get("file").and_then(|v| v.as_str()),
+            Some("sub_0.vtt")
+        );
+
+        let dir = root.join("42");
+        let index = fs::read_to_string(dir.join("index.m3u8")).unwrap();
+        assert!(index.contains("seg_00000.ts"), "{index}");
+        assert!(index.contains("seg_00002.m4s"), "{index}");
+        assert!(index.contains("URI=\"key_0.bin\""), "{index}");
+        assert!(dir.join("key_0.bin").exists());
+        assert!(dir.join("sub_0.vtt").exists());
+        assert!(dir.join("meta.json").exists());
+
+        let events = events.lock().unwrap();
+        assert_eq!(events.len(), 3, "initial + done=4 + done=5, got {events:?}");
+        assert_eq!(events[0].done, 0);
+        // The two completion reports can arrive in either order across
+        // worker threads; the set is what matters.
+        let mut dones: Vec<usize> = events.iter().map(|e| e.done).collect();
+        dones.sort_unstable();
+        assert_eq!(dones, vec![0, 4, 5]);
+        assert!(
+            events
+                .iter()
+                .any(|e| e.done == 5 && e.total == 5 && e.bytes == 1016),
+            "final report carries segment bytes only (subtitles come later): {events:?}"
+        );
+
+        let listed = list_local(&root);
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].get("ready").and_then(|v| v.as_bool()), Some(true));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn run_grab_cancelled_before_start() {
+        // The JS grab() fetches the master playlist before the cancelled
+        // check (which lives inside the per-job worker), so a cancelled
+        // grab with a reachable master still returns "cancelled" — but a
+        // grab whose master fetch fails reports the fetch error instead.
+        let mut routes: HashMap<String, (String, Vec<u8>)> = HashMap::new();
+        routes.insert(
+            "/mid.m3u8".into(),
+            (
+                "application/vnd.apple.mpegurl".into(),
+                b"#EXTM3U\n#EXTINF:10,\nseg0.ts\n".to_vec(),
+            ),
+        );
+        routes.insert("/seg0.ts".into(), ("video/mp2t".into(), vec![0u8; 10]));
+        let (port, _rx) = spawn_fixture(routes);
+        let root = temp_root("grab-cancel");
+        let grant = json!({
+            "download_id": "ep9",
+            "url": format!("http://127.0.0.1:{port}/mid.m3u8"),
+            "media_headers": {}
+        });
+        let mut set = HashSet::new();
+        set.insert("ep9".to_string());
+        let cancelled = Arc::new(Mutex::new(set));
+        let err = run_grab(&root, &grant, &json!({}), &cancelled, &|_| {}).unwrap_err();
+        assert_eq!(err, "cancelled");
+        // The caller deletes the folder on "cancelled" (JS dl:start).
+        remove_local(&root, "ep9").unwrap();
+        assert!(!root.join("ep9").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn file_server_serves_and_guards() {
+        let root = temp_root("server");
+        let ep = root.join("ep1");
+        fs::create_dir_all(&ep).unwrap();
+        fs::write(ep.join("index.m3u8"), "#EXTM3U\n").unwrap();
+        fs::write(ep.join("seg_00000.ts"), b"ts-bytes").unwrap();
+        let port = start_server(root.clone()).unwrap();
+        let client = reqwest::blocking::Client::new();
+        let res = client
+            .get(format!("http://127.0.0.1:{port}/ep1/index.m3u8"))
+            .send()
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        assert_eq!(
+            res.headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok()),
+            Some("application/vnd.apple.mpegurl")
+        );
+        assert_eq!(
+            res.headers()
+                .get("cache-control")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-store")
+        );
+        assert_eq!(res.text().unwrap(), "#EXTM3U\n");
+        let res = client
+            .get(format!("http://127.0.0.1:{port}/ep1/missing.ts"))
+            .send()
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 404);
+        let res = client
+            .get(format!("http://127.0.0.1:{port}/..%2F..%2Fetc%2Fpasswd"))
+            .send()
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 403);
+        let _ = fs::remove_dir_all(&root);
+    }
+}

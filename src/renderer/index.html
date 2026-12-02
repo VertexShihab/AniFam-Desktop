@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self' tauri: asset:; img-src 'self' https: data: tauri: asset:; media-src 'self' https: blob: http://127.0.0.1:*; connect-src 'self' tauri: asset: ipc: http://ipc.localhost https: blob: http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:;"
+    />
+    <title>AniFam</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="styles-auth.css" />
+    <link rel="stylesheet" href="styles-glass.css" />
+    <script type="module" src="theme.js"></script>
+    <script type="module" src="accent.js"></script>
+  </head>
+  <body>
+    <div id="app">
+      <!-- ============ Glass sidebar (Cider / macOS style) ============
+           Liquid Glass lives ONLY here and on the top bar — the functional
+           layer. Content underneath stays opaque (liquid-glass.md). -->
+      <aside id="sidebar" aria-label="Main navigation">
+        <div class="side-brand" data-nav="#/">
+          <button id="hamburger" class="icon-btn" type="button" title="Toggle sidebar" aria-label="Toggle sidebar"></button>
+          <img class="mark" src="logo.png" alt="" /><span class="word">AniFam</span>
+          <!-- Round 10: painted with the real build version on boot (updater.js) — never hardcoded. -->
+          <span class="side-version">…</span>
+        </div>
+        <nav id="nav" aria-label="Sections">
+          <div class="side-group">
+            <div class="side-label">Browse</div>
+            <a href="#/" data-nav="#/" data-icon="home"><span class="nav-ico"></span><span class="nav-label">Home</span></a>
+            <a href="#/genres" data-nav="#/genres" data-icon="compass"><span class="nav-ico"></span><span class="nav-label">Genres</span></a>
+            <a href="#/community" data-nav="#/community" data-icon="users"><span class="nav-ico"></span><span class="nav-label">Community</span></a>
+          </div>
+          <div class="side-group">
+            <div class="side-label">Library</div>
+            <a href="#/mylist" data-nav="#/mylist" data-icon="bookmark"><span class="nav-ico"></span><span class="nav-label">My List</span></a>
+            <a href="#/downloads" data-nav="#/downloads" data-icon="download"><span class="nav-ico"></span><span class="nav-label">Downloads</span></a>
+            <a href="#/profile" data-nav="#/profile" data-icon="user"><span class="nav-ico"></span><span class="nav-label">Profile</span></a>
+          </div>
+        </nav>
+        <div class="side-foot">
+          <button id="settings-btn" class="side-settings" type="button" title="Settings">
+            <span class="nav-ico" id="settings-ico"></span><span class="nav-label">Settings</span>
+          </button>
+        </div>
+      </aside>
+
+      <div id="main">
+        <header id="topbar">
+          <div class="nav-arrows">
+            <button id="nav-back" class="icon-btn" type="button" title="Back" aria-label="Back"></button>
+            <button id="nav-fwd" class="icon-btn" type="button" title="Forward" aria-label="Forward"></button>
+            <button id="nav-reload" class="icon-btn" type="button" title="Reload" aria-label="Reload"></button>
+          </div>
+          <form id="searchform" autocomplete="off">
+            <button id="search-toggle" class="icon-btn search-toggle" type="button" title="Search (Ctrl+K)" aria-label="Search"></button>
+            <input id="searchbox" type="search" placeholder="Search anime…" aria-label="Search anime" />
+            <button id="search-close" class="search-close" type="button" title="Close search (Esc)" aria-label="Close search"></button>
+            <div id="suggest" hidden></div>
+          </form>
+          <span class="topbar-flex" aria-hidden="true"></span>
+          <span id="net" class="net" hidden>Offline</span>
+          <button id="theme-btn" class="icon-btn" type="button" title="Switch theme" aria-label="Switch theme"></button>
+          <div class="top-right-cluster" role="group" aria-label="Account and window controls">
+            <button id="account" class="account" title="Account"></button>
+            <span class="cluster-sep" aria-hidden="true"></span>
+            <div class="win-controls" role="group" aria-label="Window controls">
+              <button id="win-min" class="win-btn" type="button" title="Minimise" aria-label="Minimise"></button>
+              <button id="win-max" class="win-btn" type="button" title="Maximise" aria-label="Maximise"></button>
+              <button id="win-close" class="win-btn close" type="button" title="Close" aria-label="Close"></button>
+            </div>
+          </div>
+        </header>
+
+        <main id="view"><div class="loader">Loading…</div></main>
+      </div>
+    </div>
+
+    <div id="modal-root" hidden></div>
+
+    <div id="player-root" hidden>
+      <div class="player-shell">
+        <video id="video" playsinline></video>
+        <div class="p-vignette"></div>
+
+        <div class="player-top">
+          <div class="p-tb-brand" aria-hidden="true"><img class="p-tb-mark" src="logo.png" alt=""><span class="p-tb-word">AniFam</span></div>
+          <span class="grow"></span>
+          <div class="win-controls" role="group" aria-label="Window controls">
+            <button id="p-win-min" class="win-btn" type="button" title="Minimise" aria-label="Minimise"></button>
+            <button id="p-win-max" class="win-btn" type="button" title="Maximise" aria-label="Maximise"></button>
+            <button id="p-win-close" class="win-btn close" type="button" title="Close" aria-label="Close"></button>
+          </div>
+        </div>
+
+        <div class="player-sub">
+          <button id="p-back" class="p-back" title="Back (Esc)"></button>
+          <div class="player-title">
+            <strong id="p-title"></strong><span id="p-sub"></span>
+          </div>
+          <span class="grow"></span>
+          <div id="p-party" class="p-party" hidden></div>
+        </div>
+
+        <div class="player-spinner" id="p-spinner"></div>
+        <div class="p-toast" id="p-toast"></div>
+        <div class="p-flash left" id="p-flash-l"></div>
+        <div class="p-flash right" id="p-flash-r"></div>
+
+        <div class="player-bottom">
+          <div class="seek-row">
+            <span id="p-cur" class="ptime">0:00</span>
+            <div class="seek-track" id="p-track">
+              <div class="seek-buffer" id="p-buffer"></div>
+              <div class="seek-marks" id="p-marks"></div>
+              <div class="seek-fill" id="p-fill"></div>
+              <div class="seek-thumb" id="p-thumb"></div>
+              <input id="p-seek" type="range" min="0" max="1000" value="0" aria-label="Seek" />
+              <div class="seek-tip" id="p-tip">0:00</div>
+            </div>
+            <span id="p-dur" class="ptime">0:00</span>
+          </div>
+          <div class="controls">
+            <button id="p-play" class="pbtn" title="Play/Pause (Space)"></button>
+            <button id="p-back10" class="pbtn" title="Back 10 seconds (←)"></button>
+            <button id="p-fwd10" class="pbtn" title="Forward 10 seconds (→)"></button>
+            <span class="grow"></span>
+            <div class="vol-wrap">
+              <button id="p-mute" class="pbtn" title="Mute (M)"></button>
+              <input id="p-vol" type="range" min="0" max="100" value="100" class="vol" aria-label="Volume" />
+            </div>
+            <span class="ctrl-div"></span>
+            <button id="p-prev" class="pbtn" title="Previous episode"></button>
+            <button id="p-next" class="pbtn" title="Next episode"></button>
+            <button id="p-subs" class="pbtn" title="Subtitles"></button>
+            <button id="p-dl" class="pbtn" title="Download this episode"></button>
+            <button id="p-settings" class="pbtn" title="Playback settings"></button>
+            <button id="p-full" class="pbtn" title="Fullscreen (F)"></button>
+          </div>
+        </div>
+
+        <button id="p-skip" class="p-skip" hidden></button>
+
+        <div id="p-menu" class="p-menu" hidden></div>
+      </div>
+    </div>
+
+    <script src="tauri-bridge.js"></script>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

@@ -1,0 +1,193 @@
+[
+  {
+    "name": "segments-relative-and-absolute",
+    "text": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nseg0.ts\n#EXTINF:10,\nhttps://cdn.example.com/abs/seg1.ts\n#EXTINF:10,\nsub/seg2.m4s\n",
+    "media_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_text": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:10\n#EXTINF:10,\nseg_00000.ts\n#EXTINF:10,\nseg_00001.ts\n#EXTINF:10,\nseg_00002.m4s\n",
+    "expected_jobs": [
+      {
+        "url": "https://cdn.example.com/hls/seg0.ts",
+        "name": "seg_00000.ts"
+      },
+      {
+        "url": "https://cdn.example.com/abs/seg1.ts",
+        "name": "seg_00001.ts"
+      },
+      {
+        "url": "https://cdn.example.com/hls/sub/seg2.m4s",
+        "name": "seg_00002.m4s"
+      }
+    ]
+  },
+  {
+    "name": "segment-query-string-ext-from-path",
+    "text": "#EXTM3U\n#EXTINF:10,\nseg0.ts?token=abc&x=1\n#EXTINF:10,\nseg1.m4s?token=abc\n",
+    "media_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_text": "#EXTM3U\n#EXTINF:10,\nseg_00000.ts\n#EXTINF:10,\nseg_00001.m4s\n",
+    "expected_jobs": [
+      {
+        "url": "https://cdn.example.com/hls/seg0.ts?token=abc&x=1",
+        "name": "seg_00000.ts"
+      },
+      {
+        "url": "https://cdn.example.com/hls/seg1.m4s?token=abc",
+        "name": "seg_00001.m4s"
+      }
+    ]
+  },
+  {
+    "name": "segment-no-ext-defaults-ts",
+    "text": "#EXTM3U\n#EXTINF:10,\nsegment0\n#EXTINF:10,\nsegment1\n",
+    "media_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_text": "#EXTM3U\n#EXTINF:10,\nseg_00000.ts\n#EXTINF:10,\nseg_00001.ts\n",
+    "expected_jobs": [
+      {
+        "url": "https://cdn.example.com/hls/segment0",
+        "name": "seg_00000.ts"
+      },
+      {
+        "url": "https://cdn.example.com/hls/segment1",
+        "name": "seg_00001.ts"
+      }
+    ]
+  },
+  {
+    "name": "key-uri-relative-and-absolute",
+    "text": "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.bin\",IV=0x1234\n#EXTINF:10,\nseg0.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"https://keys.example.com/k2.key\"\n#EXTINF:10,\nseg1.ts\n",
+    "media_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_text": "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key_0.bin\",IV=0x1234\n#EXTINF:10,\nseg_00000.ts\n#EXT-X-KEY:METHOD=AES-128,URI=\"key_1.key\"\n#EXTINF:10,\nseg_00001.ts\n",
+    "expected_jobs": [
+      {
+        "url": "https://cdn.example.com/hls/key.bin",
+        "name": "key_0.bin"
+      },
+      {
+        "url": "https://cdn.example.com/hls/seg0.ts",
+        "name": "seg_00000.ts"
+      },
+      {
+        "url": "https://keys.example.com/k2.key",
+        "name": "key_1.key"
+      },
+      {
+        "url": "https://cdn.example.com/hls/seg1.ts",
+        "name": "seg_00001.ts"
+      }
+    ]
+  },
+  {
+    "name": "key-uri-no-ext-defaults-bin",
+    "text": "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"keys/enc\"\n#EXTINF:10,\nseg0.ts\n",
+    "media_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_text": "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key_0.bin\"\n#EXTINF:10,\nseg_00000.ts\n",
+    "expected_jobs": [
+      {
+        "url": "https://cdn.example.com/hls/keys/enc",
+        "name": "key_0.bin"
+      },
+      {
+        "url": "https://cdn.example.com/hls/seg0.ts",
+        "name": "seg_00000.ts"
+      }
+    ]
+  },
+  {
+    "name": "map-uri",
+    "text": "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:10,\nseg0.m4s\n",
+    "media_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_text": "#EXTM3U\n#EXT-X-MAP:URI=\"key_0.mp4\"\n#EXTINF:10,\nseg_00000.m4s\n",
+    "expected_jobs": [
+      {
+        "url": "https://cdn.example.com/hls/init.mp4",
+        "name": "key_0.mp4"
+      },
+      {
+        "url": "https://cdn.example.com/hls/seg0.m4s",
+        "name": "seg_00000.m4s"
+      }
+    ]
+  },
+  {
+    "name": "empty-lines-preserved",
+    "text": "#EXTM3U\n\n#EXTINF:10,\nseg0.ts\n\n",
+    "media_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_text": "#EXTM3U\n\n#EXTINF:10,\nseg_00000.ts\n\n",
+    "expected_jobs": [
+      {
+        "url": "https://cdn.example.com/hls/seg0.ts",
+        "name": "seg_00000.ts"
+      }
+    ]
+  },
+  {
+    "name": "crlf-input-joins-lf",
+    "text": "#EXTM3U\r\n#EXTINF:10,\r\nseg0.ts\r\n#EXTINF:10,\r\nseg1.ts\r\n",
+    "media_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_text": "#EXTM3U\n#EXTINF:10,\nseg_00000.ts\n#EXTINF:10,\nseg_00001.ts\n",
+    "expected_jobs": [
+      {
+        "url": "https://cdn.example.com/hls/seg0.ts",
+        "name": "seg_00000.ts"
+      },
+      {
+        "url": "https://cdn.example.com/hls/seg1.ts",
+        "name": "seg_00001.ts"
+      }
+    ]
+  },
+  {
+    "name": "two-uri-attrs-one-line",
+    "text": "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"a.key\"\n#EXT-X-MAP:URI=\"init.mp4\"\n#EXTINF:10,\nseg0.ts\n",
+    "media_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_text": "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key_0.key\"\n#EXT-X-MAP:URI=\"key_1.mp4\"\n#EXTINF:10,\nseg_00000.ts\n",
+    "expected_jobs": [
+      {
+        "url": "https://cdn.example.com/hls/a.key",
+        "name": "key_0.key"
+      },
+      {
+        "url": "https://cdn.example.com/hls/init.mp4",
+        "name": "key_1.mp4"
+      },
+      {
+        "url": "https://cdn.example.com/hls/seg0.ts",
+        "name": "seg_00000.ts"
+      }
+    ]
+  },
+  {
+    "name": "key-uri-with-query",
+    "text": "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key.php?id=7\"\n#EXTINF:10,\nseg0.ts\n",
+    "media_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_text": "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128,URI=\"key_0.php\"\n#EXTINF:10,\nseg_00000.ts\n",
+    "expected_jobs": [
+      {
+        "url": "https://cdn.example.com/hls/key.php?id=7",
+        "name": "key_0.php"
+      },
+      {
+        "url": "https://cdn.example.com/hls/seg0.ts",
+        "name": "seg_00000.ts"
+      }
+    ]
+  },
+  {
+    "name": "empty-text",
+    "text": "",
+    "media_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_text": "",
+    "expected_jobs": []
+  },
+  {
+    "name": "comment-lines-untouched",
+    "text": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg0.ts\n",
+    "media_url": "https://cdn.example.com/hls/mid.m3u8?token=z",
+    "expected_text": "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:6\n#EXTINF:6.0,\nseg_00000.ts\n",
+    "expected_jobs": [
+      {
+        "url": "https://cdn.example.com/hls/seg0.ts",
+        "name": "seg_00000.ts"
+      }
+    ]
+  }
+]

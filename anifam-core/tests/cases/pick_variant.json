@@ -1,0 +1,130 @@
+[
+  {
+    "name": "quality-720-picks-720",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nmid.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhttps://cdn.example.com/high.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 720,
+    "expected_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_height": 720
+  },
+  {
+    "name": "quality-480-picks-360",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nmid.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhttps://cdn.example.com/high.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 480,
+    "expected_url": "https://cdn.example.com/hls/low.m3u8",
+    "expected_height": 360
+  },
+  {
+    "name": "quality-0-picks-highest",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nmid.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhttps://cdn.example.com/high.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 0,
+    "expected_url": "https://cdn.example.com/high.m3u8",
+    "expected_height": 1080
+  },
+  {
+    "name": "quality-2160-picks-highest",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nmid.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhttps://cdn.example.com/high.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 2160,
+    "expected_url": "https://cdn.example.com/high.m3u8",
+    "expected_height": 1080
+  },
+  {
+    "name": "quality-1080-exact",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nmid.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhttps://cdn.example.com/high.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 1080,
+    "expected_url": "https://cdn.example.com/high.m3u8",
+    "expected_height": 1080
+  },
+  {
+    "name": "quality-360-exact",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nmid.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhttps://cdn.example.com/high.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 360,
+    "expected_url": "https://cdn.example.com/hls/low.m3u8",
+    "expected_height": 360
+  },
+  {
+    "name": "no-resolution-all-zero-first-wins",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\na.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000\nb.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 720,
+    "expected_url": "https://cdn.example.com/hls/a.m3u8",
+    "expected_height": 0
+  },
+  {
+    "name": "no-stream-inf-null",
+    "master": "#EXTM3U\n#EXTINF:10,\nseg0.ts\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 720,
+    "expected_url": null,
+    "expected_height": null
+  },
+  {
+    "name": "empty-master-null",
+    "master": "",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 720,
+    "expected_url": null,
+    "expected_height": null
+  },
+  {
+    "name": "variant-without-uri-skipped",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nmid.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 720,
+    "expected_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_height": 720
+  },
+  {
+    "name": "crlf-master",
+    "master": "#EXTM3U\r\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\r\nlow.m3u8\r\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\r\nmid.m3u8\r\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 720,
+    "expected_url": "https://cdn.example.com/hls/mid.m3u8",
+    "expected_height": 720
+  },
+  {
+    "name": "malformed-resolution-height-zero",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1920xabc\nweird.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=640x360\nlow.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 720,
+    "expected_url": "https://cdn.example.com/hls/low.m3u8",
+    "expected_height": 360
+  },
+  {
+    "name": "resolution-without-x-height-zero",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1920\nflat.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=640x360\nlow.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 720,
+    "expected_url": "https://cdn.example.com/hls/low.m3u8",
+    "expected_height": 360
+  },
+  {
+    "name": "uri-after-blank-and-comment-lines",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\n\n#EXT-X-DEFINE:NAME=X,VALUE=Y\nlow.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 720,
+    "expected_url": "https://cdn.example.com/hls/low.m3u8",
+    "expected_height": 360
+  },
+  {
+    "name": "duplicate-heights-first-wins",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=1280x720\nfirst.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=900000,RESOLUTION=1280x720\nsecond.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/master.m3u8",
+    "quality": 720,
+    "expected_url": "https://cdn.example.com/hls/first.m3u8",
+    "expected_height": 720
+  },
+  {
+    "name": "base-with-query-and-subdir",
+    "master": "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360\nlow.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720\nmid.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=5000000,RESOLUTION=1920x1080\nhttps://cdn.example.com/high.m3u8\n",
+    "base_url": "https://cdn.example.com/hls/sub/master.m3u8?token=abc",
+    "quality": 720,
+    "expected_url": "https://cdn.example.com/hls/sub/mid.m3u8",
+    "expected_height": 720
+  }
+]

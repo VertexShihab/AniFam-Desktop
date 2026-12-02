@@ -1,0 +1,1438 @@
+:root {
+  /* Keeps native chrome — selects, checkbox ticks, scrollbars, the text caret —
+     on the dark side instead of the platform's default light. */
+  color-scheme: dark;
+
+  /* One accent. It marks state and nothing else — buttons that need to
+     shout use --solid instead.
+     Round 4 (2026-12-02): the real ytm-rs v0.4.0 app's accent is its logo
+     red #ff3048 (theme.rs › RED, sampled exactly off the running app).
+     It marks progress fills, the seek bar, focus rings and "on" toggles.
+     --accent-dim is NOT the accent: it is the muted grey-mauve selection
+     pill the real app uses for its active nav item (#342932), so every
+     "on" chip in the app reads as that pill, white text on top. */
+  --accent: #ff3048;
+  --accent-soft: #ff3048;
+  --accent-dim: #342932;
+  --accent-edge: rgba(255, 255, 255, 0.14);
+
+  /* Round 4, dark: the real app's static tokens (theme.rs, sampled off
+     the running v0.4.0 build) — near-black plum base #0c0a0e, surface
+     #1c1820, menu/raised #26222a. The page gradient itself is painted on
+     #app in styles-glass.css; these are the flat bases under it. */
+  --bg: #0c0a0e;
+  --bg-2: #141017;
+  --card: #1c1820;
+  --raised: #26222a;
+
+  /* Round 4 typography, real app: primary off-white #f2f0f5 (not pure
+     white), secondary/metadata #b2acba. */
+  --text: #f2f0f5;
+  --text-strong: #f2f0f5;
+  /* Body copy that should sit a step under a heading without going grey. */
+  --text-2: #b2acba;
+  --muted: #b2acba;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.14);
+
+  /* Primary action surface: full contrast, no accent spent. The play
+     control is a white circle on dark (the real app's player bar is
+     #050208), so the white is its text ink and the ink is the player
+     bar's near-black. */
+  --solid: #ffffff;
+  --solid-ink: #050208;
+
+  --ok: #55b57c;
+  --warn: #d8a13f;
+  --danger: #e4606a;
+
+  /* ytm-rs radii (preset.rs defaults): panels 8, cards 3, thumbs 2,
+     controls 18. In CSS px the art reads too square at 3, so the scale is
+     kept one step up from ytm-rs's own — panels 8, cards 8, small 4 — which
+     lands the same tight look at this density. */
+  --r-sm: 4px;
+  --r: 8px;
+  --r-lg: 12px;
+  --pill: 999px;
+
+  /* One page inset for every screen, so content does not step left or right as
+     the user moves between home, a category and an anime. */
+  --gutter: 30px;
+
+  /* The hover step of a solid button, which has to outrun --solid. */
+  --solid-hi: #ffffff;
+
+  /* A field that has to read as pressed into the surface, not laid on it. Which
+     way that goes is the one thing a theme cannot share: dark sinks under a black
+     wash, light has to lift with a faint one. */
+  --recess: rgba(0, 0, 0, 0.24);
+  --recess-hi: rgba(0, 0, 0, 0.48);
+
+  /* Every translucent surface in the app — hairline fills, hover washes, chip
+     fills, hairlines themselves — is one of these six, so a theme is a handful
+     of definitions rather than ninety call sites. In light they flip to black
+     washes, which is the same idea read the other way up.
+     ytm-rs (theme.rs › glass): white at 0.08 inactive, 0.14 hovered,
+     0.20 active — the first three steps here are exactly those. */
+  --ov-1: rgba(255, 255, 255, 0.08);
+  --ov-2: rgba(255, 255, 255, 0.14);
+  --ov-3: rgba(255, 255, 255, 0.2);
+  --ov-4: rgba(255, 255, 255, 0.24);
+  --ov-5: rgba(255, 255, 255, 0.55);
+  --ov-6: rgba(255, 255, 255, 0.92);
+
+  --ease: cubic-bezier(0.22, 0, 0.28, 1);
+  --fast: 130ms;
+  --slow: 190ms;
+  /* ytm-rs popup shadow (theme.rs › visuals): 0 8px, blur 28, black 50%. */
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 26px 64px rgba(0, 0, 0, 0.62);
+}
+
+/* The player draws over video and the hero draws over key art, so both keep the
+   dark set whatever the page theme is — the same reason a cinema does not turn
+   its lights on. Pinning the variables on the subtree is enough: they inherit
+   down and beat the root for everything inside.
+
+   `color` has to be re-stated here rather than left to inherit. A colour already
+   resolved on `body` is inherited as a value, not as a variable, so an element
+   that never sets `color` itself — a bare `h1` under the hero — keeps the light
+   ink off a dark backdrop. */
+#player-root,
+.hero {
+  color: var(--text);
+  --bg: #0c0a0e;
+  --bg-2: #141017;
+  --card: #1c1820;
+  --raised: #26222a;
+  --text: #f2f0f5;
+  --text-2: #b2acba;
+  --text-strong: #f2f0f5;
+  --muted: #b2acba;
+  --line: rgba(255, 255, 255, 0.08);
+  --line-2: rgba(255, 255, 255, 0.14);
+  --solid: #ffffff;
+  --solid-ink: #050208;
+  --solid-hi: #ffffff;
+  --recess: rgba(0, 0, 0, 0.24);
+  --recess-hi: rgba(0, 0, 0, 0.48);
+  --ov-1: rgba(255, 255, 255, 0.08);
+  --ov-2: rgba(255, 255, 255, 0.14);
+  --ov-3: rgba(255, 255, 255, 0.2);
+  --ov-4: rgba(255, 255, 255, 0.24);
+  --ov-5: rgba(255, 255, 255, 0.55);
+  --ov-6: rgba(255, 255, 255, 0.92);
+}
+
+/* Light is not the dark palette inverted — the surfaces go up, the ink comes
+   down, and the accent deepens so it holds its contrast on white.
+   ytm-rs light tokens (theme.rs): BG #f6f4f8, text #16141a, dim #56525e,
+   faint #7c7684, surface #fcfbfd, menu #ffffff. Two deliberate deviations:
+   --muted stays #6b6b78 because ytm-rs's faint #7c7684 is only 3.97:1 on
+   the light bg (below 4.5:1 for the small nav labels that use it here), and
+   --accent stays the deepened #d92b31 because ytm-rs's #ff3048 is only
+   3.33:1 as text on light — ytm-rs itself deepens the accent where
+   contrast needs it (`deepen`). */
+[data-theme="light"] {
+  color-scheme: light;
+
+  --accent: #d92b31;
+  --accent-soft: #c02027;
+  --accent-dim: rgba(217, 43, 49, 0.1);
+  --accent-edge: rgba(217, 43, 49, 0.45);
+
+  --bg: #f6f4f8;
+  --bg-2: #edeaf0;
+  --card: #fcfbfd;
+  --raised: #efedf2;
+
+  --text: #16141a;
+  --text-strong: #000000;
+  --text-2: #56525e;
+  --muted: #6b6b78;
+  --line: rgba(0, 0, 0, 0.08);
+  --line-2: rgba(0, 0, 0, 0.14);
+
+  --solid: #16141a;
+  --solid-ink: #ffffff;
+  --solid-hi: #000000;
+  --recess: rgba(0, 0, 0, 0.05);
+  --recess-hi: rgba(0, 0, 0, 0.1);
+
+  --ok: #2f8a55;
+  --warn: #9a6a12;
+  --danger: #c0303a;
+
+  /* ytm-rs light glass is the same 0.08 / 0.14 / 0.20 steps as dark, in
+     black instead of white (theme.rs › glass). */
+  --ov-1: rgba(0, 0, 0, 0.08);
+  --ov-2: rgba(0, 0, 0, 0.14);
+  --ov-3: rgba(0, 0, 0, 0.2);
+  --ov-4: rgba(0, 0, 0, 0.24);
+  --ov-5: rgba(0, 0, 0, 0.45);
+  --ov-6: rgba(0, 0, 0, 0.85);
+
+  --shadow: 0 1px 2px rgba(18, 18, 28, 0.06), 0 8px 24px rgba(18, 18, 28, 0.09);
+  --shadow-lg: 0 24px 60px rgba(18, 18, 28, 0.2);
+}
+
+* { box-sizing: border-box; }
+
+/* Nothing in this app is a document, so a stray drag across a poster row should
+   not smear a blue selection over the UI. Fields the user types into keep theirs. */
+* { user-select: none; }
+input, textarea, [contenteditable="true"], .selectable { user-select: text; }
+
+/* Flex/inline-block rules below would otherwise beat the UA's [hidden] rule. */
+[hidden] { display: none !important; }
+
+/* Keyboard focus is a state, so it is the one thing besides selection that
+   spends the accent — it is also the only colour that stays legible on both the
+   dark page and a near-white button. Fields are left out: they already announce
+   focus by lighting their own border, and a ring on top of that reads as an
+   error. The rule sits here, early, so a component that wants its own focus
+   treatment can still overwrite it. */
+:focus-visible { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
+input:not([type="checkbox"]):not([type="radio"]):focus-visible,
+textarea:focus-visible { outline: none; }
+
+html, body {
+  margin: 0;
+  height: 100%;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+  overflow: hidden;
+}
+
+button, input, select { font: inherit; color: inherit; }
+
+/* One scrollbar for every scroller in the app. Anything that did not get its
+   own rules — modals, popovers, suggestion lists, subtitle boxes — used to fall
+   back to the platform's chunky light one. */
+::-webkit-scrollbar { width: 11px; height: 11px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb {
+  background: var(--ov-2);
+  border: 3px solid transparent; background-clip: content-box;
+  border-radius: var(--pill);
+}
+::-webkit-scrollbar-thumb:hover { background: var(--ov-4); background-clip: content-box; }
+
+/* ---------- top bar ---------- */
+#topbar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 58px;
+  padding: 0 18px 0 20px;
+  background: var(--bg-2);
+  border-bottom: 1px solid var(--line);
+  position: relative;
+  z-index: 30;
+  /* Flat at rest; the shadow appears only once content is sliding under it. */
+  transition: box-shadow var(--slow) var(--ease), border-color var(--slow) var(--ease);
+}
+#topbar.lifted { box-shadow: var(--shadow); border-bottom-color: var(--line-2); }
+
+/* Space separates the mark from the tabs; a rule between them only added a
+   third vertical line to a bar that already has two edges. */
+.brand {
+  display: flex; align-items: center; gap: 9px;
+  padding: 0 16px 0 2px;
+  cursor: pointer; user-select: none;
+}
+.brand .mark { display: block; width: 27px; height: 27px; object-fit: contain; }
+/* The mark itself is white ink, which is the whole logo on a dark bar and no
+   logo at all on a light one. The light stylesheet carries a dark-inked cut of
+   the same artwork, so the mark swaps rather than gaining a plate behind it. */
+[data-theme="light"] .brand .mark { content: url(logo-light.png); }
+.brand .word { font-weight: 800; letter-spacing: -0.25px; font-size: 16px; color: var(--text-strong); }
+
+/* The active tab is marked by a hairline under its label, so the bar itself
+   stays flat and the accent stays one small, meaningful signal. */
+#nav { display: flex; align-self: stretch; }
+#nav a {
+  position: relative; display: inline-flex; align-items: center;
+  padding: 0 12px; text-decoration: none;
+  color: var(--muted); font-weight: 600; font-size: 13px;
+  transition: color var(--fast) var(--ease);
+}
+#nav a::after {
+  content: ""; position: absolute; left: 12px; right: 12px; bottom: 0; height: 2px;
+  background: var(--accent); border-radius: var(--pill);
+  transform: scaleX(0); transition: transform var(--slow) var(--ease);
+}
+#nav a:hover { color: var(--text); }
+#nav a.active { color: var(--text-strong); font-weight: 700; }
+#nav a.active::after { transform: scaleX(1); }
+
+/* On a wide window the tabs sit in the middle of the bar, so the space either
+   side of them is even instead of piling up between them and the search. The
+   offset is only safe once the bars either side are clear of the search field,
+   and `top`/`bottom` keep the active hairline on the bar's own edge. */
+@media (min-width: 1240px) {
+  #nav {
+    position: absolute; top: 0; bottom: 0;
+    left: 50%; transform: translateX(-50%);
+  }
+}
+
+/* The search is an icon until it is opened: the bar expands from the
+   magnifier with a width transition, and collapses back the same way.
+   A flex spacer after the form absorbs the width change, so the theme
+   toggle and the window cluster never move while it animates. */
+#searchform {
+  position: relative; flex: 0 0 auto;
+  display: flex; align-items: center;
+  width: 34px; height: 34px; margin-left: 8px;
+  border-radius: 50%;
+  border: 1px solid transparent; background: transparent;
+  transition: width 240ms var(--ease), border-radius 240ms var(--ease),
+    background var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+#searchform.open {
+  width: 300px; max-width: 34vw;
+  border-radius: var(--pill);
+  border-color: var(--line); background: var(--ov-1);
+}
+#searchform.open:focus-within { border-color: var(--accent-edge); background: var(--ov-2); }
+/* The magnifier is a real button now: it opens the bar, and closes it
+   again when it is already open. Round, so it reads as a plain icon
+   button both collapsed and at the left end of the open pill. */
+.search-toggle { border-radius: 50%; }
+#searchbox {
+  flex: 1 1 auto; min-width: 0; width: 0; padding: 0;
+  border: 0; outline: none; background: transparent;
+  font-size: 12.5px; opacity: 0; pointer-events: none;
+  transition: opacity 160ms var(--ease) 60ms, padding 240ms var(--ease);
+  -webkit-appearance: none; appearance: none;
+}
+#searchform.open #searchbox {
+  width: auto; padding: 8px 4px 8px 2px; opacity: 1; pointer-events: auto;
+}
+#searchbox::-webkit-search-cancel-button { display: none; }
+#searchbox::placeholder { color: var(--muted); }
+/* The X only exists while the bar is open; it closes the bar (Esc does
+   the same). Hidden with width 0 so it takes no space when collapsed. */
+.search-close {
+  flex: 0 0 auto; width: 0; height: 28px; padding: 0; margin: 0;
+  display: grid; place-items: center;
+  border: 0; border-radius: 50%; background: transparent;
+  color: var(--muted); cursor: pointer; opacity: 0; pointer-events: none;
+  transition: opacity 160ms var(--ease) 60ms, background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+#searchform.open .search-close {
+  width: 28px; margin-right: 3px; opacity: 1; pointer-events: auto;
+}
+.search-close:hover { background: var(--ov-2); color: var(--text); }
+.search-close svg { width: 14px; height: 14px; display: block; }
+/* Flexible space between the search and the right cluster: it shrinks as
+   the search grows, so nothing on the right moves during the animation. */
+.topbar-flex { flex: 1 1 auto; min-width: 0; }
+#suggest {
+  position: absolute; top: 48px; left: 0; right: 0; max-height: 384px; overflow: auto;
+  background: var(--bg-2); border: 1px solid var(--line-2); border-radius: var(--r);
+  box-shadow: var(--shadow-lg); z-index: 40;
+}
+/* Belt and braces with the fetch guard in app.js: the dropdown can never
+   render while the bar is collapsed, not even mid-animation, where it
+   would squeeze into the icon's width. */
+#searchform:not(.open) #suggest { display: none; }
+#suggest .s { display: flex; gap: 10px; padding: 8px 10px; cursor: pointer; align-items: center; }
+#suggest .s:hover { background: var(--ov-1); }
+#suggest img { width: 32px; height: 46px; object-fit: cover; border-radius: var(--r-sm); background: var(--raised); }
+#suggest .s small { color: var(--muted); display: block; }
+
+/* ---------- view ---------- */
+/* The bar is 58px plus its own hairline; anything more leaves a strip of bare
+   page under the last row. */
+#view { height: calc(100% - 59px); overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; }
+
+/* The boot state: a ring turning around a fixed centre, nothing else moving. */
+.loader {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 16px; min-height: 340px; padding: 60px;
+  color: var(--muted); font-size: 12.5px; letter-spacing: 0.3px;
+  animation: fadein 320ms var(--ease) both;
+}
+.loader::before {
+  content: ""; width: 28px; height: 28px; border-radius: 50%;
+  border: 2px solid var(--ov-2);
+  border-top-color: var(--accent);
+  animation: spin 900ms linear infinite;
+}
+/* A view that is still fetching owns the whole pane, so its ring sits in the
+   middle of it instead of right under the bar. */
+#view > .loader { min-height: 100%; }
+
+.section { padding: 24px var(--gutter) 4px; }
+.section h2 { font-size: 19px; margin: 0 0 16px; letter-spacing: -0.2px; }
+
+/* ---------- hero ---------- */
+/* Tall enough to carry a backdrop, short enough that a shelf is still visible
+   under it on a laptop screen. */
+/* The hero stays dark in both themes — the art is dark and the ink on it is
+   white, so it cannot follow the page. Its shape is the same in both: inset and
+   rounded, a media card sitting on the page rather than a full-bleed band that
+   read as a hole on a light surface and as a hard seam on a dark one. */
+.hero {
+  position: relative; display: flex; align-items: flex-end;
+  height: clamp(300px, 46vh, 420px);
+  margin: 16px var(--gutter) 8px;
+  border-radius: var(--r-lg);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+/* Two of these stack: the incoming slide fades up over the one on its way out,
+   so the hero never drops to black between banners. */
+.hero-bg {
+  position: absolute; inset: 0;
+  background-size: cover; background-position: center 25%;
+  opacity: 0; transition: opacity var(--slow) var(--ease);
+}
+.hero-bg.on { opacity: 1; }
+.hero-bg::after {
+  content: ""; position: absolute; inset: 0;
+  background: linear-gradient(90deg, rgba(12, 10, 14, 0.96) 0%, rgba(12, 10, 14, 0.75) 45%, rgba(12, 10, 14, 0.15) 100%),
+    linear-gradient(0deg, var(--bg) 2%, transparent 55%);
+}
+/* Shares the page inset with every shelf below it, so the title and the first
+   poster line up on one edge. */
+.hero-info { position: relative; padding: 0 var(--gutter) 32px; max-width: 720px; }
+.hero-in { animation: heroin var(--slow) var(--ease); }
+@keyframes heroin { from { opacity: 0; transform: translateY(7px); } }
+.hero-info h1 { font-size: 38px; margin: 0 0 12px; line-height: 1.1; letter-spacing: -0.6px; }
+.hero-info .meta { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.pill {
+  padding: 4px 12px; border-radius: var(--pill); font-size: 12px; font-weight: 600;
+  background: var(--ov-2); border: 1px solid var(--line);
+}
+/* Same treatment as every other "this one is on" chip (filters, tabs, sorts):
+   a tinted fill, never a solid brand block. A filled red pill on a dark page
+   reads as decoration, and pinned/type labels are not states. */
+.pill.accent { background: var(--accent-dim); border-color: var(--accent-edge); color: var(--text-strong); }
+.hero-info p { color: var(--text-2); max-width: 620px; margin: 0 0 16px; }
+.btns { display: flex; gap: 10px; }
+
+/* Paging lives in one corner: two arrows, then the strip of dots, on the line
+   the buttons sit on. */
+.hero-ctrl { position: absolute; right: 40px; bottom: 40px; z-index: 2; display: flex; align-items: center; gap: 8px; }
+.hero-nav {
+  width: 34px; height: 34px; border-radius: 50%; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  color: var(--ov-6);
+  background: rgba(12, 10, 14, 0.62); border: 1px solid var(--line-2);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.hero-nav:hover { background: var(--ov-3); color: var(--text-strong); }
+
+.hero-dots { display: flex; align-items: center; gap: 6px; margin-left: 4px; }
+.hero-dot {
+  width: 7px; height: 7px; padding: 0; cursor: pointer;
+  border: 0; border-radius: var(--pill); background: var(--ov-4);
+  transition: background var(--fast) var(--ease), width var(--slow) var(--ease);
+}
+.hero-dot:hover { background: var(--ov-5); }
+.hero-dot.on { width: 20px; background: var(--solid); }
+
+.btn {
+  padding: 12px 24px; border-radius: var(--r); border: 1px solid var(--line);
+  background: var(--ov-1); cursor: pointer; font-weight: 700;
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+}
+.btn:hover { background: var(--ov-3); }
+.btn.primary { background: var(--solid); border-color: transparent; color: var(--solid-ink); }
+.btn.primary:hover { background: var(--solid-hi); }
+
+/* ---------- rows / cards ---------- */
+.row-items { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 16px; }
+.row-items .card { width: 160px; }
+
+/* A card fills whatever column it is put in, so a poster grid keeps even
+   gutters at any window width; the shelves pin it back to one width. */
+.card { flex: 0 0 auto; cursor: pointer; outline-offset: 3px; }
+
+/* The art gets a frame of its own. It carries the hairline, the crop and the
+   hover motion, so a poster can move without spilling over the shelf. */
+.card .art {
+  position: relative; display: block; overflow: hidden;
+  border-radius: var(--r); background: var(--raised); border: 1px solid var(--line);
+  transition: border-color var(--fast) var(--ease);
+}
+.card .art img {
+  width: 100%; aspect-ratio: 2 / 3; object-fit: cover; display: block;
+  transition: transform 260ms var(--ease), filter var(--fast) var(--ease);
+}
+.card:hover .art, .card:focus-visible .art { border-color: var(--line-2); }
+.card:hover .art img, .card:focus-visible .art img { transform: scale(1.045); filter: brightness(1.06); }
+.card:active .art img { transform: scale(1.01); }
+
+/* Two lines are always reserved, so a one-line title does not lift its own
+   meta line and progress bar above the rest of the shelf. Every value below is
+   in em, so the whole caption block stays level whatever the type scale is. */
+.card .t {
+  margin-top: 8px; font-weight: 600; font-size: 13px; line-height: 1.32;
+  min-height: 2.64em; letter-spacing: -0.05px;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.card .s {
+  color: var(--muted); font-size: 11.5px; line-height: 1.4; min-height: 1.4em;
+  letter-spacing: 0.1px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.card .progress { height: 3px; background: var(--ov-3); border-radius: var(--pill); margin-top: 8px; }
+.card .progress > i { display: block; height: 100%; background: var(--accent); border-radius: var(--pill); }
+
+/* A section header that carries an action on the far right. */
+.sec-head { display: flex; align-items: baseline; gap: 16px; margin-bottom: 16px; }
+.sec-head h2 { margin: 0; }
+.sec-link {
+  margin-left: auto; color: var(--muted); font-size: 12.5px; font-weight: 700;
+  text-decoration: none; transition: color var(--fast) var(--ease);
+}
+.sec-link:hover { color: var(--text-strong); }
+
+/* The rank numeral sits behind the poster, outlined and half-cropped by it —
+   the shelf is readable as an ordered chart without a badge on every cover.
+   It needs a wide enough gutter to be read as a number: a sliver of outline
+   says nothing, so the numeral gets 64px of its own and enough weight to
+   survive the crop. */
+.rank-row { display: flex; gap: 12px; overflow-x: auto; padding-bottom: 16px; }
+.rank-item { position: relative; flex: 0 0 auto; padding-left: 64px; }
+.rank-item .card { width: 160px; }
+
+/* A shelf's own scrollbar is a hint, not a control: a thinner thumb that only
+   firms up under the pointer, instead of a full-size bar under every row. */
+.row-items::-webkit-scrollbar, .rank-row::-webkit-scrollbar,
+.an-chars::-webkit-scrollbar, .av-tabs::-webkit-scrollbar { height: 8px; }
+.row-items::-webkit-scrollbar-thumb, .rank-row::-webkit-scrollbar-thumb,
+.an-chars::-webkit-scrollbar-thumb, .av-tabs::-webkit-scrollbar-thumb {
+  border-width: 2px; background-clip: content-box;
+}
+.rank-no {
+  position: absolute; left: 0; top: 44px; z-index: 0;
+  font-size: 150px; font-weight: 800; line-height: 1; letter-spacing: -0.06em;
+  font-variant-numeric: tabular-nums; color: var(--ov-1);
+  -webkit-text-stroke: 3px var(--ov-5);
+  pointer-events: none;
+}
+/* Two digits are condensed to fit the same gutter, so 10 reads as 10 and not
+   as a 1 with something in front of it. */
+.rank-no[data-two] { transform: scaleX(0.52); transform-origin: left center; }
+.rank-item .card { position: relative; z-index: 1; }
+
+/* Today / Week / Month — the only section header that carries a control. */
+.top10-tabs { margin-left: auto; }
+.top10-tabs .opt-pill { padding: 5px 13px; font-size: 11.5px; }
+
+/* ---------- continue watching ---------- */
+/* One centred column, so the header and the rows share the same edges. */
+.cw-wrap { max-width: 1000px; margin: 0 auto; padding: 24px var(--gutter) 48px; }
+.cw-head { display: flex; align-items: center; gap: 16px; padding-bottom: 16px; }
+.cw-head h2 { font-size: 24px; margin: 0; }
+.cw-count { color: var(--muted); font-size: 12.5px; margin-top: 3px; }
+.cw-back, .fw-back {
+  width: 32px; height: 32px; flex: none; display: grid; place-items: center; padding: 0;
+  background: transparent; border: 1px solid var(--line); border-radius: var(--r-sm);
+  color: var(--muted); cursor: pointer;
+  transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.cw-back:hover, .fw-back:hover { color: var(--text-strong); background: var(--raised); border-color: var(--line-2); }
+.cw-list { display: flex; flex-direction: column; gap: 10px; }
+.cw-row {
+  display: flex; align-items: center; gap: 16px; padding: 12px;
+  background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--r);
+  cursor: pointer; outline: none;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.cw-row:hover, .cw-row:focus-visible { background: var(--raised); border-color: var(--line-2); }
+.cw-poster {
+  position: relative; width: 58px; height: 82px; flex: 0 0 auto;
+  border-radius: var(--r-sm); overflow: hidden; background: var(--raised);
+}
+.cw-poster img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* A black wash over the poster is black in both themes, so the label on it is
+   literal light too. Inheriting --text here draws the ink in at --text's light
+   value and the numeral vanishes into the plate. */
+.cw-ep {
+  position: absolute; left: 4px; bottom: 4px; padding: 1px 5px; border-radius: 4px;
+  font-size: 9px; font-weight: 800; letter-spacing: 0.3px; background: rgba(0, 0, 0, 0.74);
+  color: #f2f2f5;
+}
+.cw-body { flex: 1; min-width: 0; }
+.cw-title { font-weight: 700; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cw-meta { color: var(--muted); font-size: 12px; margin: 4px 0 8px; }
+.cw-bar { height: 3px; max-width: 440px; border-radius: var(--pill); background: var(--ov-2); }
+.cw-bar i { display: block; height: 100%; border-radius: var(--pill); background: var(--accent); }
+.cw-more {
+  width: 34px; height: 34px; flex: 0 0 auto; display: grid; place-items: center;
+  padding: 0; border: 0; border-radius: var(--r-sm); cursor: pointer;
+  background: transparent; color: var(--muted);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.cw-more:hover { background: var(--ov-2); color: var(--text-strong); }
+.cw-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 72px 32px; text-align: center; color: var(--muted); }
+.cw-empty b { color: var(--text-strong); font-size: 16px; }
+.cw-empty .btn { margin-top: 12px; }
+.cw-empty-ico {
+  width: 54px; height: 54px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--raised); color: var(--muted); margin-bottom: 4px;
+}
+
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 16px; padding: 4px var(--gutter) 40px; }
+/* A message dropped into a poster grid spans the row; in one column it stacks
+   its own words into a poster-wide strip. */
+.grid > .empty { grid-column: 1 / -1; }
+
+/* ---------- one category, opened from a "See all" ---------- */
+.fw-wrap { padding: 24px var(--gutter) 40px; }
+.fw-head { display: flex; align-items: center; gap: 16px; padding-bottom: 16px; }
+.fw-head h2 { font-size: 24px; margin: 0; }
+.fw-count { color: var(--muted); font-size: 12.5px; margin-top: 3px; min-height: 17px; }
+.fw-filter {
+  margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 8px;
+  height: 34px; padding: 0 11px 0 13px; border-radius: var(--pill); cursor: pointer;
+  background: transparent; border: 1px solid var(--line-2); color: var(--text);
+  font-size: 13px; font-weight: 700;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.fw-filter:hover { background: var(--raised); }
+.fw-ico { display: grid; place-items: center; color: var(--muted); }
+.fw-filter:hover .fw-ico { color: var(--text-strong); }
+.fw-filter .cnt {
+  min-width: 18px; height: 18px; padding: 0 5px; border-radius: var(--pill);
+  display: grid; place-items: center; font-variant-numeric: tabular-nums;
+  background: var(--accent); color: #fff; font-size: 10.5px; font-weight: 800;
+}
+.fw-grid {
+  display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
+  gap: 16px; padding-bottom: 32px;
+}
+
+/* ---------- filter sheet ---------- */
+/* Same shell as the download dialog: fixed head and foot around one scrolling
+   middle, so a long genre list never pushes Apply off the dialog. */
+.modal.fs-sheet {
+  display: flex; flex-direction: column; overflow: hidden;
+  width: min(520px, 100%); max-height: min(680px, 88vh); padding: 0;
+}
+.fs-head {
+  flex: none; display: flex; align-items: center; gap: 12px;
+  padding: 24px; border-bottom: 1px solid var(--line);
+}
+.fs-head .m-title { margin: 0; }
+.fs-x {
+  margin-left: auto; width: 32px; height: 32px; flex: none; display: grid; place-items: center;
+  padding: 0; border: 0; border-radius: var(--r-sm); background: transparent;
+  color: var(--muted); cursor: pointer;
+  transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+.fs-x:hover { color: var(--text-strong); background: var(--raised); }
+.fs-body { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px 8px; }
+.fs-group { margin-bottom: 20px; }
+.fs-label { font-size: 12.5px; font-weight: 700; margin-bottom: 10px; }
+.fs-chips { display: flex; flex-wrap: wrap; gap: 7px; }
+/* A chosen filter is a state, so it carries the accent — the same reading the
+   player's own option chips use. */
+.fs-chips .opt-pill.on { background: var(--accent-dim); border-color: var(--accent-edge); color: var(--text-strong); }
+.fs-more { margin-top: 12px; }
+.fs-foot {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  padding: 12px 16px 12px 24px; border-top: 1px solid var(--line); background: var(--bg);
+}
+.fs-foot .btn { padding: 8px 16px; font-size: 13px; }
+
+/* ---------- detail ---------- */
+.detail-hero { position: relative; min-height: 340px; display: flex; gap: 28px; padding: 32px var(--gutter) 12px; }
+.detail-hero .bg { position: absolute; inset: 0; background-size: cover; background-position: center 20%; opacity: 0.16; }
+.detail-hero .poster { position: relative; width: 210px; flex: 0 0 auto; border-radius: var(--r); box-shadow: 0 14px 40px rgba(0,0,0,.6); }
+.detail-hero .info { position: relative; max-width: 820px; }
+.detail-hero h1 { margin: 0 0 4px; font-size: 32px; letter-spacing: -0.5px; }
+.detail-hero .alt { color: var(--muted); margin-bottom: 12px; }
+.detail-hero .syn { color: var(--text-2); margin: 16px 0; }
+.detail-hero .syn.clamp { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.readmore { color: var(--accent-soft); cursor: pointer; font-weight: 600; }
+.kv { color: var(--muted); font-size: 13px; margin: 4px 0; }
+.kv b { color: var(--text); font-weight: 600; }
+
+.ep-toolbar { display: flex; gap: 10px; align-items: center; padding: 16px var(--gutter) 8px; flex-wrap: wrap; }
+.ep-toolbar .grow { flex: 1; }
+.ep-range { padding: 8px 12px; border-radius: var(--r-sm); background: var(--bg-2); border: 1px solid var(--line); }
+
+.eps { display: grid; grid-template-columns: repeat(auto-fill, minmax(228px, 1fr)); gap: 12px; padding: 12px var(--gutter) 48px; }
+.ep {
+  display: flex; gap: 12px; align-items: center; padding: 8px 12px; cursor: pointer;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--r);
+}
+.ep:hover { border-color: var(--line-2); background: var(--raised); }
+.ep .num { font-weight: 800; color: var(--muted); min-width: 34px; }
+.ep .body { flex: 1; min-width: 0; }
+.ep .body .ttl { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ep .body .sub { color: var(--muted); font-size: 11.5px; }
+.ep .bars { display: flex; gap: 4px; }
+.ep .bars span { font-size: 10px; padding: 1px 5px; border-radius: var(--r-sm); background: var(--ov-2); }
+.ep .bars span.on { background: var(--accent); }
+.ep .pct { height: 3px; background: var(--ov-3); border-radius: var(--pill); margin-top: 4px; }
+.ep .pct > i { display: block; height: 100%; background: var(--accent); border-radius: var(--pill); }
+
+/* ---------- filters ---------- */
+.filters { display: flex; gap: 10px; flex-wrap: wrap; padding: 20px var(--gutter) 8px; }
+.filters select {
+  padding: 8px 12px; border-radius: var(--r-sm); background: var(--bg-2); border: 1px solid var(--line);
+}
+.pager { display: flex; gap: 10px; justify-content: center; padding: 8px 0 48px; }
+/* The plain dead end: a line of explanation, no icon, sized to a comfortable
+   measure rather than the width of whatever container it lands in. */
+.empty {
+  padding: 60px var(--gutter); text-align: center; color: var(--muted);
+  font-size: 13.5px; line-height: 1.6; max-width: 480px; margin: 0 auto;
+}
+
+/* ---------- anime detail ---------- */
+.an-page { padding-bottom: 40px; animation: fadein .25s ease-out; }
+
+.an-hero { position: relative; }
+.an-banner { height: 330px; background-size: cover; background-position: center 28%; }
+.an-banner-fade {
+  position: absolute; inset: 0; height: 330px; pointer-events: none;
+  background:
+    linear-gradient(0deg, var(--bg) 0%, rgba(12, 10, 14, 0.62) 42%, rgba(12, 10, 14, 0.08) 100%),
+    linear-gradient(90deg, rgba(12, 10, 14, 0.8), transparent 62%);
+}
+/* The plate under this one is literally dark whichever theme is on, so its ink
+   and its edge are literal too. A theme token here reads as an offset: --text is
+   near-black in light mode and the arrow disappears into the circle. */
+.an-back {
+  position: absolute; top: 16px; left: 24px; width: 42px; height: 42px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; cursor: pointer; color: #f2f0f5;
+  background: rgba(12, 10, 14, 0.66);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
+  z-index: 2;
+}
+.an-back:hover { background: rgba(38, 34, 42, 0.86); border-color: rgba(255, 255, 255, 0.28); }
+
+.an-hero-body { position: relative; display: flex; gap: 28px; padding: 0 var(--gutter); margin-top: -160px; align-items: flex-end; }
+.an-poster-wrap { flex: 0 0 auto; }
+.an-poster {
+  width: 210px; aspect-ratio: 2 / 3; object-fit: cover; border-radius: var(--r);
+  box-shadow: 0 22px 54px rgba(0, 0, 0, 0.68); border: 1px solid var(--ov-1);
+  background: var(--raised); display: block;
+}
+.an-info { flex: 1; min-width: 0; padding-bottom: 4px; }
+.an-title { margin: 0; font-size: 32px; line-height: 1.12; letter-spacing: -0.5px; }
+.an-alt { color: var(--muted); margin-top: 5px; font-size: 13px; }
+.an-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 16px 0 12px; }
+.an-score { display: inline-flex; align-items: center; gap: 4px; font-weight: 800; font-size: 15px; }
+.an-score .star { color: var(--warn); display: inline-flex; }
+/* TV / OVA is a fact about the title, not a state, so it reads as a neutral
+   chip next to the sub and dub counts rather than a pink badge. */
+.an-type {
+  padding: 4px 12px; border-radius: var(--r-sm); border: 1px solid var(--line-2); color: var(--text);
+  background: var(--ov-2);
+  font-size: 11.5px; font-weight: 800; letter-spacing: 0.6px;
+}
+.an-chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 8px; border-radius: var(--r-sm); font-size: 11.5px; font-weight: 800; }
+.an-chip.sub, .an-chip.dub { background: var(--ov-2); color: var(--text); }
+.pill.ghost { background: var(--ov-1); }
+
+.an-genres { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+.an-genre {
+  padding: 8px 16px; border-radius: var(--pill); background: var(--ov-1);
+  border: 1px solid var(--line); font-size: 12.5px; font-weight: 600; cursor: pointer; color: var(--text-2);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.an-genre:hover { border-color: var(--line-2); color: var(--text-strong); background: var(--ov-2); }
+
+.an-syn { color: var(--text-2); max-width: 880px; margin: 0 0 8px; font-size: 14px; line-height: 1.6; }
+.an-syn.clamp { display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
+.an-viewmore { background: none; border: none; color: var(--accent-soft); font-weight: 700; cursor: pointer; padding: 0; margin-bottom: 4px; }
+
+.an-actions { display: flex; align-items: center; gap: 12px; margin: 16px 0 4px; flex-wrap: wrap; }
+.an-actions .grow { flex: 1; min-width: 8px; }
+.an-cta {
+  display: inline-flex; align-items: center; gap: 9px; padding: 12px 28px; border-radius: var(--r);
+  font-weight: 800; font-size: 14.5px; cursor: pointer; border: 1px solid var(--ov-3);
+  background: var(--ov-1); color: var(--text);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.an-cta:hover { background: var(--ov-3); }
+.an-cta.primary { background: var(--solid); border-color: transparent; color: var(--solid-ink); }
+.an-cta.primary:hover { background: var(--solid-hi); }
+.an-cta:disabled { opacity: 0.45; cursor: default; }
+.an-cta .cta-ico { display: inline-flex; }
+.an-round {
+  width: 46px; height: 46px; border-radius: var(--r); display: inline-flex; align-items: center; justify-content: center;
+  border: 1px solid var(--ov-3); background: var(--ov-1); cursor: pointer; color: var(--text-2);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.an-round:hover { background: var(--ov-3); color: var(--text-strong); }
+.an-round.on { color: var(--accent-soft); border-color: var(--accent-edge); background: var(--accent-dim); }
+
+.an-rate { display: flex; align-items: center; gap: 16px; margin-top: 16px; flex-wrap: wrap; }
+.an-rate-label { font-weight: 700; color: var(--text-2); font-size: 13.5px; }
+.an-stars { display: flex; gap: 5px; }
+.an-star { background: none; border: none; padding: 2px; cursor: pointer; color: var(--line-2); line-height: 0; transition: color var(--fast) var(--ease); }
+.an-star:hover { color: var(--text); }
+.an-star.on { color: var(--warn); }
+.an-kv { color: var(--muted); font-size: 12.5px; margin-top: 12px; }
+.an-kv b { color: var(--text-2); }
+
+/* save menu */
+.an-menu {
+  width: 252px; background: var(--bg-2); border: 1px solid var(--line-2); border-radius: var(--r);
+  box-shadow: var(--shadow-lg); padding: 8px; z-index: 60; animation: pop var(--slow) var(--ease);
+}
+@keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(0.98); } }
+.an-menu-title { font-size: 11px; color: var(--muted); padding: 8px 12px; font-weight: 700; }
+.an-menu-item {
+  display: flex; gap: 12px; align-items: center; width: 100%; padding: 8px 12px; border-radius: var(--r-sm);
+  background: none; border: none; text-align: left; cursor: pointer; color: var(--text);
+}
+.an-menu-item:hover { background: var(--ov-1); }
+.an-menu-item.on { background: var(--accent-dim); }
+.an-menu-item .mi-dot { color: var(--muted); display: inline-flex; }
+.an-menu-item.on .mi-dot { color: var(--accent-soft); }
+.an-menu-item .mi-body { display: flex; flex-direction: column; }
+.an-menu-item .mi-body b { font-weight: 700; font-size: 13.5px; }
+.an-menu-item .mi-body i { font-style: normal; color: var(--muted); font-size: 11.5px; }
+.an-menu-item.danger { color: var(--accent-soft); }
+
+/* sections */
+.an-section { padding: 32px var(--gutter) 0; }
+.an-sec-head { display: flex; align-items: center; gap: 16px; margin-bottom: 16px; flex-wrap: wrap; }
+.an-sec-title { display: flex; align-items: baseline; gap: 10px; }
+.an-sec-title h2 { margin: 0; font-size: 24px; letter-spacing: -0.4px; }
+.an-count { color: var(--muted); font-size: 12.5px; }
+.an-sec-head .grow { flex: 1; }
+
+.an-search-wrap { position: relative; }
+.an-search-ico { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); display: inline-flex; }
+.an-search {
+  width: 240px; padding: 8px 12px 8px 36px; border-radius: var(--r); border: 1px solid var(--line);
+  background: var(--bg-2); outline: none;
+}
+.an-search:focus { border-color: var(--accent); }
+.an-icon-btn {
+  width: 38px; height: 38px; border-radius: var(--r); border: 1px solid var(--line);
+  background: var(--bg-2); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
+}
+.an-icon-btn:hover { background: var(--raised); }
+
+/* episode cards */
+.an-eps.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(232px, 1fr)); gap: 16px; }
+.an-eps.list { display: flex; flex-direction: column; gap: 10px; }
+.epcard {
+  position: relative; cursor: pointer; border-radius: var(--r); overflow: hidden; background: var(--card);
+  border: 1px solid var(--line);
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+.epcard:hover { border-color: var(--line-2); box-shadow: var(--shadow); }
+.epthumb { position: relative; aspect-ratio: 16 / 9; overflow: hidden; background: var(--bg-2); }
+.epthumb img { width: 100%; height: 100%; object-fit: cover; transition: transform 260ms var(--ease); }
+.epcard:hover .epthumb img { transform: scale(1.04); }
+.epthumb-shade { position: absolute; inset: 0; background: linear-gradient(0deg, rgba(0, 0, 0, 0.72), transparent 55%); }
+.epplay {
+  position: absolute; inset: 0; margin: auto; width: 48px; height: 48px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center; color: #fff;
+  background: rgba(0, 0, 0, 0.45); border: 1px solid var(--ov-5);
+  opacity: 0; transition: opacity var(--slow) var(--ease);
+}
+.epplay svg { margin-left: 2px; }
+.epcard:hover .epplay { opacity: 1; background: var(--ov-6); border-color: transparent; color: var(--solid-ink); }
+.epnum {
+  position: absolute; top: 8px; left: 8px; padding: 2px 8px; border-radius: var(--r-sm);
+  font-size: 11px; font-weight: 800; background: rgba(0, 0, 0, 0.65); letter-spacing: 0.5px;
+  color: #f2f2f5;
+}
+.epprog { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: var(--ov-3); }
+.epprog > i { display: block; height: 100%; background: var(--accent); }
+.epmeta { padding: 12px; }
+.epname { font-weight: 600; font-size: 13.5px; line-height: 1.35; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.epbadges { display: flex; gap: 4px; margin-top: 8px; }
+.eb { font-size: 10px; font-weight: 800; letter-spacing: 0.4px; padding: 2px 6px; border-radius: var(--r-sm); background: var(--ov-2); color: var(--muted); }
+.eb.sub, .eb.dub, .eb.fill { background: var(--ov-2); color: var(--text); }
+.eb.watched { background: var(--accent-dim); color: var(--accent-soft); }
+.epdl {
+  position: absolute; right: 12px; top: 12px; width: 32px; height: 32px; border-radius: var(--r-sm);
+  display: flex; align-items: center; justify-content: center; border: 1px solid var(--ov-4);
+  background: rgba(0, 0, 0, 0.55); color: #eee; cursor: pointer; opacity: 0;
+  transition: opacity var(--fast) var(--ease), background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.epcard:hover .epdl { opacity: 1; }
+.epdl:hover { background: var(--ov-3); border-color: transparent; }
+.an-eps.list .epcard { display: flex; align-items: center; gap: 16px; padding: 8px; }
+.an-eps.list .epthumb { width: 168px; flex: 0 0 auto; border-radius: var(--r-sm); }
+.an-eps.list .epmeta { flex: 1; padding: 0; }
+.an-eps.list .epdl { position: static; opacity: 1; margin-left: auto; background: var(--ov-1); }
+
+/* characters */
+.an-chars { display: flex; gap: 16px; overflow-x: auto; padding-bottom: 12px; scroll-behavior: smooth; }
+.an-char { width: 114px; flex: 0 0 auto; text-align: center; }
+.char-face {
+  width: 96px; height: 96px; border-radius: 50%; overflow: hidden; margin: 0 auto 8px;
+  border: 2px solid var(--ov-2); background: var(--raised);
+  transition: border-color var(--fast) var(--ease);
+}
+.an-char:hover .char-face { border-color: var(--line-2); }
+.char-face img { width: 100%; height: 100%; object-fit: cover; }
+.char-name { font-size: 12.5px; font-weight: 700; line-height: 1.3; }
+.char-role { font-size: 11px; color: var(--muted); text-transform: capitalize; }
+/* The starring role is a label, not a state, so it is legible without spending
+   the accent on it. */
+.char-role.main { color: var(--text); font-weight: 700; }
+.char-va { font-size: 10.5px; color: var(--muted); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* tabs */
+.an-tabbar { display: flex; gap: 24px; border-bottom: 1px solid var(--line); margin-bottom: 20px; }
+.an-tab { position: relative; background: none; border: none; padding: 12px 2px; font-size: 15px; font-weight: 700; color: var(--muted); cursor: pointer; }
+.an-tab.on { color: var(--text-strong); }
+/* Same hairline as the top bar's tabs, so the two tab strips read as one idea. */
+.an-tab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; border-radius: var(--pill); background: var(--accent); }
+.an-tab:hover { color: var(--text); }
+.an-sub { font-size: 16px; margin: 8px 0 16px; }
+.an-grid { padding: 4px 0 24px; }
+
+/* ---------- comments ---------- */
+.cmt { max-width: 940px; }
+.cmt-signin {
+  display: flex; align-items: center; gap: 16px; padding: 16px; border-radius: var(--r);
+  background: var(--card); border: 1px solid var(--line); margin-bottom: 16px; color: var(--muted);
+}
+.cmt-signin .btn { margin-left: auto; }
+
+.cmt-composer { display: flex; gap: 12px; padding: 16px; border-radius: var(--r); background: var(--card); border: 1px solid var(--line); margin-bottom: 18px; }
+.cmt-avatar { width: 38px; height: 38px; border-radius: 50%; object-fit: cover; background: var(--ov-3); flex: 0 0 auto; }
+/* Every other avatar fallback in the app is a neutral disc, so a signed-out
+   commenter does not arrive as a red dot. */
+.cmt-avatar.fallback { display: flex; align-items: center; justify-content: center; font-weight: 800; color: var(--text); background: var(--raised); border: 1px solid var(--line-2); }
+.cmt-compose-main { flex: 1; min-width: 0; }
+.cmt-input {
+  width: 100%; resize: none; background: transparent; border: none; outline: none; font-size: 14px;
+  line-height: 1.5; padding: 6px 2px; min-height: 34px; color: var(--text);
+}
+.cmt-tools { display: flex; align-items: center; gap: 12px; margin-top: 8px; }
+.cmt-tools .grow { flex: 1; }
+.cmt-check { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12.5px; cursor: pointer; }
+.cmt-check input { accent-color: var(--accent); }
+.cmt-tool {
+  border: 1px solid var(--line); background: var(--ov-1); padding: 5px 10px; border-radius: var(--r-sm);
+  font-size: 11.5px; font-weight: 800; cursor: pointer; letter-spacing: 0.5px;
+}
+.cmt-tool:hover { background: var(--ov-3); }
+.cmt-counter { color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+.cmt-send {
+  width: 38px; height: 34px; border-radius: var(--r-sm); border: none; background: var(--solid); color: var(--solid-ink);
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+  transition: background-color var(--fast) var(--ease);
+}
+.cmt-send:hover { background: var(--solid-hi); }
+.cmt-send:disabled { opacity: 0.4; cursor: default; }
+.cmt-gifpreview { position: relative; display: inline-block; margin-top: 8px; }
+.cmt-gifpreview img { max-width: 200px; border-radius: var(--r-sm); display: block; }
+.cmt-gifremove { position: absolute; top: 4px; right: 4px; border: none; background: rgba(0, 0, 0, 0.7); color: #fff; font-size: 11px; padding: 3px 7px; border-radius: var(--r-sm); cursor: pointer; }
+.cmt-replychip { display: flex; align-items: center; gap: 10px; margin-bottom: 8px; padding: 8px 12px; border-radius: var(--r-sm); background: var(--accent-dim); font-size: 12px; color: var(--accent-soft); }
+.cmt-replychip button { margin-left: auto; border: none; background: none; color: var(--muted); cursor: pointer; font-size: 11.5px; text-decoration: underline; }
+
+.cmt-topbar { display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+.cmt-topbar .grow { flex: 1; }
+.cmt-sort { padding: 8px 16px; border-radius: var(--pill); border: 1px solid var(--line); background: transparent; font-weight: 700; font-size: 12.5px; cursor: pointer; color: var(--muted); }
+.cmt-sort.on { background: var(--accent-dim); border-color: var(--accent-edge); color: var(--text-strong); }
+.cmt-count { color: var(--muted); font-size: 12px; }
+
+.cmt-item { display: flex; gap: 12px; padding: 16px 0; border-bottom: 1px solid var(--ov-1); animation: fadein 0.2s ease-out; }
+@keyframes fadein { from { opacity: 0; transform: translateY(4px); } }
+.cmt-item.reply { padding-left: 48px; }
+.cmt-main { flex: 1; min-width: 0; }
+.cmt-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 4px; }
+.cmt-name { font-size: 13.5px; }
+.cmt-rank { font-size: 10px; font-weight: 800; padding: 1px 6px; border-radius: var(--r-sm); background: var(--accent-dim); color: var(--accent-soft); text-transform: capitalize; }
+.cmt-time { font-size: 11.5px; color: var(--muted); }
+.cmt-pin { font-size: 9.5px; font-weight: 800; letter-spacing: 0.5px; color: var(--warn); border: 1px solid rgba(216, 161, 63, 0.4); padding: 0 5px; border-radius: var(--r-sm); }
+.cmt-body { font-size: 13.8px; line-height: 1.55; color: var(--text-2); white-space: pre-wrap; word-break: break-word; }
+.cmt-body.spoiler { filter: blur(6px); user-select: none; }
+.cmt-spoiler { display: inline-block; margin-top: 6px; border: 1px dashed var(--ov-4); background: var(--ov-1); color: var(--muted); font-size: 11.5px; padding: 4px 10px; border-radius: var(--r-sm); cursor: pointer; }
+.cmt-gif { max-width: 260px; border-radius: var(--r); margin-top: 8px; display: block; }
+.cmt-acts { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.cmt-act { display: inline-flex; align-items: center; gap: 4px; border: none; background: none; color: var(--muted); font-size: 11.5px; font-weight: 600; padding: 5px 8px; border-radius: var(--r-sm); cursor: pointer; }
+.cmt-act:hover { background: var(--ov-1); color: var(--text-strong); }
+.cmt-act.on { color: var(--accent-soft); }
+.cmt-act.danger:hover { color: var(--accent-soft); }
+.cmt-replies { margin-top: 4px; }
+.cmt-viewreplies { border: none; background: none; color: var(--accent-soft); font-weight: 700; font-size: 12.5px; cursor: pointer; padding: 8px 0 8px 48px; }
+.cmt-footer { display: flex; justify-content: center; padding: 16px 0 8px; }
+.cmt-empty, .cmt-loading { color: var(--muted); padding: 24px 0; text-align: center; }
+.cmt-loading { display: flex; gap: 10px; align-items: center; justify-content: center; }
+.spinner { width: 16px; height: 16px; border: 2px solid var(--ov-4); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; display: inline-block; }
+
+/* gif picker */
+.modal.wide.gif-modal, .modal.wide.w2g-modal { width: min(760px, 100%); }
+.gif-searchwrap { position: relative; margin: 8px 0 16px; }
+.gif-searchwrap span { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+.gif-search { width: 100%; padding: 10px 12px 10px 36px; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg-2); outline: none; }
+.gif-search:focus { border-color: var(--accent); }
+.gif-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; max-height: 52vh; overflow: auto; }
+.gif-cell { border: none; padding: 0; background: var(--raised); border-radius: var(--r-sm); overflow: hidden; cursor: pointer; aspect-ratio: 1; }
+.gif-cell img { width: 100%; height: 100%; object-fit: cover; display: block; transition: transform 240ms var(--ease); }
+.gif-cell:hover img { transform: scale(1.04); }
+.gif-status { color: var(--muted); padding: 20px 0; text-align: center; }
+
+/* ---------- watch together ---------- */
+.w2g-head { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 4px; }
+.w2g-head .m-title { margin-bottom: 2px; }
+.w2g-head .btn { margin-left: auto; margin-right: 40px; }
+.w2g-tabs { display: flex; gap: 8px; margin: 16px 0; }
+.w2g-tab { padding: 8px 16px; border-radius: var(--pill); border: 1px solid var(--line); background: transparent; color: var(--muted); font-weight: 700; font-size: 12.5px; cursor: pointer; }
+.w2g-tab.on { background: var(--accent-dim); border-color: var(--accent-edge); color: var(--text-strong); }
+.w2g-list { display: flex; flex-direction: column; gap: 10px; max-height: 54vh; overflow: auto; padding-right: 4px; }
+.w2g-room { display: flex; gap: 16px; align-items: center; padding: 12px; border-radius: var(--r); background: var(--card); border: 1px solid var(--line); }
+.w2g-thumb { position: relative; width: 56px; height: 78px; flex: 0 0 auto; border-radius: var(--r-sm); overflow: hidden; background: var(--raised); }
+.w2g-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.w2g-live { position: absolute; top: 4px; left: 4px; font-size: 8px; font-weight: 900; letter-spacing: 0.6px; padding: 1px 4px; border-radius: var(--r-sm); background: var(--raised); }
+.w2g-live.on { background: var(--accent); }
+.w2g-body { flex: 1; min-width: 0; }
+.w2g-name { font-weight: 700; font-size: 14px; }
+.w2g-meta { display: flex; gap: 8px; flex-wrap: wrap; color: var(--muted); font-size: 11.5px; margin-top: 4px; }
+.w2g-track { background: var(--ov-1); border-radius: var(--r-sm); padding: 0 5px; font-weight: 800; }
+.w2g-host { display: flex; align-items: center; gap: 8px; margin-top: 4px; color: var(--muted); font-size: 11.5px; }
+.w2g-host-av { width: 18px; height: 18px; border-radius: 50%; object-fit: cover; background: var(--raised); }
+.w2g-dot { color: var(--line-2); }
+.w2g-join { padding: 8px 16px; }
+.w2g-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 48px 0; color: var(--muted); text-align: center; }
+.w2g-empty-ico { color: var(--muted); }
+.w2g-loading { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 40px 0; color: var(--muted); }
+.w2g-backtext { border: none; background: none; color: var(--muted); cursor: pointer; font-weight: 700; font-size: 12.5px; padding: 0; margin-bottom: 8px; }
+.w2g-form { display: flex; flex-direction: column; gap: 16px; margin-top: 8px; }
+.w2g-field { display: flex; flex-direction: column; gap: 8px; }
+.w2g-field > span { font-size: 11.5px; font-weight: 700; color: var(--muted); }
+.w2g-input, .w2g-select { width: 100%; padding: 12px; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg-2); outline: none; }
+.w2g-input:focus, .w2g-select:focus { border-color: var(--accent); }
+.w2g-pills { display: flex; gap: 8px; flex-wrap: wrap; }
+.w2g-pill { padding: 8px 16px; border-radius: var(--pill); border: 1px solid var(--line); background: transparent; cursor: pointer; font-weight: 700; font-size: 12.5px; color: var(--muted); }
+.w2g-pill.on { background: var(--accent-dim); border-color: var(--accent-edge); color: var(--text-strong); }
+.w2g-hint { color: var(--muted); font-size: 12px; margin: 0; }
+.w2g-create { margin-top: 8px; }
+
+/* ---------- player ---------- */
+.toast {
+  position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
+  background: var(--raised); border: 1px solid var(--line-2); padding: 12px 16px; border-radius: var(--r);
+  box-shadow: var(--shadow); z-index: 200;
+}
+
+#player-root { position: fixed; inset: 0; z-index: 100; background: #000; }
+.player-shell { position: relative; width: 100%; height: 100%; overflow: hidden; display: flex; align-items: center; justify-content: center; container-type: size; }
+#video { width: 100%; height: 100%; background: #000; display: block; transition: opacity 170ms var(--ease); }
+/* Stepping to another episode: the old frame fades out under the spinner
+   instead of sitting frozen until the new stream paints over it. */
+.player-shell.switching #video { opacity: 0; }
+/* An aspect override shrinks the element to the chosen shape and centres it, so
+   the rest of the frame reads as letterbox bars: the picture is stretched to the
+   requested ratio instead of being fitted inside it. */
+#player-root[data-aspect] #video {
+  width: min(100cqw, calc(100cqh * var(--ar)));
+  height: min(100cqh, calc(100cqw / var(--ar)));
+  object-fit: fill;
+}
+
+/* Size, colour, edge and backdrop are written into a sheet by the player so the
+   settings menu can change them; what is left here is the typography those
+   values sit on. */
+#video::cue {
+  font-family: "Segoe UI", system-ui, sans-serif;
+  font-weight: 600;
+  line-height: 1.34;
+  padding: 0.08em 0.3em;
+  border-radius: 2px;
+}
+#video::cue(b) { color: #ffd98a; }
+#video::cue(i) { color: #d9e6ff; }
+#video::cue(.yellow) { color: #ffe066; }
+.p-vignette {
+  position: absolute; inset: 0; pointer-events: none; opacity: 0; transition: opacity 0.3s;
+  background: radial-gradient(ellipse at center, transparent 52%, rgba(0, 0, 0, 0.55) 100%);
+}
+#player-root.playing:not(.idle) .p-vignette { opacity: 1; }
+
+/* Slim player title bar (round 8, AniStation v0.4.5 pattern: main bar 64px,
+   player bar 48px — here main 58px, player 40px). Round 9: row 1 of the
+   player top holds ONLY the brand + window controls — logo + "AniFam" on the
+   left, min/max/close on the right. Back + episode title moved to the
+   .player-sub row below. It lives inside #player-root, so it stays visible
+   in fullscreen too. Solid surface like the main topbar, not a gradient over
+   the video. Draggable like the main title bar; buttons opt out. */
+.player-top {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 3;
+  display: flex; align-items: center; gap: 10px;
+  height: 40px; padding: 0 8px 0 12px;
+  background: var(--bg-2); border-bottom: 1px solid var(--line);
+  -webkit-app-region: drag;
+  transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease), background var(--slow) var(--ease);
+}
+.player-top button, .player-top .p-tb-brand { -webkit-app-region: no-drag; }
+/* Idle: the title bar stays — window chrome must stay reachable — it just
+   drops its solid surface so it floats over the picture. Row 2 fades its
+   title + party chip; the back chip is the way out and stays (see the
+   "always a way out" section in styles-glass.css). */
+#player-root.idle .player-top { background: transparent; }
+
+/* Row 2 of the player top (round 9): back + anime name + episode, floating
+   over the picture directly below the title bar — transparent like the
+   bottom bar, no solid surface, no scrim. Only its controls take pointer
+   events, so the rest of the strip never blocks clicks on the video. */
+.player-sub {
+  position: absolute; top: 40px; left: 0; right: 0; z-index: 3;
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 12px; pointer-events: none;
+  /* Round 10: the whole row fades in fullscreen idle, so it needs its own
+     transition — the title and party chip already had one each. */
+  transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease);
+}
+.player-sub .p-back, .player-sub .p-party { pointer-events: auto; }
+/* Idle fade for row 2 (the bar itself never fades — opacity on a parent
+   would hide the back chip too; only the title + party fade, the way out
+   stays). */
+#player-root.idle .player-sub .player-title,
+#player-root.idle .player-sub .p-party {
+  opacity: 0; transform: translateY(-8px); pointer-events: none;
+}
+
+/* Brand mark inside the slim bar: always the dark logo (the player pins
+   its own dark vars, so no light-theme swap here). Non-interactive, like
+   AniStation's player-mode brand — Back is the way out. */
+.p-tb-brand { display: flex; align-items: center; gap: 7px; flex: 0 0 auto; pointer-events: none; }
+.p-tb-mark { display: block; width: 20px; height: 20px; object-fit: contain; }
+.p-tb-word { font-weight: 800; letter-spacing: -0.25px; font-size: 14px; color: var(--text-strong); }
+/* Close sits mid-bar here, not at a pill edge — plain round hover. */
+.player-top .win-btn.close:hover { border-radius: 6px; }
+
+/* The way out of the player. A soft glass chip rather than a bare circle: it
+   reads as a control resting on the picture, not a shadow over it. Slimmed
+   for the 40px title bar (round 8). */
+.p-back {
+  width: 30px; height: 30px; flex: 0 0 auto; border-radius: 6px; cursor: pointer;
+  display: grid; place-items: center; padding: 0;
+  color: var(--text-strong);
+  background: rgba(12, 10, 14, 0.52);
+  border: 1px solid var(--ov-3);
+  backdrop-filter: blur(12px) saturate(1.15);
+  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease),
+    transform var(--fast) var(--ease);
+}
+.p-back:hover { background: rgba(38, 34, 42, 0.86); border-color: var(--ov-4); }
+.p-back:active { transform: scale(0.94); }
+/* Lucide-style chevrons sit visually left of centre inside their box. */
+.p-back svg { margin-right: 2px; }
+
+.player-title {
+  min-width: 0; display: flex; flex-direction: column; gap: 0;
+  transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease);
+}
+.player-title strong {
+  display: block; font-size: 13.5px; font-weight: 700; letter-spacing: -0.2px; line-height: 1.25;
+  color: var(--text-strong);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.55);
+}
+/* Round 9b: the episode line was unreadable (muted grey 11.5px, max
+   luminance 174 vs the title's 241) — full white, same size family as the
+   title, weight 600, with a strong shadow so it reads on bright frames too. */
+.player-title span {
+  display: block; color: var(--text-strong); font-size: 13.5px; font-weight: 600;
+  letter-spacing: 0.1px; line-height: 1.25;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.65), 0 0 3px rgba(0, 0, 0, 0.5);
+}
+
+.pbtn {
+  width: 36px; height: 36px; border-radius: 50%; flex: 0 0 auto; cursor: pointer; color: #FFFFFF;
+  display: inline-flex; align-items: center; justify-content: center;
+  background: transparent; border: none;
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease), opacity var(--fast) var(--ease);
+}
+.pbtn:hover { background: var(--ov-2); }
+.pbtn:active { background: var(--ov-4); }
+.pbtn:disabled { opacity: 0.3; cursor: default; background: none; }
+.pbtn.on { color: var(--accent-soft); }
+/* The play control is the anchor of the row, so it keeps its disc — but in
+   the player's glass language (round 9), not a solid white disc: translucent
+   dark glass + hairline ring + white glyph, the same glass as the .p-back
+   chip. The dark glass dims the picture behind it, so the white glyph reads
+   on bright and dark frames alike. Still 30px — deliberately smaller than
+   the rest of the 36px row. */
+#p-play {
+  width: 30px; height: 30px; color: #FFFFFF;
+  background: rgba(12, 10, 14, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  backdrop-filter: blur(12px) saturate(1.15);
+  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+}
+#p-play:hover { background: rgba(38, 34, 42, 0.72); border-color: rgba(255, 255, 255, 0.4); }
+#p-play:active { background: rgba(12, 10, 14, 0.72); }
+
+/* A round hit area is wider than the glyph inside it, so the first and last
+   control would sit inset from the times on the row above. Pulling the two end
+   buttons out by half that gap lands their glyphs on the same edge. */
+.controls > .pbtn:first-child { margin-left: -12px; }
+.controls > .pbtn:last-child { margin-right: -9px; }
+
+.party, .p-party { display: flex; align-items: center; gap: 8px; }
+.p-party {
+  padding: 8px 12px; border-radius: var(--pill); background: var(--accent-dim);
+  border: 1px solid var(--accent-edge); font-size: 12px; font-weight: 700;
+  transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease);
+}
+.pp-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
+.pp-name { max-width: 190px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pp-members { color: var(--muted); font-weight: 600; }
+.pp-leave { border: none; background: none; color: #fff; font-size: 11.5px; font-weight: 800; cursor: pointer; text-decoration: underline; padding: 0; }
+
+.player-spinner {
+  position: absolute; inset: 0; margin: auto; width: 44px; height: 44px; z-index: 4;
+  border: 3px solid var(--ov-3); border-top-color: var(--accent); border-radius: 50%;
+  animation: spin 800ms linear infinite; pointer-events: none; opacity: 0; transition: opacity var(--slow) var(--ease);
+}
+.player-spinner.on { opacity: 1; }
+
+.p-toast {
+  position: absolute; left: 50%; bottom: 110px; transform: translate(-50%, 8px); z-index: 6;
+  background: rgba(38, 34, 42, 0.96); border: 1px solid var(--line-2);
+  padding: 12px 16px; border-radius: var(--r); font-size: 13px; font-weight: 600;
+  box-shadow: var(--shadow);
+  opacity: 0; pointer-events: none; transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease);
+}
+.p-toast.on { opacity: 1; transform: translate(-50%, 0); }
+
+.p-flash {
+  position: absolute; top: 0; bottom: 0; width: 34%; z-index: 5; pointer-events: none; opacity: 0;
+  display: flex; align-items: center; color: #fff; font-size: 14px; font-weight: 800; letter-spacing: 0.5px;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.8);
+}
+.p-flash.left { left: 0; justify-content: flex-start; padding-left: 32px; background: linear-gradient(90deg, var(--ov-3), transparent); }
+.p-flash.right { right: 0; justify-content: flex-end; padding-right: 32px; background: linear-gradient(270deg, var(--ov-3), transparent); }
+.p-flash.go { animation: flashfade 0.62s ease-out; }
+@keyframes flashfade { 0% { opacity: 0; } 18% { opacity: 1; } 100% { opacity: 0; } }
+
+.player-bottom {
+  position: absolute; left: 0; right: 0; bottom: 0; padding: 12px 20px; z-index: 3;
+  /* Round 8: fully transparent — no black bar, no glass, no gradient scrim.
+     The video shows straight through behind the seekbar and controls; the
+     bar only hugs the controls so it never blocks clicks on the video. */
+  background: transparent;
+  transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease);
+}
+#player-root.idle .player-bottom { opacity: 0; transform: translateY(14px); pointer-events: none; }
+#player-root.idle { cursor: none; }
+
+.seek-row { display: flex; align-items: center; gap: 12px; margin-bottom: 2px; }
+.ptime { font-variant-numeric: tabular-nums; color: #f2f0f5; font-size: 12.5px; min-width: 44px; font-weight: 600; letter-spacing: 0.1px; text-shadow: 0 1px 4px rgba(0, 0, 0, 0.75); }
+#p-dur { text-align: right; color: var(--muted); font-weight: 500; }
+
+.seek-track { position: relative; flex: 1; height: 18px; display: flex; align-items: center; cursor: pointer; }
+.seek-track::before {
+  content: ""; position: absolute; left: 0; right: 0; height: 4px; border-radius: var(--pill);
+  background: var(--ov-4); transition: height var(--fast) var(--ease);
+}
+.seek-track:hover::before, .seek-track.drag::before { height: 7px; }
+.seek-buffer {
+  position: absolute; left: 0; height: 4px; border-radius: var(--pill); background: var(--ov-4);
+  transition: height var(--fast) var(--ease); pointer-events: none;
+}
+/* Where the intro and outro sit. Drawn above the buffer but under the played
+   fill, so an upcoming skip is visible and a past one is simply behind you. */
+.seek-marks { position: absolute; inset: 0; pointer-events: none; }
+.p-mark {
+  position: absolute; top: 50%; transform: translateY(-50%); height: 4px;
+  border-radius: var(--pill); background: var(--ov-5);
+  transition: height var(--fast) var(--ease);
+}
+.seek-track:hover .p-mark, .seek-track.drag .p-mark { height: 7px; }
+.seek-fill {
+  position: absolute; left: 0; height: 4px; border-radius: var(--pill); background: var(--accent);
+  transition: height var(--fast) var(--ease); pointer-events: none;
+}
+.seek-track:hover .seek-buffer, .seek-track:hover .seek-fill,
+.seek-track.drag .seek-buffer, .seek-track.drag .seek-fill { height: 7px; }
+.seek-thumb {
+  position: absolute; width: 13px; height: 13px; border-radius: 50%; background: #fff; margin-left: -6.5px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.7); pointer-events: none;
+  transform: scale(0); transition: transform var(--fast) var(--ease);
+}
+.seek-track:hover .seek-thumb, .seek-track.drag .seek-thumb { transform: scale(1); }
+.seek-track.drag { cursor: grabbing; }
+.seek-track.drag .seek-thumb { transform: scale(1.18); }
+#p-seek {
+  position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; appearance: none;
+}
+.seek-tip {
+  position: absolute; bottom: 24px; transform: translateX(-50%); padding: 4px 8px; border-radius: var(--r-sm);
+  background: rgba(38, 34, 42, 0.96); border: 1px solid var(--line-2); font-size: 11.5px;
+  font-variant-numeric: tabular-nums; font-weight: 700; opacity: 0; pointer-events: none;
+  transition: opacity var(--fast) var(--ease);
+  white-space: nowrap;
+}
+.seek-track:hover .seek-tip { opacity: 1; }
+
+.controls { display: flex; align-items: center; gap: 2px; }
+/* Round 8: the bar is transparent, so the glyphs carry their own shadow
+   to stay readable on bright video. No background behind them. */
+.controls .pbtn svg { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.55)); }
+.controls .grow { flex: 1; }
+.controls .ctrl-div {
+  width: 1px; height: 16px; margin: 0 8px; flex: 0 0 auto;
+  background: var(--ov-3);
+}
+#p-skip {
+  /* Offered above the bar, outside it: the moment an intro starts is exactly
+     when nobody has moved the mouse for a while, so a button that hides with
+     the chrome hides at the one time it is wanted. */
+  position: absolute; right: 20px; bottom: 100px; z-index: 6;
+  display: inline-flex; align-items: center; gap: 7px;
+  padding: 10px 18px; border-radius: var(--pill); cursor: pointer;
+  font-size: 13px; font-weight: 700; letter-spacing: 0.1px; color: var(--solid-ink);
+  background: var(--solid); border: 0;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.5);
+  animation: skipin 200ms var(--ease);
+  transition: background var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+#p-skip:hover { background: #fff; }
+#p-skip:active { transform: scale(0.97); }
+#p-skip svg { display: block; }
+@keyframes skipin { from { opacity: 0; transform: translateY(7px); } }
+
+.vol-wrap { display: flex; align-items: center; }
+.vol {
+  width: 0; opacity: 0; margin: 0; accent-color: var(--accent); cursor: pointer; height: 4px;
+  transition: width var(--slow) var(--ease), opacity var(--slow) var(--ease), margin var(--slow) var(--ease);
+}
+.vol-wrap:hover .vol, .vol:focus { width: 92px; opacity: 1; margin-left: 8px; }
+
+/* The sheet is a neutral card: charcoal surfaces and one near-white fill for
+   whatever is selected. Selection used to be a red wash on black, which read as
+   a warning rather than a setting. */
+.p-menu {
+  position: absolute; right: 22px; bottom: 84px; width: 356px; max-height: 90%; overflow-y: auto; z-index: 7;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--r);
+  padding: 0 16px 16px;
+  box-shadow: var(--shadow-lg); animation: menupop var(--slow) var(--ease);
+  scrollbar-width: thin; scrollbar-color: var(--ov-3) transparent;
+}
+.p-menu::-webkit-scrollbar { width: 10px; }
+.p-menu::-webkit-scrollbar-thumb { background: var(--ov-3); border-radius: var(--pill); border: 3px solid var(--card); }
+.p-menu::-webkit-scrollbar-track { background: transparent; }
+@keyframes menupop { from { opacity: 0; transform: translateY(10px); } }
+
+.pm-head {
+  position: sticky; top: 0; z-index: 2;
+  display: flex; align-items: center; gap: 10px;
+  padding: 16px 0;
+  font-size: 13.5px; font-weight: 700; letter-spacing: -0.1px; color: var(--text-strong);
+  background: var(--card);
+}
+/* Settings apply as they are picked, so the sheet has nothing to confirm and
+   nothing to cancel — the way out is the standard close mark, not a button. */
+.pm-close {
+  margin-left: auto; width: 30px; height: 30px; border-radius: var(--r-sm); cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+  border: 0; background: transparent; color: var(--muted);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.pm-close:hover { background: var(--ov-2); color: var(--text-strong); }
+
+/* Hairlines separate the groups, so the sheet reads as a list rather than a
+   stack of boxes. */
+.pm-group { padding-bottom: 16px; }
+.pm-group + .pm-group { border-top: 1px solid var(--line); padding-top: 12px; }
+.pm-group:last-child { padding-bottom: 2px; }
+.pm-label { font-size: 11px; font-weight: 700; color: var(--muted); margin-bottom: 8px; }
+/* Every set of options is one segmented control: a recessed track, sized to the
+   choices it holds, with the current one filled near-white. Chips used to float
+   loose and turn red when picked, which read as a warning. */
+.pm-chips {
+  display: inline-flex; align-items: center; gap: 2px; flex-wrap: wrap; max-width: 100%;
+  padding: 3px; background: var(--bg);
+  border: 1px solid var(--line); border-radius: var(--r-sm);
+}
+.pm-chip {
+  flex: 0 0 auto; padding: 8px 12px; border-radius: calc(var(--r-sm) - 2px); cursor: pointer;
+  font-size: 12.5px; font-weight: 600; border: 0; background: transparent; color: var(--text);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+/* A pointer resting on the chip it just picked keeps `:hover` matched, and the
+   hover wash is more specific than `.on` — which made the option you had just
+   chosen the one option that looked unpicked. Hover never touches the chosen
+   chip; it only brightens it. */
+.pm-chip:hover:not(:disabled):not(.on) { background: var(--ov-2); }
+.pm-chip.on { background: var(--solid); color: var(--solid-ink); font-weight: 700; }
+.pm-chip.on:hover { background: #ffffff; }
+.pm-chip:disabled { opacity: 0.34; cursor: not-allowed; }
+.pm-empty { color: var(--muted); font-size: 12px; padding: 2px 0; }
+
+/* Every setting is one row: its name, then a track of equal-width options. */
+.pm-field { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.pm-field:last-child { margin-bottom: 0; }
+.pm-field-label { flex: 0 0 66px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.pm-field .pm-chips { flex: 1; display: flex; flex-wrap: nowrap; }
+.pm-field .pm-chip { flex: 1 1 0; min-width: 0; padding: 8px 2px; text-align: center; font-size: 11px; font-weight: 700; }
+.pm-chips-swatch { flex: 0 0 auto !important; }
+.pm-chip.pm-swatch { flex: 0 0 28px; height: 24px; display: grid; place-items: center; padding: 0; }
+/* A swatch cannot use the white fill — the white dot would vanish into it — so
+   the selected one is marked with a ring around the colour instead. */
+.pm-chip.pm-swatch.on { background: var(--ov-3); }
+.pm-chip.pm-swatch.on .pm-dot { box-shadow: 0 0 0 1.5px var(--solid), inset 0 0 0 1px rgba(0, 0, 0, 0.45); }
+.pm-dot {
+  width: 12px; height: 12px; border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.45);
+}
+
+/* Subtitle languages scroll inside their own box so the sheet stays short. */
+.pm-list {
+  margin-top: 8px; max-height: 124px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px;
+  border: 1px solid var(--line); border-radius: var(--r-sm); padding: 4px;
+  background: rgba(0, 0, 0, 0.26); animation: fadein 160ms var(--ease);
+}
+.pm-row {
+  display: flex; align-items: center; gap: 8px; width: 100%; padding: 8px 12px; border-radius: var(--r-sm);
+  border: 0; background: transparent; cursor: pointer; color: var(--text); font-size: 12.5px; font-weight: 600;
+  text-align: left;
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.pm-row:hover { background: var(--raised); }
+.pm-row-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pm-row-check { display: none; color: var(--text-strong); }
+.pm-row.on { background: var(--raised); color: var(--text-strong); }
+.pm-row.on .pm-row-check { display: flex; }
+
+/* The keyboard list: keys in a column of their own so the actions line up. */
+.pm-more {
+  display: flex; align-items: center; justify-content: space-between; width: 100%;
+  padding: 2px 0; border: 0; background: transparent; cursor: pointer;
+  color: var(--muted); font-size: 11.5px; font-weight: 700;
+  transition: color var(--fast) var(--ease);
+}
+.pm-more:hover { color: var(--text-strong); }
+.pm-more-ico { display: flex; transition: transform var(--slow) var(--ease); }
+.pm-more.on .pm-more-ico { transform: rotate(180deg); }
+.pm-keys {
+  display: grid; grid-template-columns: auto 1fr; align-items: center;
+  column-gap: 12px; row-gap: 4px; margin-top: 12px;
+  animation: fadein 160ms var(--ease);
+}
+.pm-keys kbd {
+  /* Every cap takes the width of the widest one, so the column reads as a set. */
+  text-align: center; font: inherit; font-size: 10.5px; font-weight: 700;
+  padding: 4px 8px; border-radius: 4px; color: var(--text);
+  background: var(--bg); border: 1px solid var(--line);
+}
+.pm-keys span { font-size: 11.5px; color: var(--muted); }
+
+/* Motion is decoration the user can turn off; nothing here is load-bearing. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

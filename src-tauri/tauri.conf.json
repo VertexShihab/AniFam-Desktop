@@ -1,0 +1,51 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "security": {
+      "csp": null
+    },
+    "windows": [
+      {
+        "decorations": false,
+        "height": 900,
+        "minHeight": 620,
+        "minWidth": 940,
+        "resizable": true,
+        "title": "AniFam",
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "width": 1440
+      }
+    ],
+    "withGlobalTauri": true
+  },
+  "build": {
+    "beforeBuildCommand": "",
+    "beforeDevCommand": "",
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "../src/renderer"
+  },
+  "bundle": {
+    "active": true,
+    "category": "Entertainment",
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.ico"
+    ],
+    "targets": [
+      "msi",
+      "nsis"
+    ]
+  },
+  "identifier": "net.anifam.desktop",
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": [
+          "anifam-app"
+        ]
+      }
+    }
+  },
+  "productName": "AniFam",
+  "version": "2.3.2"
+}

@@ -1,0 +1,722 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! AniFam — Tauri v2 app. Thin shell over `anifam-core`: the renderer is
+//! unchanged from the Electron app; these commands replace the Electron IPC
+//! handlers in `src/main.js` / `src/preload.js` / `src/downloads.js`
+//! one-for-one.
+//!
+//! The in-app media proxy (loopback only) is started BEFORE the window is
+//! created, exactly like the Electron version, so the renderer can play
+//! header-gated streams through it from the first paint.
+//!
+//! Auth flow: `social_login` opens the provider URL in the OS browser and
+//! awaits the redirect back to `anifam-app://auth?code=…`. The redirect
+//! arrives either as a second-instance argv (Windows/Linux, via
+//! `tauri-plugin-single-instance`) or as a deep-link event (macOS, via
+//! `tauri-plugin-deep-link`). Both paths feed the same guarded
+//! [`settle_auth`], which takes the pending sender out of its `Mutex`
+//! exactly once, so a callback can never settle the same login twice.
+//! The single-instance plugin's own `deep-link` feature is deliberately
+//! NOT enabled: it would forward the same argv to the deep-link plugin
+//! as well, giving the same callback two delivery paths.
+
+use anifam_core::api::{ApiRequest, ApiResponse};
+use anifam_core::auth::{callback_from, callback_in_argv, AuthResult};
+use anifam_core::downloads::{
+    downloads_root, list_local, remove_local, run_grab, start_server, sweep_orphans,
+};
+use anifam_core::headers::MediaHeaders;
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{AppHandle, Emitter, Manager, State, Window};
+use tauri_plugin_deep_link::DeepLinkExt;
+use tauri_plugin_opener::OpenerExt;
+use tokio::sync::oneshot;
+
+/// Social-login timeout (`main.js` `AUTH_TIMEOUT`): 5 minutes.
+const AUTH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// In-app media proxy base, e.g. `"http://127.0.0.1:53111"`.
+/// Empty when the proxy failed to start — the renderer then falls back to
+/// direct playback.
+struct ProxyBase(String);
+
+/// The shared per-host header map. The SAME `Arc` is handed to the proxy
+/// at startup and updated by `set_media_headers` as playback sources
+/// arrive, so the proxy always sees the latest headers.
+struct SharedHeaders(Arc<MediaHeaders>);
+
+/// Pending social login: the sender half of the oneshot the running
+/// `social_login` command awaits. `take()`-guarded: [`settle_auth`] removes
+/// the sender before sending, so a callback (second-instance argv,
+/// deep-link event, timeout, or `social_cancel`) can settle a login at
+/// most once. `tokio::sync::oneshot` is used because `social_login` is an
+/// async command awaiting on Tauri's async runtime; the deep-link and
+/// single-instance callbacks settle it from ordinary (non-async) code.
+struct PendingAuth(Mutex<Option<oneshot::Sender<AuthOutcome>>>);
+
+/// Offline-download state, created in `setup` once the app-data dir is
+/// known. The download file server is started lazily by the first
+/// `dl_list` call and its port kept here; `running` tracks in-flight grab
+/// ids; `cancelled` is the set `run_grab` polls between segment jobs.
+struct DownloadsState {
+    root: PathBuf,
+    port: Mutex<Option<u16>>,
+    swept: Mutex<bool>,
+    running: Mutex<HashSet<String>>,
+    cancelled: Arc<Mutex<HashSet<String>>>,
+}
+
+/// What `social_login` resolves with: either a `code`, or an `error`.
+/// (`anifam_core::AuthResult` carries the same two fields but is not
+/// `Serialize`, so this is the wire shape.)
+#[derive(Debug, Clone, Serialize)]
+struct AuthOutcome {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+impl From<AuthResult> for AuthOutcome {
+    fn from(r: AuthResult) -> Self {
+        Self {
+            code: r.code,
+            error: r.error,
+        }
+    }
+}
+
+fn cancelled_outcome() -> AuthOutcome {
+    AuthOutcome {
+        code: None,
+        error: Some("cancelled".to_string()),
+    }
+}
+
+/// Settle the pending login, if any. Exactly-once: the sender is taken out
+/// of the `Mutex` before sending, so a second settle attempt finds `None`.
+fn settle_auth(app: &AppHandle, result: AuthOutcome) {
+    if let Some(pending) = app.try_state::<PendingAuth>() {
+        let sender = pending.0.lock().ok().and_then(|mut guard| guard.take());
+        if let Some(tx) = sender {
+            let _ = tx.send(result);
+        }
+    }
+}
+
+/// Restore (if minimized) and focus the main window — Electron
+/// `main.js:163-186` does this only when a second-instance callback hit.
+fn focus_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        if win.is_minimized().unwrap_or(false) {
+            let _ = win.unminimize();
+        }
+        let _ = win.set_focus();
+    }
+}
+
+/// Lexically normalize a path (resolve `.`/`..` without touching the
+/// filesystem), making it absolute against the current directory when
+/// relative. Mirrors `path.resolve` for the `dl_reveal` traversal guard.
+fn resolve_lexical(path: &Path) -> PathBuf {
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("/"))
+            .join(path)
+    };
+    let mut out = PathBuf::new();
+    for comp in absolute.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// JS truthiness for a `serde_json::Value`, for the `dl:start` grant
+/// check (`!grant?.url || !grant?.download_id` in `downloads.js`).
+fn js_truthy(v: Option<&serde_json::Value>) -> bool {
+    match v {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::Bool(b)) => *b,
+        Some(serde_json::Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
+        Some(serde_json::Value::String(s)) => !s.is_empty(),
+        Some(serde_json::Value::Array(a)) => !a.is_empty(),
+        Some(serde_json::Value::Object(_)) => true,
+    }
+}
+
+/* ------------------------------- API / proxy ------------------------------ */
+
+/// One API call (`api.js` `rawRequest`). Thin wrapper over
+/// `anifam_core::api::api_request`; a transport failure / timeout rejects
+/// the invoke promise, exactly like the JS fetch throwing. Non-2xx
+/// statuses resolve with `{ status, body }` and the renderer decides.
+///
+/// The command takes the raw invoke body and deserializes it as one
+/// `ApiRequest` instead of eight named parameters: the frontend sends a
+/// single flat object (`invoke("api_request", { method, base_url, … })`),
+/// and Tauri maps each named command parameter to a payload key, so a
+/// struct parameter would need a nested `{"req": {…}}` payload the
+/// renderer does not send. Eight named parameters would also trip
+/// clippy's `too_many_arguments` lint.
+#[tauri::command]
+fn api_request(request: tauri::ipc::Request<'_>) -> Result<ApiResponse, String> {
+    let req: ApiRequest = match request.body() {
+        tauri::ipc::InvokeBody::Json(value) => serde_json::from_value(value.clone())
+            .map_err(|e| format!("invalid api_request payload: {e}"))?,
+        tauri::ipc::InvokeBody::Raw(_) => {
+            return Err("api_request expects a JSON payload".to_string());
+        }
+    };
+    anifam_core::api::api_request(req)
+}
+
+/// Register extra HTTP headers for a stream host (`main.js`
+/// `media-headers`). The proxy consults this same map per request.
+#[tauri::command]
+fn set_media_headers(
+    state: State<'_, SharedHeaders>,
+    host: String,
+    headers: HashMap<String, String>,
+) {
+    state.0.set(&host, headers);
+}
+
+/// Drop every stored media header (`main.js` `media-headers-clear`).
+#[tauri::command]
+fn clear_media_headers(state: State<'_, SharedHeaders>) {
+    state.0.clear();
+}
+
+/// In-app media proxy base for the renderer (`''` = proxy unavailable).
+#[tauri::command]
+fn proxy_base(state: State<'_, ProxyBase>) -> String {
+    state.0.clone()
+}
+
+/// Dominant colours of a poster image (`accent.js` `samplePoster`). The
+/// renderer cannot sample a poster itself — the cover CDN sends no CORS
+/// headers, so a canvas readback is tainted — but Rust has no such
+/// restriction, so the fetch + decode + quantize happens here and the hex
+/// comes back over the bridge. A failure rejects, and the renderer falls
+/// back to canvas sampling, then to the per-title palette.
+#[tauri::command]
+fn poster_palette(url: String) -> Result<anifam_core::palette::Palette, String> {
+    anifam_core::palette::poster_palette(&url)
+}
+
+/* ------------------------------ downloads --------------------------------- */
+
+#[derive(Serialize)]
+struct DlListResult {
+    port: u16,
+    root: String,
+    entries: Vec<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct DlStartResult {
+    ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+#[derive(Serialize)]
+struct DlOk {
+    ok: bool,
+}
+
+/// List stored downloads (`downloads.js` `dl:list`): start the loopback
+/// file server on first call, sweep orphan folders left by unfinished
+/// downloads, then list. A failed server start reports port `0`.
+#[tauri::command]
+fn dl_list(state: State<'_, DownloadsState>) -> DlListResult {
+    let mut port_guard = state.port.lock().unwrap_or_else(|e| e.into_inner());
+    if port_guard.is_none() {
+        match start_server(state.root.clone()) {
+            Ok(port) => *port_guard = Some(port),
+            Err(e) => eprintln!("[anifam] downloads server failed to start: {e}"),
+        }
+    }
+    let port = port_guard.unwrap_or(0);
+    drop(port_guard);
+
+    let mut swept = state.swept.lock().unwrap_or_else(|e| e.into_inner());
+    if !*swept {
+        sweep_orphans(&state.root);
+        *swept = true;
+    }
+    drop(swept);
+
+    DlListResult {
+        port,
+        root: state.root.to_string_lossy().into_owned(),
+        entries: list_local(&state.root),
+    }
+}
+
+/// Start a download (`downloads.js` `dl:start`). Returns `{ ok: true, id }`
+/// immediately while the grab continues on a background thread; progress
+/// and completion arrive as `dl:progress` / `dl:done` / `dl:error` events,
+/// mirroring the Electron handler.
+#[tauri::command]
+fn dl_start(
+    app: AppHandle,
+    state: State<'_, DownloadsState>,
+    grant: serde_json::Value,
+    meta: serde_json::Value,
+) -> DlStartResult {
+    if !js_truthy(grant.get("url")) || !js_truthy(grant.get("download_id")) {
+        return DlStartResult {
+            ok: false,
+            id: None,
+            error: Some("bad_grant".to_string()),
+        };
+    }
+    let id = match grant.get("download_id") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    };
+    {
+        let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
+        if running.contains(&id) {
+            return DlStartResult {
+                ok: false,
+                id: None,
+                error: Some("already_running".to_string()),
+            };
+        }
+        running.insert(id.clone());
+    }
+    if let Ok(mut cancelled) = state.cancelled.lock() {
+        cancelled.remove(&id);
+    }
+
+    let root = state.root.clone();
+    let cancelled = Arc::clone(&state.cancelled);
+    let thread_id = id.clone();
+    std::thread::spawn(move || {
+        let result = run_grab(&root, &grant, &meta, &cancelled, &|event| {
+            let _ = app.emit("dl:progress", event);
+        });
+        if let Some(dl) = app.try_state::<DownloadsState>() {
+            if let Ok(mut running) = dl.running.lock() {
+                running.remove(&thread_id);
+            }
+        }
+        match result {
+            Ok(entry) => {
+                let _ = app.emit(
+                    "dl:done",
+                    serde_json::json!({ "id": thread_id, "entry": entry }),
+                );
+            }
+            Err(err) => {
+                if err == "cancelled" {
+                    let _ = remove_local(&root, &thread_id);
+                }
+                let _ = app.emit(
+                    "dl:error",
+                    serde_json::json!({ "id": thread_id, "error": err }),
+                );
+            }
+        }
+    });
+
+    DlStartResult {
+        ok: true,
+        id: Some(id),
+        error: None,
+    }
+}
+
+/// Cancel an in-flight download and/or delete a finished one
+/// (`downloads.js` `dl:remove`).
+#[tauri::command]
+fn dl_remove(state: State<'_, DownloadsState>, id: String) -> DlOk {
+    if let Ok(mut cancelled) = state.cancelled.lock() {
+        cancelled.insert(id.clone());
+    }
+    if let Ok(mut running) = state.running.lock() {
+        running.remove(&id);
+    }
+    DlOk {
+        ok: remove_local(&state.root, &id).is_ok(),
+    }
+}
+
+/// Reveal the downloads folder (or one download's folder) in the OS file
+/// manager (`downloads.js` `dl:reveal`). The resolved target must stay
+/// inside the downloads root. Opens via the opener plugin, falling back
+/// to the platform shell (`explorer` / `xdg-open`).
+#[tauri::command]
+fn dl_reveal(app: AppHandle, state: State<'_, DownloadsState>, id: Option<String>) -> DlOk {
+    let root = &state.root;
+    let _ = std::fs::create_dir_all(root);
+    let target = match &id {
+        Some(id) => root.join(id),
+        None => root.clone(),
+    };
+    let base = resolve_lexical(root);
+    let resolved = resolve_lexical(&target);
+    let base_prefix = format!("{}{}", base.display(), std::path::MAIN_SEPARATOR);
+    if resolved != base && !resolved.to_string_lossy().starts_with(&base_prefix) {
+        return DlOk { ok: false };
+    }
+    let target_str = resolved.to_string_lossy().into_owned();
+    let opened = app
+        .opener()
+        .open_path(target_str.clone(), None::<&str>)
+        .is_ok()
+        || open_with_shell(&target_str);
+    DlOk { ok: opened }
+}
+
+/// Last-resort opener for `dl_reveal` when the opener plugin fails.
+fn open_with_shell(target: &str) -> bool {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer")
+            .arg(target)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(not(windows))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .is_ok()
+    }
+}
+
+/* --------------------------- window / theme -------------------------------- */
+
+/// Custom frameless title-bar controls (`main.js` `window-minimize` etc.).
+#[tauri::command]
+fn window_minimize(window: Window) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn window_maximize(window: Window) -> bool {
+    let maximized = window.is_maximized().unwrap_or(false);
+    if maximized {
+        let _ = window.unmaximize();
+    } else {
+        let _ = window.maximize();
+    }
+    window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+fn window_close(window: Window) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn window_is_maximized(window: Window) -> bool {
+    window.is_maximized().unwrap_or(false)
+}
+
+/// Keep the window background the same shade as the page it holds
+/// (`main.js` `theme-set`): light `#f5f5f7`, anything else `#0e0e12`.
+/// `Window::set_background_color` exists on Tauri 2.13 (window + webview).
+#[tauri::command]
+fn set_theme(window: Window, theme: String) {
+    let (r, g, b) = if theme == "light" {
+        (245u8, 245u8, 247u8)
+    } else {
+        (14u8, 14u8, 18u8)
+    };
+    let _ = window.set_background_color(Some(tauri::window::Color(r, g, b, 255)));
+}
+
+/* --------------------------- app version / updates ------------------------ */
+
+/// The app's own version — the Cargo package version the binary was built
+/// from. The sidebar badge and Settings read this, never a hardcoded
+/// string, so the number always matches the build (round 10).
+#[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// What the update check resolves to (round 10). `latest` / `download_url`
+/// are only set when an update is actually available; `error` is set
+/// instead when the check could not run (offline, API down, bad payload).
+#[derive(Serialize)]
+struct UpdateCheckResult {
+    current: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest: Option<String>,
+    update_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    download_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_url: Option<String>,
+    os: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+/// Check the public GitHub releases API for the latest release and compare
+/// it with this build (round 10). No auth, no secrets. A failure returns
+/// `error` instead of rejecting, so the renderer can fail silently on the
+/// automatic check and show a message on the manual one.
+#[tauri::command]
+fn check_update() -> UpdateCheckResult {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let os = std::env::consts::OS.to_string();
+    match anifam_core::update::check_latest() {
+        Ok(info) => {
+            let update_available = anifam_core::update::is_newer(&current, &info.tag);
+            UpdateCheckResult {
+                current,
+                latest: Some(info.version.clone()),
+                update_available,
+                download_url: if update_available {
+                    info.download_url
+                } else {
+                    None
+                },
+                release_url: Some(info.html_url),
+                os,
+                error: None,
+            }
+        }
+        Err(e) => UpdateCheckResult {
+            current,
+            latest: None,
+            update_available: false,
+            download_url: None,
+            release_url: None,
+            os,
+            error: Some(e),
+        },
+    }
+}
+
+/// Download the Windows installer for an update into the user's Downloads
+/// folder, with `update:progress` events (`{ downloaded, total, path }`),
+/// then launch it and close the app so the installer can replace the
+/// running files (round 10). The URL must be a release asset for this
+/// repo, and the filename is kept inside the Downloads folder.
+#[tauri::command]
+fn download_update(app: AppHandle, url: String, filename: String) -> Result<String, String> {
+    if !cfg!(windows) {
+        return Err("updates install from the Windows setup.exe".to_string());
+    }
+    if !url.starts_with("https://github.com/VertexShihab/AniFam-Desktop/releases/download/") {
+        return Err("unexpected download url".to_string());
+    }
+    let dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("no downloads folder: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create downloads folder: {e}"))?;
+    let file = Path::new(&filename)
+        .file_name()
+        .ok_or_else(|| "bad installer filename".to_string())?;
+    let dest = dir.join(file);
+    let dest_str = dest.to_string_lossy().into_owned();
+    let dest_emit = dest_str.clone();
+    anifam_core::update::download_asset(&url, &dest, &mut |done, total| {
+        let _ = app.emit(
+            "update:progress",
+            serde_json::json!({ "downloaded": done, "total": total, "path": dest_emit }),
+        );
+    })?;
+    // Launch the installer detached, then close the app — the NSIS
+    // installer runs per-user, so no elevation prompt is expected.
+    std::process::Command::new(&dest)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("could not launch installer: {e}"))?;
+    std::thread::sleep(Duration::from_millis(500));
+    app.exit(0);
+    Ok(dest_str)
+}
+
+/* ---------------------------- social login -------------------------------- */
+
+/// Hands the provider's authorize URL to the default browser and resolves
+/// with the code from the redirect back to the app, or `{ error }`
+/// (`main.js` `social-login`). Non-`https://` URLs are rejected with
+/// `{ error: "disabled" }`; a login already pending is settled
+/// `{ error: "cancelled" }` first; no callback within 5 minutes resolves
+/// `{ error: "expired" }`. Async commands must return a `Result`, so the
+/// outcome is wrapped in `Ok` (this command never rejects).
+#[tauri::command]
+async fn social_login(
+    app: AppHandle,
+    pending: State<'_, PendingAuth>,
+    url: String,
+) -> Result<AuthOutcome, String> {
+    if !url.to_lowercase().starts_with("https://") {
+        return Ok(AuthOutcome {
+            code: None,
+            error: Some("disabled".to_string()),
+        });
+    }
+    settle_auth(&app, cancelled_outcome());
+    if app.opener().open_url(url, None::<&str>).is_err() {
+        return Ok(AuthOutcome {
+            code: None,
+            error: Some("no_browser".to_string()),
+        });
+    }
+    let (tx, rx) = oneshot::channel();
+    if let Ok(mut guard) = pending.0.lock() {
+        *guard = Some(tx);
+    }
+    Ok(match tokio::time::timeout(AUTH_TIMEOUT, rx).await {
+        Ok(Ok(outcome)) => outcome,
+        Ok(Err(_)) => cancelled_outcome(),
+        Err(_) => {
+            // Timeout: drop the sender so a late callback finds nothing
+            // pending instead of settling a login that already expired.
+            if let Ok(mut guard) = pending.0.lock() {
+                guard.take();
+            }
+            AuthOutcome {
+                code: None,
+                error: Some("expired".to_string()),
+            }
+        }
+    })
+}
+
+/// Cancel the pending social login, if any (`main.js` `social-cancel`).
+#[tauri::command]
+fn social_cancel(app: AppHandle) {
+    settle_auth(&app, cancelled_outcome());
+}
+
+/// Open a URL in the OS browser (the `setWindowOpenHandler` replacement
+/// the bridge calls for external links).
+#[tauri::command]
+fn open_external(app: AppHandle, url: String) {
+    let _ = app.opener().open_url(url, None::<&str>);
+}
+
+fn main() {
+    // Start the in-app media proxy (loopback only) before opening the
+    // window, so the renderer can play header-gated streams through it.
+    let headers = Arc::new(MediaHeaders::new());
+    let proxy_base_url = match anifam_core::proxy::start_proxy(Arc::clone(&headers)) {
+        Ok(base) => {
+            println!("[anifam-proxy] listening on {base}");
+            base
+        }
+        Err(e) => {
+            eprintln!("[anifam-proxy] failed to start: {e}");
+            String::new()
+        }
+    };
+
+    tauri::Builder::default()
+        // Single-instance FIRST: the docs require it to be registered
+        // before the other plugins. On a second launch, parse the argv
+        // for an auth callback; on a hit, focus the window and settle
+        // the pending login. Anything else is ignored, like Electron.
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            if let Some(raw) = callback_in_argv(&argv) {
+                if let Some(result) = callback_from(&raw) {
+                    focus_main_window(app);
+                    settle_auth(app, result.into());
+                }
+            }
+        }))
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_deep_link::init())
+        .manage(ProxyBase(proxy_base_url))
+        .manage(SharedHeaders(headers))
+        .manage(PendingAuth(Mutex::new(None)))
+        .setup(|app| {
+            // Downloads root: on Windows an existing
+            // `%APPDATA%\AniFam\downloads` wins, so Electron downloads
+            // carry over (see `anifam_core::downloads_root`).
+            let app_data = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| std::env::temp_dir().join("anifam"));
+            app.manage(DownloadsState {
+                root: downloads_root(&app_data),
+                port: Mutex::new(None),
+                swept: Mutex::new(false),
+                running: Mutex::new(HashSet::new()),
+                cancelled: Arc::new(Mutex::new(HashSet::new())),
+            });
+
+            // Register the `anifam-app://` scheme (Windows registry /
+            // Linux desktop file; Electron `registerAuthScheme`). A
+            // failure here must not stop the app from starting.
+            if let Err(e) = app.deep_link().register_all() {
+                eprintln!("[anifam] deep-link register_all failed: {e}");
+            }
+
+            // Deep links received while the app is running (macOS
+            // `RunEvent::Opened`, and any other `deep-link://new-url`
+            // emission): feed each URL to the callback parser and settle
+            // the pending login. The guarded `settle_auth` keeps this
+            // exactly-once even if a URL were delivered twice.
+            let handle = app.handle().clone();
+            app.deep_link().on_open_url(move |event| {
+                for url in event.urls() {
+                    if let Some(result) = callback_from(url.as_str()) {
+                        settle_auth(&handle, result.into());
+                        break;
+                    }
+                }
+            });
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            api_request,
+            set_media_headers,
+            clear_media_headers,
+            proxy_base,
+            poster_palette,
+            dl_list,
+            dl_start,
+            dl_remove,
+            dl_reveal,
+            window_minimize,
+            window_maximize,
+            window_close,
+            window_is_maximized,
+            set_theme,
+            app_version,
+            check_update,
+            download_update,
+            social_login,
+            social_cancel,
+            open_external
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running tauri application");
+}
