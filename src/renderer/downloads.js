@@ -3,7 +3,6 @@ import * as auth from "./auth.js";
 import { clear, el, empty, img, skeletonRows, toast } from "./dom.js";
 import { icon } from "./icons.js";
 import { closeModal, openModal, openSignIn } from "./modal.js";
-import { samplePoster } from "./accent.js";
 
 const QUALITY = 1080;
 const QUALITIES = [1080, 720, 480, 360];
@@ -466,21 +465,6 @@ function openDownloadForm(episodes, anime) {
       )
   );
 
-  // Glass tinted with the anime being downloaded: the detail page already
-  // painted --tint from this poster's colour, so use it at once, then refine
-  // it with a fresh sample of the poster itself. The CSS in styles-glass.css
-  // turns --dl-tint-rgb into the dialog's translucent fill.
-  const applyDlTint = (colour) => {
-    const m = colour?.match(/#(..)(..)(..)/);
-    if (!m) return;
-    dlg.style.setProperty("--dl-tint", colour);
-    dlg.style.setProperty("--dl-tint-rgb", `${parseInt(m[1], 16)} ${parseInt(m[2], 16)} ${parseInt(m[3], 16)}`);
-  };
-  applyDlTint(document.documentElement.style.getPropertyValue("--tint").trim());
-  samplePoster(anime?.poster || anime?.banner, anime).then((colour) => {
-    if (dlg.isConnected) applyDlTint(colour);
-  });
-
   openModal(dlg);
 
   loadLangs(track);
@@ -537,20 +521,6 @@ async function markAlreadySaved() {
     clear(tags);
     tags.append(el("span", { class: "pick-tag have" }, "SAVED"));
   }
-}
-
-/** Small per-episode control for the detail page. */
-export function downloadButtonFor(ep, anime) {
-  if (!auth.isSignedIn()) return null;
-  return el("button", {
-    class: "ep-dl",
-    title: "Download this episode",
-    html: icon("download"),
-    onclick: (e) => {
-      e.stopPropagation();
-      openDownloadOptions(ep, anime);
-    },
-  });
 }
 
 /* ----------------------------------- view ---------------------------------- */

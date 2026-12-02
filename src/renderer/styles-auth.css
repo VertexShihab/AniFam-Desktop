@@ -610,16 +610,6 @@
 
 /* -------------------------------- downloads -------------------------------- */
 
-.ep .ep-dl {
-  flex: 0 0 auto; align-self: center; margin-left: 6px;
-  display: grid; place-items: center;
-  width: 30px; height: 30px; border-radius: var(--r-sm); cursor: pointer;
-  background: var(--ov-1); border: 1px solid var(--line); color: var(--muted);
-  font-size: 13px; line-height: 1;
-}
-.ep .ep-dl:hover { border-color: var(--line-2); color: var(--text-strong); background: var(--ov-3); }
-.ep .ep-dl:disabled { opacity: 0.6; cursor: default; }
-
 /* --------------------------- download options dialog --------------------------- */
 
 /* Fixed header and footer around one scrolling middle: a 200-episode season

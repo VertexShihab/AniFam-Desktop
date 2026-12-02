@@ -467,7 +467,7 @@ function episodesSection(anime) {
       body.append(empty(episodes.length ? "No episode matches that search." : "No episodes are listed yet."));
       return;
     }
-    for (const e of list) body.append(episodeNode(e, anime));
+    for (const e of list) body.append(episodeNode(e, anime, paint));
   }
 
   paint();
@@ -477,12 +477,69 @@ function episodesSection(anime) {
 /* Two-column compact rows (new style): small square thumb, bold
    "Episode N" only — the API carries no episode names, so no subtitle
    line is invented — real SUB/DUB/FILLER/watched chips underneath,
-   download button + play circle on the right. The whole row plays. */
-function episodeNode(e, anime) {
+   kebab menu + play circle on the right. The whole row plays. */
+function episodeNode(e, anime, refresh) {
   const p = store.getProgress(e.id);
   const pct = p && p.duration ? Math.min(100, (p.time / p.duration) * 100) : 0;
   const thumb = api.assetUrl(e.thumbnail || anime.banner || anime.poster);
   const hasBadges = e.has_sub || e.has_dub || e.is_filler || pct > 2;
+
+  // Kebab menu, same anchored-menu pattern as the range picker: Download
+  // opens the download sheet, Mark watched/unwatched toggles the row's
+  // watched state and repaints the list.
+  function openEpisodeMenu(anchor) {
+    closeMenus();
+    const watched = pct > 2;
+    const menu = el("div", { class: "an-menu" });
+    const dl = el(
+      "button",
+      { class: "an-menu-item", type: "button" },
+      el("span", { class: "mi-dot", html: icon("download", 16) }),
+      el("span", { class: "mi-body" }, el("b", {}, "Download episode"))
+    );
+    dl.onclick = () => {
+      closeMenus();
+      openDownloadOptions(e, anime);
+    };
+    const mark = el(
+      "button",
+      { class: "an-menu-item", type: "button" },
+      el("span", { class: "mi-dot", html: icon("check", 16) }),
+      el("span", { class: "mi-body" }, el("b", {}, watched ? "Mark unwatched" : "Mark watched"))
+    );
+    mark.onclick = () => {
+      closeMenus();
+      if (watched) {
+        store.clearProgress(e.id);
+      } else {
+        // Watched means time at the end: the real duration when the player
+        // has already saved one, else the 1s/1s sentinel (episode data
+        // carries no duration). Neither resumes — the player only resumes
+        // when time > 5 and time < duration - 15 — and neither lands in
+        // Continue Watching, which filters the same way. animeId is kept
+        // so the card's furthest-watched progress still counts it.
+        const dur = p?.duration;
+        store.saveProgress(
+          e.id,
+          dur ? { time: dur, duration: dur, animeId: anime.id } : { time: 1, duration: 1, animeId: anime.id }
+        );
+      }
+      refresh?.();
+    };
+    menu.append(dl, mark);
+    openAt(menu, anchor, { width: 220 });
+  }
+
+  const kebab = el("button", {
+    class: "eprow-kebab",
+    type: "button",
+    title: "More options",
+    html: icon("more", 16),
+  });
+  kebab.onclick = (ev) => {
+    ev.stopPropagation();
+    openEpisodeMenu(kebab);
+  };
 
   const node = el("div", {
     class: "eprow" + (pct > 2 ? " seen" : ""),
@@ -491,6 +548,10 @@ function episodeNode(e, anime) {
     title: `Play episode ${e.number}`,
     onclick: () => playEpisode(e),
     onkeydown: (ev) => {
+      // A keypress on the kebab (or any inner control) is that control's,
+      // not the row's — without this, Enter on the kebab would both open
+      // the menu and play the episode.
+      if (ev.target !== node) return;
       if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
         playEpisode(e);
@@ -514,18 +575,7 @@ function episodeNode(e, anime) {
           )
         : null
     ),
-    el(
-      "button",
-      {
-        class: "eprow-dl",
-        title: "Download this episode",
-        html: icon("download", 16),
-        onclick: (ev) => {
-          ev.stopPropagation();
-          openDownloadOptions(e, anime);
-        },
-      }
-    ),
+    kebab,
     el("span", { class: "eprow-play", html: icon("play", 18) })
   );
   // Native append() stringifies a null child as the text "null" — the

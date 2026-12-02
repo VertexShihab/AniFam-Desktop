@@ -886,15 +886,16 @@ button, input, select { font: inherit; color: inherit; }
 .eb { font-size: 10px; font-weight: 800; letter-spacing: 0.4px; padding: 2px 6px; border-radius: var(--r-sm); background: var(--ov-2); color: var(--muted); }
 .eb.sub, .eb.dub, .eb.fill { background: var(--ov-2); color: var(--text); }
 .eb.watched { background: var(--accent-dim); color: var(--accent-soft); }
-.eprow-dl {
+/* Kebab menu on the episode row: always visible, like AniStation's —
+   no hover-reveal. A bare glyph button, the way .cw-more does it. */
+.eprow-kebab {
   width: 32px; height: 32px; flex: 0 0 auto; border-radius: var(--r-sm);
   display: flex; align-items: center; justify-content: center;
-  border: 1px solid var(--line-2); background: var(--ov-1); color: var(--text);
-  cursor: pointer; opacity: 0;
-  transition: opacity var(--fast) var(--ease), background-color var(--fast) var(--ease);
+  border: 1px solid transparent; background: transparent; color: var(--muted);
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.eprow:hover .eprow-dl, .eprow:focus-within .eprow-dl { opacity: 1; }
-.eprow-dl:hover { background: var(--ov-3); }
+.eprow-kebab:hover { background: var(--ov-3); color: var(--text); }
 .eprow-play {
   width: 40px; height: 40px; flex: 0 0 auto; border-radius: 50%;
   display: flex; align-items: center; justify-content: center;
