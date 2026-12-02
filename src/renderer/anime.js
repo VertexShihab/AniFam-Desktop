@@ -241,22 +241,34 @@ function resumeEntry(animeId) {
 function ratingRow(anime) {
   const saved = Number(localStorage.getItem("anifam.rating." + anime.id) || 0);
   let value = saved;
-  const stars = el("div", { class: "an-stars" });
+  const stars = el("div", { class: "an-stars", role: "radiogroup", "aria-label": "Rate this anime" });
+  // Live hint: hover preview ("7 / 10") or the saved rating ("You rated 8 / 10").
+  const hint = el("span", { class: "an-rate-hint" });
 
+  // Each star button is rendered ONCE with both glyphs stacked; paint only
+  // flips classes, so the fill crossfades via CSS instead of re-rendering
+  // the SVG on every hover (the old paint() swapped innerHTML each time,
+  // which killed any transition).
   const paint = (hover = 0) => {
-    const shown = hover || value;
     [...stars.children].forEach((s, i) => {
-      s.classList.toggle("on", i < shown);
-      s.innerHTML = icon(i < shown ? "starSolid" : "star", 22);
+      s.classList.toggle("on", i < value);
+      s.classList.toggle("preview", !!hover && i < hover);
+      s.setAttribute("aria-checked", String(i + 1 === value));
     });
+    hint.textContent = hover ? `${hover} / 10` : value ? `You rated ${value} / 10` : "";
   };
 
   for (let i = 1; i <= 10; i++) {
     const b = el("button", {
       class: "an-star",
       title: `${i} / 10`,
+      role: "radio",
+      "aria-label": `${i} out of 10`,
+      html: `<span class="st-outline">${icon("star", 22)}</span><span class="st-solid">${icon("starSolid", 22)}</span>`,
       onmouseenter: () => paint(i),
       onmouseleave: () => paint(0),
+      onfocus: () => paint(i),
+      onblur: () => paint(0),
       onclick: async () => {
         if (!auth.isSignedIn()) return openSignIn("Sign in to rate anime.");
         const prev = value;
@@ -275,9 +287,22 @@ function ratingRow(anime) {
     });
     stars.append(b);
   }
+  // Moving off the whole row clears the preview even between buttons.
+  stars.addEventListener("mouseleave", () => paint(0));
   paint();
 
-  return el("div", { class: "an-rate" }, el("span", { class: "an-rate-label" }, "Rate this anime"), stars);
+  // The anime's average score, from the same real data the hero shows
+  // (anime.score) — only rendered when the data actually has one.
+  const avg = anime.score
+    ? el(
+        "span",
+        { class: "an-rate-avg", title: "Average score" },
+        el("span", { class: "star", html: icon("starSolid", 14) }),
+        String(anime.score)
+      )
+    : null;
+
+  return el("div", { class: "an-rate" }, el("span", { class: "an-rate-label" }, "Rate this anime"), stars, avg, hint);
 }
 
 /* ------------------------------ save menu -------------------------------- */
@@ -333,10 +358,35 @@ function saveMenu(anime, anchor, refresh) {
 
 /* -------------------------------- episodes ------------------------------- */
 
+/* Episode ranges: 1-99, then 100-199, 200-299… generated from the real
+   episode count, so a new episode can add a range on its own. The last
+   range is clamped to the highest episode number — a 10-episode anime
+   shows a single "1-10" range. */
+function episodeRanges(episodes) {
+  if (!episodes.length) return [];
+  const max = Math.max(...episodes.map((e) => e.number));
+  const ranges = [];
+  let start = 1;
+  while (start <= max) {
+    const end = Math.min(start === 1 ? 99 : start + 99, max);
+    ranges.push({ start, end, label: `${start}-${end}` });
+    start = end + 1;
+  }
+  return ranges;
+}
+
+const RANGE_KEY = (animeId) => `anifam.eprange.${animeId}`;
+
 function episodesSection(anime) {
   const episodes = current.episodes;
   const wrap = el("section", { class: "an-section" });
   let query = "";
+
+  // Last chosen range, remembered per anime; falls back to 1-99 when the
+  // saved range no longer exists (episode list changed).
+  const ranges = episodeRanges(episodes);
+  const saved = Number(localStorage.getItem(RANGE_KEY(anime.id)) || 0);
+  let range = ranges.find((r) => r.start === saved) || ranges[0];
 
   const search = el("input", {
     class: "an-search",
@@ -348,6 +398,47 @@ function episodesSection(anime) {
     },
   });
 
+  const rangeLabel = el("span", {}, range ? range.label : "");
+  const rangeBtn = ranges.length
+    ? el(
+        "button",
+        {
+          class: "an-range-btn",
+          type: "button",
+          title: "Episode range",
+          onclick: () => openRangeMenu(),
+        },
+        rangeLabel,
+        el("span", { class: "an-range-chev", html: icon("chevronDown", 16) })
+      )
+    : null;
+
+  // The range menu is the same anchored-menu pattern as "Save to My List".
+  function openRangeMenu() {
+    closeMenus();
+    const menu = el("div", { class: "an-menu an-range-menu" });
+    menu.append(el("div", { class: "an-menu-title" }, "Episode range"));
+    for (const r of ranges) {
+      const on = r.start === range.start;
+      const item = el(
+        "button",
+        { class: "an-menu-item" + (on ? " on" : "") },
+        el("span", { class: "mi-dot", html: on ? icon("check", 16) : "" }),
+        el("span", { class: "mi-body" }, el("b", {}, r.label))
+      );
+      item.onclick = () => {
+        closeMenus();
+        if (r.start === range.start) return;
+        range = r;
+        localStorage.setItem(RANGE_KEY(anime.id), String(r.start));
+        rangeLabel.textContent = r.label;
+        paint();
+      };
+      menu.append(item);
+    }
+    openAt(menu, rangeBtn, { width: 168 });
+  }
+
   const body = el("div", { class: "an-eps" });
 
   wrap.append(
@@ -356,18 +447,21 @@ function episodesSection(anime) {
       { class: "an-sec-head" },
       el("div", { class: "an-sec-title" }, el("h2", {}, "Episodes"), el("span", { class: "an-count" }, `${episodes.length} episodes`)),
       el("span", { class: "grow" }),
-      el("div", { class: "an-search-wrap" }, el("span", { class: "an-search-ico", html: icon("search", 16) }), search)
+      el("div", { class: "an-search-wrap" }, el("span", { class: "an-search-ico", html: icon("search", 16) }), search),
+      rangeBtn
     ),
     body
   );
 
   function paint() {
     clear(body);
+    // Search still spans every episode, as before — the range only pages
+    // the unfiltered list. Clearing the search returns to the range.
     const list = query
       ? episodes.filter(
           (e) => String(e.number).includes(query) || (e.title || "").toLowerCase().includes(query)
         )
-      : episodes;
+      : episodes.filter((e) => !range || (e.number >= range.start && e.number <= range.end));
 
     if (!list.length) {
       body.append(empty(episodes.length ? "No episode matches that search." : "No episodes are listed yet."));

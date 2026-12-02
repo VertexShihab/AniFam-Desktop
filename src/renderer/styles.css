@@ -773,9 +773,19 @@ button, input, select { font: inherit; color: inherit; }
 .an-rate { display: flex; align-items: center; gap: 16px; margin-top: 16px; flex-wrap: wrap; }
 .an-rate-label { font-weight: 700; color: var(--text-2); font-size: 13.5px; }
 .an-stars { display: flex; gap: 5px; }
-.an-star { background: none; border: none; padding: 2px; cursor: pointer; color: var(--line-2); line-height: 0; transition: color var(--fast) var(--ease); }
-.an-star:hover { color: var(--text); }
-.an-star.on { color: var(--warn); }
+/* Each star holds an outline + a solid glyph stacked; the solid one fades
+   in via opacity, so hover preview and the saved rating crossfade smoothly
+   instead of swapping icons. Filled stars are the glass pink #dc0da5. */
+.an-star { position: relative; background: none; border: none; padding: 2px; cursor: pointer; color: var(--line-2); line-height: 0; transition: color var(--fast) var(--ease), transform var(--fast) var(--ease); }
+.an-star:hover, .an-star:focus-visible { transform: scale(1.18); }
+.an-star .st-outline, .an-star .st-solid { display: inline-flex; transition: opacity var(--slow) var(--ease); }
+.an-star .st-solid { position: absolute; inset: 2px; opacity: 0; color: #dc0da5; }
+.an-star.on, .an-star.preview { color: #dc0da5; }
+.an-star.on .st-solid, .an-star.preview .st-solid { opacity: 1; }
+.an-rate-avg { display: inline-flex; align-items: center; gap: 4px; font-weight: 800; font-size: 14px; color: var(--text); }
+.an-rate-avg .star { color: #dc0da5; display: inline-flex; }
+.an-rate-hint { font-size: 13px; font-weight: 600; color: var(--text-2); min-width: 118px; }
+.an-rate-hint:empty { display: none; }
 .an-kv { color: var(--muted); font-size: 12.5px; margin-top: 12px; }
 .an-kv b { color: var(--text-2); }
 
@@ -814,6 +824,21 @@ button, input, select { font: inherit; color: inherit; }
   background: var(--bg-2); outline: none;
 }
 .an-search:focus { border-color: var(--accent); }
+
+/* episode range picker — "1-99" pill at the right of the section header,
+   next to the search. Tap opens the range list. */
+.an-range-btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 38px; padding: 0 10px 0 14px;
+  border-radius: var(--r); border: 1px solid var(--line);
+  background: var(--bg-2); color: var(--text);
+  font: inherit; font-size: 13.5px; font-weight: 700;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.an-range-btn:hover { background: var(--raised); border-color: var(--line-2); }
+.an-range-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.an-range-chev { display: inline-flex; color: var(--muted); }
 .an-icon-btn {
   width: 38px; height: 38px; border-radius: var(--r); border: 1px solid var(--line);
   background: var(--bg-2); cursor: pointer; display: inline-flex; align-items: center; justify-content: center;
