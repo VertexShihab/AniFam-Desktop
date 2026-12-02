@@ -61,7 +61,7 @@ dependencies = [
 
 [[package]]
 name = "anifam-core"
-version = "2.3.2"
+version = "2.3.3"
 dependencies = [
  "base64 0.22.1",
  "image",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "anifam-tauri"
-version = "2.3.2"
+version = "2.3.3"
 dependencies = [
  "anifam-core",
  "serde",

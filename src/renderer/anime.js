@@ -336,7 +336,6 @@ function saveMenu(anime, anchor, refresh) {
 function episodesSection(anime) {
   const episodes = current.episodes;
   const wrap = el("section", { class: "an-section" });
-  let mode = localStorage.getItem("anifam.epview") || "grid";
   let query = "";
 
   const search = el("input", {
@@ -349,19 +348,7 @@ function episodesSection(anime) {
     },
   });
 
-  const toggle = el("button", { class: "an-icon-btn", title: "Switch layout" });
-  const paintToggle = () => {
-    toggle.innerHTML = icon(mode === "grid" ? "listView" : "gridView", 18);
-  };
-  toggle.onclick = () => {
-    mode = mode === "grid" ? "list" : "grid";
-    localStorage.setItem("anifam.epview", mode);
-    paintToggle();
-    paint();
-  };
-  paintToggle();
-
-  const body = el("div", { class: "an-eps " + mode });
+  const body = el("div", { class: "an-eps" });
 
   wrap.append(
     el(
@@ -369,14 +356,12 @@ function episodesSection(anime) {
       { class: "an-sec-head" },
       el("div", { class: "an-sec-title" }, el("h2", {}, "Episodes"), el("span", { class: "an-count" }, `${episodes.length} episodes`)),
       el("span", { class: "grow" }),
-      el("div", { class: "an-search-wrap" }, el("span", { class: "an-search-ico", html: icon("search", 16) }), search),
-      toggle
+      el("div", { class: "an-search-wrap" }, el("span", { class: "an-search-ico", html: icon("search", 16) }), search)
     ),
     body
   );
 
   function paint() {
-    body.className = "an-eps " + mode;
     clear(body);
     const list = query
       ? episodes.filter(
@@ -395,40 +380,50 @@ function episodesSection(anime) {
   return wrap;
 }
 
+/* Two-column compact rows (new style): small square thumb, bold
+   "Episode N" only — the API carries no episode names, so no subtitle
+   line is invented — real SUB/DUB/FILLER/watched chips underneath,
+   download button + play circle on the right. The whole row plays. */
 function episodeNode(e, anime) {
   const p = store.getProgress(e.id);
   const pct = p && p.duration ? Math.min(100, (p.time / p.duration) * 100) : 0;
   const thumb = api.assetUrl(e.thumbnail || anime.banner || anime.poster);
+  const hasBadges = e.has_sub || e.has_dub || e.is_filler || pct > 2;
 
-  const node = el(
-    "div",
-    { class: "epcard" + (pct > 2 ? " seen" : ""), onclick: () => playEpisode(e) },
+  const node = el("div", {
+    class: "eprow" + (pct > 2 ? " seen" : ""),
+    role: "button",
+    tabindex: "0",
+    title: `Play episode ${e.number}`,
+    onclick: () => playEpisode(e),
+    onkeydown: (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        playEpisode(e);
+      }
+    },
+  });
+  node.append(
+    el("div", { class: "eprow-thumb" }, el("img", { src: thumb, loading: "lazy", alt: "" })),
     el(
       "div",
-      { class: "epthumb" },
-      el("img", { src: thumb, loading: "lazy", alt: "" }),
-      el("div", { class: "epthumb-shade" }),
-      el("span", { class: "epplay", html: icon("play", 20) }),
-      el("span", { class: "epnum" }, String(e.number)),
-      pct > 2 ? el("div", { class: "epprog" }, el("i", { style: `width:${pct}%` })) : null
-    ),
-    el(
-      "div",
-      { class: "epmeta" },
-      el("div", { class: "epname" }, e.title || `Episode ${e.number}`),
-      el(
-        "div",
-        { class: "epbadges" },
-        e.has_sub ? el("span", { class: "eb sub" }, "SUB") : null,
-        e.has_dub ? el("span", { class: "eb dub" }, "DUB") : null,
-        e.is_filler ? el("span", { class: "eb fill" }, "FILLER") : null,
-        pct > 2 ? el("span", { class: "eb watched" }, `${Math.round(pct)}%`) : null
-      )
+      { class: "eprow-body" },
+      el("div", { class: "eprow-title" }, `Episode ${e.number}`),
+      hasBadges
+        ? el(
+            "div",
+            { class: "eprow-badges" },
+            e.has_sub ? el("span", { class: "eb sub" }, "SUB") : null,
+            e.has_dub ? el("span", { class: "eb dub" }, "DUB") : null,
+            e.is_filler ? el("span", { class: "eb fill" }, "FILLER") : null,
+            pct > 2 ? el("span", { class: "eb watched" }, `${Math.round(pct)}%`) : null
+          )
+        : null
     ),
     el(
       "button",
       {
-        class: "epdl",
+        class: "eprow-dl",
         title: "Download this episode",
         html: icon("download", 16),
         onclick: (ev) => {
@@ -436,8 +431,13 @@ function episodeNode(e, anime) {
           openDownloadOptions(e, anime);
         },
       }
-    )
+    ),
+    el("span", { class: "eprow-play", html: icon("play", 18) })
   );
+  // Native append() stringifies a null child as the text "null" — the
+  // el() helper skips nulls, but this is a direct append, so only append
+  // the progress bar when there is progress to show.
+  if (pct > 2) node.append(el("div", { class: "eprow-prog" }, el("i", { style: `width:${pct}%` })));
   return node;
 }
 

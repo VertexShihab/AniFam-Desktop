@@ -1,6 +1,6 @@
 [package]
 name = "anifam-core"
-version = "2.3.2"
+version = "2.3.3"
 edition = "2021"
 description = "Pure-Rust port of the AniFam Electron data layer (API client, media-header map, loopback HLS proxy, offline downloads, social-login callback). No Tauri dependency, so it can be checked/tested on its own."
 license = "MIT"

@@ -604,15 +604,15 @@ body.sidebar-collapsed .side-brand { justify-content: center; padding: 0; }
   color: #f2f0f5;
 }
 
-/* Round 4, real app: the "now playing" item — the episode card for the
+/* Round 4, real app: the "now playing" item — the episode row for the
    episode in progress (.seen = has saved progress) sits on the tinted
    card surface, and ONLY its title goes pink #dc0da5, the real app's
    playing-track pink. Pink appears nowhere else in the UI. */
-[data-theme="dark"] .epcard.seen {
+[data-theme="dark"] .eprow.seen {
   background: var(--card);
   border: 1px solid var(--line-2);
 }
-[data-theme="dark"] .epcard.seen .epname { color: #dc0da5; }
+[data-theme="dark"] .eprow.seen .eprow-title { color: #dc0da5; }
 
 /* Tinted pages: the big surfaces get a hairline highlight so the wash reads
    as glass, not as a flat colour fill. */
