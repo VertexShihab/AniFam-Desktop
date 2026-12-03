@@ -43,13 +43,61 @@ function showSkeleton(node) {
   view.append(node);
 }
 
-function fail(err) {
+function fail(err, gen) {
   clear(view);
-  view.append(
-    api.isOffline()
-      ? offlineState(() => route())
-      : errorState({ title: "Could not load this page", message: err?.message || String(err), retry: () => route() })
-  );
+  if (api.isOffline()) {
+    view.append(offlineState(() => route()));
+    startOfflineRetry(gen);
+  } else {
+    view.append(
+      errorState({ title: "Could not load this page", message: err?.message || String(err), retry: () => route() })
+    );
+  }
+}
+
+/* Round 14 — offline auto-retry: when a page fails because the API is
+   unreachable, the app retries by itself, again and again, with a growing
+   wait (5s, 10s, 15s, 20s, then 30s) instead of sitting on the offline
+   screen until the user presses Try again. The countdown is painted into
+   the offline state's [data-retry] line. The loop ends the moment a newer
+   navigation runs — the user clicking anywhere, the Try again button, or
+   the network coming back all bump the nav token, and the interval checks
+   it every second — so a retry can never paint over the page the user is
+   actually on. A successful load resets the wait via onNetworkChange. */
+let offlineRetryTimer = null;
+let offlineRetryCount = 0;
+const OFFLINE_RETRY_DELAYS = [5, 10, 15, 20, 30]; // seconds, capped at 30
+
+function stopOfflineRetry() {
+  if (offlineRetryTimer !== null) {
+    clearInterval(offlineRetryTimer);
+    offlineRetryTimer = null;
+  }
+}
+
+function startOfflineRetry(gen) {
+  stopOfflineRetry();
+  const delay = OFFLINE_RETRY_DELAYS[Math.min(offlineRetryCount, OFFLINE_RETRY_DELAYS.length - 1)];
+  let left = delay;
+  const paint = () => {
+    const node = view.querySelector("[data-retry]");
+    if (node) node.textContent = `Retrying automatically in ${left}s…`;
+  };
+  paint();
+  offlineRetryTimer = setInterval(() => {
+    if (navToken() !== gen || !view.querySelector("[data-retry]")) {
+      stopOfflineRetry();
+      return;
+    }
+    left -= 1;
+    if (left <= 0) {
+      stopOfflineRetry();
+      offlineRetryCount += 1;
+      route();
+      return;
+    }
+    paint();
+  }, 1000);
 }
 
 const paged = (resp) => (Array.isArray(resp) ? resp : resp?.data || resp?.items || []);
@@ -715,13 +763,14 @@ async function runRoute(gen) {
     if (parts[0] === "search") return await searchView(params.get("q") || "");
     return await homeView();
   } catch (e) {
-    if (isNavCurrent(gen)) fail(e);
+    if (isNavCurrent(gen)) fail(e, gen);
   }
 }
 
 window.addEventListener("hashchange", () => {
   view.scrollTop = 0;
   topbar.classList.remove("lifted");
+  offlineRetryCount = 0;
   route();
 });
 
@@ -894,7 +943,10 @@ function renderNet() {
 
 api.onNetworkChange((up) => {
   renderNet();
-  if (up) route();
+  if (up) {
+    offlineRetryCount = 0;
+    route();
+  }
 });
 
 /* ------------------------------ boot ------------------------------ */
@@ -906,20 +958,12 @@ if (auth.isSignedIn()) auth.refresh();
 route();
 
 /* ------------------------- glass shell wiring ------------------------- */
-// Hamburger + sidebar collapse (sidebars.md: hideable, discoverable).
-const sidebarToggle = () => {
-  const collapsed = document.body.classList.toggle("sidebar-collapsed");
-  document.body.classList.toggle("sidebar-pinned", !collapsed);
-  try {
-    localStorage.setItem("anifam.sidebar", collapsed ? "collapsed" : "open");
-  } catch { /* ignore */ }
-};
-try {
-  if (localStorage.getItem("anifam.sidebar") === "collapsed") {
-    document.body.classList.add("sidebar-collapsed");
-  }
-} catch { /* ignore */ }
-document.getElementById("hamburger")?.addEventListener("click", sidebarToggle);
+/* Sidefix: the sidebar is a fixed narrow icon-only rail (~68px) — no
+   collapse, no hamburger, no labels. The logo at the top replaces the
+   hamburger; the six nav icons and the Settings gear sit in the rail.
+   There is no toggle to wire, no stored state to restore, and no
+   narrow-window auto-collapse. A stale "anifam.sidebar" = "collapsed"
+   value left in storage is simply never read. */
 
 // Top-bar navigation: back / forward / reload (Music-app style).
 document.getElementById("nav-back")?.addEventListener("click", () => history.back());
@@ -949,6 +993,22 @@ themeBtn?.addEventListener("click", () => {
 onThemeChange(paintThemeBtn);
 paintThemeBtn();
 
+// Sidefix: the logo at the top of the rail is the home button now (it
+// already carried data-nav="#/" and a pointer cursor). It is also a drag
+// region (data-tauri-drag-region in index.html), so a real drag must not
+// navigate: a click whose pointer moved more than a few pixels is a drag,
+// not a click, and is ignored here.
+const brandEl = document.querySelector(".side-brand");
+let brandDown = null;
+brandEl?.addEventListener("mousedown", (e) => {
+  brandDown = [e.clientX, e.clientY];
+});
+brandEl?.addEventListener("click", (e) => {
+  if (brandDown && Math.hypot(e.clientX - brandDown[0], e.clientY - brandDown[1]) > 5) return;
+  if (location.hash === "#/") route();
+  else location.hash = "#/";
+});
+
 // The sidebar gear opens the Settings page now, not the old popover: every
 // setting lives on #/settings, in one place.
 const settingsBtn = document.getElementById("settings-btn");
@@ -967,34 +1027,37 @@ try {
 document.getElementById("win-min")?.addEventListener("click", () => window.desktop?.windowMinimize?.());
 document.getElementById("win-max")?.addEventListener("click", () => window.desktop?.windowMaximize?.());
 document.getElementById("win-close")?.addEventListener("click", () => window.desktop?.windowClose?.());
-// Double-click the top bar toggles maximise, like a native title bar.
-document.getElementById("topbar")?.addEventListener("dblclick", (e) => {
-  if (e.target.closest("button, input, form, a")) return;
-  window.desktop?.windowMaximize?.();
-});
+// Round 14: NO top-bar dblclick handler here — the top bar is a
+// data-tauri-drag-region, and Tauri's injected drag script already
+// maximises on double-click. A handler here as well would toggle maximise
+// twice (once per handler) and net out to nothing. (Verified on the VM:
+// with both handlers the double-click was a no-op; with the app handler
+// alone it still did not fire at all — xdotool's synthetic clicks do not
+// produce a dblclick event in WebKitGTK, so double-click maximise is not
+// verifiable on the VM and needs the user's PC test. The win-max button
+// itself works, proven live.)
 
 // Sidebar + top-bar icons (icons.js). data-icon on each nav link.
+// The rail is icon-only, so each link's title attribute is its tooltip.
 document.querySelectorAll("#nav a[data-icon]").forEach((a) => {
   const ico = a.querySelector(".nav-ico");
-  if (ico) ico.innerHTML = icon(a.dataset.icon, 18);
-  // Collapsed rail: labels are hidden, so the name becomes the tooltip.
-  a.title = a.querySelector(".nav-label")?.textContent || "";
+  if (ico) ico.innerHTML = icon(a.dataset.icon, 20);
 });
 const setIco = (id, name, size = 18) => {
   const n = document.getElementById(id);
   if (n) n.innerHTML = icon(name, size);
 };
-setIco("hamburger", "menu");
 setIco("nav-back", "chevronLeft");
 setIco("nav-fwd", "chevronRight");
 setIco("nav-reload", "refresh");
-setIco("settings-ico", "gear");
+setIco("settings-ico", "gear", 20);
 // Window controls: thin-line SVGs (icons.js), not typed glyphs.
 setIco("win-min", "winMin", 12);
 setIco("win-max", "winMax", 11);
 setIco("win-close", "close", 12);
 
-// Round 10: the sidebar version badge shows the real build version, and a
-// newer GitHub release is offered once per launch, in the background.
+// Sidefix: the sidebar version badge is gone with the expanded sidebar —
+// paintAppVersion now only paints Settings → About — but the update check
+// itself is unchanged.
 paintAppVersion();
 autoCheckForUpdates();

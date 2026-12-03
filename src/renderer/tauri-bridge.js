@@ -115,7 +115,7 @@
     socialCancel: function () {
       return invoke('social_cancel', {});
     },
-    // Round 10: the app's own build version (sidebar badge, Settings).
+    // Round 10: the app's own build version (Settings → About).
     appVersion: function () {
       return invoke('app_version', {});
     },

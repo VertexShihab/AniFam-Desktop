@@ -1,11 +1,10 @@
 // In-app update check + app version (round 10).
 //
-// The sidebar badge and the Settings version row read the real build
-// version from Rust, never a hardcoded string, so the number always
-// matches the build. The update check asks the public GitHub releases API
-// for the latest tag and compares it with semver rules in Rust; a newer
-// release is offered once per launch, in the background, and on demand
-// from Settings.
+// The Settings version row reads the real build version from Rust, never
+// a hardcoded string, so the number always matches the build. The update
+// check asks the public GitHub releases API for the latest tag and
+// compares it with semver rules in Rust; a newer release is offered once
+// per launch, in the background, and on demand from Settings.
 
 import { el, toast } from "./dom.js";
 import { closeModal, openModal } from "./modal.js";
@@ -22,15 +21,10 @@ export function appVersion() {
   return versionPromise;
 }
 
-/** Paint the real build version everywhere it is shown (sidebar badge,
- *  Settings About row). On failure the sidebar badge hides rather than
- *  showing a stale number. */
+/** Paint the real build version in Settings → About. (Sidefix: the sidebar
+ *  version badge is gone with the expanded sidebar — nothing paints it.) */
 export async function paintAppVersion() {
   const v = await appVersion();
-  document.querySelectorAll(".side-version").forEach((n) => {
-    if (v) n.textContent = v;
-    else n.remove();
-  });
   document.querySelectorAll(".version-value").forEach((n) => {
     n.textContent = v || "Unknown";
   });

@@ -1,3 +1,15 @@
+/* Round 14: DM Sans, bundled locally — one variable woff2
+   (assets/fonts/dm-sans.woff2, opsz 9-40 + wght 100-1000) covers every
+   weight the app uses (400/500/600/700/800/900). No CDN: the file ships
+   inside the app, so the type looks identical offline. */
+@font-face {
+  font-family: "DM Sans";
+  font-style: normal;
+  font-weight: 100 1000;
+  font-display: swap;
+  src: url("assets/fonts/dm-sans.woff2") format("woff2");
+}
+
 :root {
   /* Keeps native chrome — selects, checkbox ticks, scrollbars, the text caret —
      on the dark side instead of the platform's default light. */
@@ -201,7 +213,7 @@ html, body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.5 "Segoe UI", system-ui, sans-serif;
+  font: 14px/1.5 "DM Sans", "Segoe UI", system-ui, sans-serif;
   overflow: hidden;
 }
 
@@ -243,10 +255,9 @@ button, input, select { font: inherit; color: inherit; }
   cursor: pointer; user-select: none;
 }
 .brand .mark { display: block; width: 27px; height: 27px; object-fit: contain; }
-/* The mark itself is white ink, which is the whole logo on a dark bar and no
-   logo at all on a light one. The light stylesheet carries a dark-inked cut of
-   the same artwork, so the mark swaps rather than gaining a plate behind it. */
-[data-theme="light"] .brand .mark { content: url(logo-light.png); }
+/* (Dead rule removed 2026-12-03: the old top-bar .brand no longer exists in
+   the DOM, and its light-theme logo swap is gone with the single-logo
+   decision — the sidebar brand uses logo-light.png in both themes.) */
 .brand .word { font-weight: 800; letter-spacing: -0.25px; font-size: 16px; color: var(--text-strong); }
 
 /* The active tab is marked by a hairline under its label, so the bar itself
@@ -1080,7 +1091,7 @@ button, input, select { font: inherit; color: inherit; }
    settings menu can change them; what is left here is the typography those
    values sit on. */
 #video::cue {
-  font-family: "Segoe UI", system-ui, sans-serif;
+  font-family: "DM Sans", "Segoe UI", system-ui, sans-serif;
   font-weight: 600;
   line-height: 1.34;
   padding: 0.08em 0.3em;

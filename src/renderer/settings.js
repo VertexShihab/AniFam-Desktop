@@ -189,18 +189,11 @@ function appearanceCard() {
 
 /* ---------------------------------- app ---------------------------------- */
 
-// The sidebar and motion switches live here now, not in the old sidebar
-// popover. They flip the same body classes and localStorage keys app.js
-// reads on startup, so the change applies at once and survives a restart.
+// The motion switch lives here now, not in the old sidebar popover. It
+// flips the same body class and localStorage key app.js reads on startup,
+// so the change applies at once and survives a restart. (Round 14: the
+// "Collapse sidebar" switch is gone with the collapse behaviour itself.)
 function appCard() {
-  const sidebarToggle = (checked) => {
-    document.body.classList.toggle("sidebar-collapsed", checked);
-    document.body.classList.toggle("sidebar-pinned", !checked);
-    try {
-      localStorage.setItem("anifam.sidebar", checked ? "collapsed" : "open");
-    } catch { /* ignore */ }
-  };
-
   const motionToggle = (checked) => {
     document.body.classList.toggle("reduce-motion", checked);
     try {
@@ -224,12 +217,6 @@ function appCard() {
   return card(
     "App",
     null,
-    switchRow(
-      document.body.classList.contains("sidebar-collapsed"),
-      sidebarToggle,
-      "Collapse sidebar",
-      "Icons only — the content column grows to take the space."
-    ),
     switchRow(
       document.body.classList.contains("reduce-motion"),
       motionToggle,

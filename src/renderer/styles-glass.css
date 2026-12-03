@@ -114,8 +114,7 @@
 #view > .pf { animation: none !important; }
 
 :root {
-  --sidebar-w: 248px;
-  --sidebar-w-collapsed: 68px;
+  --sidebar-w: 68px;
   --topbar-h: 56px;
   /* Dark-mode tint, set at runtime by accent.js. The fallback is the
      static base #0c0a0e (round 4) — with no poster open the wash is
@@ -168,72 +167,71 @@
   border-right: 1px solid var(--line);
   /* A hairline of light along the top edge and a faint falloff below it, so
      the bar reads as a surface with depth instead of a flat coloured box.
-     The fill itself stays the round-4 real-app colour (#0e040f dark). */
+     The fill is the rail theme pick: frosted white 0.6 in light, flat plum #11040e in dark. */
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 160px);
   /* A hairline of light along the top edge and a faint falloff below it, so
      the bar reads as a surface with depth instead of a flat coloured box.
-     The fill itself stays the round-4 real-app colour (#0e040f dark). */
+     The fill is the rail theme pick: frosted white 0.6 in light, flat plum #11040e in dark. */
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 160px);
   transition: width var(--slow) var(--ease), background var(--slow) var(--ease);
   overflow: hidden;
 }
 
-/* Light: clean white glass, exactly the current AniFam light look. */
+/* Rail theme pick (user, 2026-12-03): Option 1 "Glass Pill" for LIGHT —
+   frosted translucent rail, so the blurred poster behind shows through.
+   0.6 white + the 24px blur/saturate on #sidebar reads as glass, not
+   solid white. The active pill below is soft white with a red icon. */
 [data-theme="light"] #sidebar {
-  --glass-fill: rgba(255, 255, 255, 0.72);
+  --glass-fill: rgba(255, 255, 255, 0.6);
 }
 
-/* Round 4, real app: the sidebar is DARKER than the page, not glass-
-   lifted — static #0e040f, tinted ~#1f061f with a pink poster. The fill
-   mixes the poster tint in at 8%, so it follows the cover the same way
-   the real app's sidebar does. */
+/* Rail theme pick (user, 2026-12-03): Option 2 "Dark Plum" for DARK —
+   flat #11040e, the app's plum sidebar colour from the round-4 real-app
+   measurement. Deliberately NOT tint-mixed: the rail stays plum even
+   when the page behind is tinted by a poster (the tinted rule below
+   keeps the same flat fill). Supersedes the round-4 8% tint mix. */
 [data-theme="dark"] #sidebar {
-  --glass-fill: color-mix(in srgb, rgb(var(--tint-rgb)) 8%, #0e040f);
+  --glass-fill: #11040e;
 }
 
-/* Same fill tinted or not — the mix above already accounts for the tint. */
+/* Same flat plum tinted or not. */
 [data-theme="dark"][data-tinted="1"] #sidebar {
-  --glass-fill: color-mix(in srgb, rgb(var(--tint-rgb)) 8%, #0e040f);
+  --glass-fill: #11040e;
 }
 
+/* Sidefix: the brand row is just the logo now — the expanded 248px
+   sidebar with wordmark, version pill and side labels was rejected by
+   the user. The logo (~30px, centred in the 68px rail) replaces the
+   hamburger at the top; clicking it goes home (app.js, >5px drag guard).
+   The row is still a drag region (the frameless window's handle on the
+   left side). */
 .side-brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+  display: grid;
+  place-items: center;
   height: var(--topbar-h);
-  padding: 0 16px;
   flex: 0 0 auto;
   cursor: pointer;
   -webkit-app-region: drag;
 }
-.side-brand .mark { width: 28px; height: 28px; object-fit: contain; flex: 0 0 auto; }
-/* Hamburger lives in the sidebar header, left of the logo — exactly like the
-   Music app (☰ then the logo), not out in the top bar. The brand row is a
-   drag region, so the button opts out of dragging or its clicks never land. */
-.side-brand #hamburger { -webkit-app-region: no-drag; flex: 0 0 auto; }
-[data-theme="light"] .side-brand .mark { content: url(logo-light.png); }
-.side-brand .word { font-weight: 800; font-size: 17px; letter-spacing: -0.3px; color: var(--text-strong); white-space: nowrap; }
-.side-version {
-  font-size: 10px;
-  font-weight: 700;
-  color: var(--muted);
-  background: var(--ov-1);
-  border: 1px solid var(--line);
-  border-radius: var(--pill);
-  padding: 2px 6px;
-  white-space: nowrap;
-}
+.side-brand .mark { width: 30px; height: 30px; object-fit: contain; }
+/* Single logo (user, 2026-12-03): the sidebar brand uses logo-light.png in
+   BOTH themes — no theme swap. (logo.png and logo-light.png are byte-
+   identical, so this changes nothing visually; the swap rule is gone so
+   the two themes can never drift apart.) */
+/* Dark Plum rail: the logo carries a subtle red glow, as in the mockup. */
+[data-theme="dark"] .side-brand .mark { filter: drop-shadow(0 0 6px rgba(255, 48, 72, 0.45)); }
 
-/* Sidebar nav: vertical rows, two levels max (sidebars.md). The original
-   #nav rules were for a horizontal top bar — everything below overrides
-   them for the sidebar context. */
+/* Sidebar nav: a single icon-only column in the 68px rail — one 44px
+   pill per item, centred, no labels, no section headers. The item's
+   title attribute is the tooltip (app.js paints the icons). */
 #sidebar #nav {
   display: flex;
   flex-direction: column;
-  gap: 4px;
-  padding: 12px 12px;
+  align-items: center;
+  gap: 8px;
+  padding: 16px 0;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -242,50 +240,50 @@
   transform: none;
   align-self: auto;
 }
-.side-group { margin-bottom: 24px; }
-.side-group:last-child { margin-bottom: 0; }
-.side-label {
-  /* Sentence case, no tracking (unslop › Type): the label sits 24px below
-     the group above it and 8px above its own items. */
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--muted);
-  padding: 0 12px 8px;
-  white-space: nowrap;
-}
 #sidebar #nav a {
   position: static;
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  height: 36px;
-  padding: 0 12px;
-  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: 0 0 auto;
+  border-radius: 12px;
   text-decoration: none;
   color: var(--muted);
-  font-weight: 600;
-  font-size: 13.5px;
-  white-space: nowrap;
   transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 #sidebar #nav a::after { display: none; }
 #sidebar #nav a:hover { color: var(--text); background: var(--ov-1); }
 #sidebar #nav a.active {
   color: var(--text-strong);
-  font-weight: 700;
   background: var(--ov-2);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
-/* Round 4, real app: the active nav item is a muted grey-mauve pill
-   #342932 with white #f2f0f5 text (icon included) — no pink anywhere
-   on the nav. Light keeps the base rule. */
-[data-theme="dark"] #sidebar #nav a.active {
-  background: #342932;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  color: #f2f0f5;
+/* Rail theme pick (user, 2026-12-03) — Glass Pill, LIGHT: the active
+   item is a soft white pill with a red icon, floating on the frosted
+   rail. */
+[data-theme="light"] #sidebar #nav a.active {
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 1px 6px rgba(20, 10, 25, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  color: #ff3048;
 }
-[data-theme="dark"] #sidebar #nav a.active .nav-ico { color: #f2f0f5; }
+[data-theme="light"] #sidebar #nav a.active .nav-ico { color: #ff3048; }
+/* Rail theme pick (user, 2026-12-03) — Dark Plum, DARK: the active item
+   is a solid red #ff3048 pill with a WHITE icon. This supersedes the
+   round-4 muted #342932 pill for the nav only — chips elsewhere keep
+   #342932. */
+[data-theme="dark"] #sidebar #nav a.active {
+  background: #ff3048;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 2px 10px rgba(255, 48, 72, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+[data-theme="dark"] #sidebar #nav a.active .nav-ico { color: #ffffff; }
+/* Dark Plum rail: inactive icons (and the settings gear) are #b2acba,
+   the round-4 measured secondary — explicit here so the rail never
+   inherits a future --muted change. Light keeps var(--muted) (#6b6b78). */
+[data-theme="dark"] #sidebar #nav a { color: #b2acba; }
+[data-theme="dark"] .side-settings { color: #b2acba; }
 .nav-ico {
   width: 20px;
   height: 20px;
@@ -293,46 +291,34 @@
   display: grid;
   place-items: center;
 }
-.nav-ico svg { width: 18px; height: 18px; }
-.nav-label { overflow: hidden; text-overflow: ellipsis; }
+.nav-ico svg { width: 20px; height: 20px; }
 
 .side-foot {
   flex: 0 0 auto;
-  padding: 12px;
-  border-top: 1px solid var(--line);
+  display: grid;
+  place-items: center;
+  padding: 12px 0 16px;
   position: relative;
 }
 .side-settings {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  height: 36px;
-  padding: 0 12px;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
   border: 0;
-  border-radius: 10px;
+  border-radius: 12px;
   background: transparent;
   color: var(--muted);
-  font-weight: 600;
-  font-size: 13.5px;
   cursor: pointer;
   transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .side-settings:hover { color: var(--text); background: var(--ov-1); }
 
-/* Collapsed sidebar: icons only, labels fade out. Width animates; the
-   content column grows to take the freed space. */
-body.sidebar-collapsed #sidebar { width: var(--sidebar-w-collapsed); }
-body.sidebar-collapsed .side-brand .word,
-body.sidebar-collapsed .side-version,
-body.sidebar-collapsed .side-label,
-body.sidebar-collapsed .nav-label { display: none; }
-/* Collapsed: the logo mark hides too, so the hamburger alone sits centred
-   at the top of the narrow sidebar — still visible, still clickable. */
-body.sidebar-collapsed .side-brand .mark { display: none; }
-body.sidebar-collapsed #sidebar #nav a,
-body.sidebar-collapsed .side-settings { justify-content: center; padding: 0; }
-body.sidebar-collapsed .side-brand { justify-content: center; padding: 0; }
+/* Sidefix: the collapsed-sidebar rules are gone with the collapse
+   behaviour itself. The sidebar is always the narrow 68px icon-only
+   rail — no `sidebar-collapsed` class is ever set, and narrow windows
+   no longer auto-collapse it either. */
 
 /* ------------------------------ glass top bar ------------------------------ */
 
@@ -346,7 +332,11 @@ body.sidebar-collapsed .side-brand { justify-content: center; padding: 0; }
   -webkit-backdrop-filter: blur(24px) saturate(1.4);
   backdrop-filter: blur(24px) saturate(1.4);
   border-bottom: 1px solid var(--line);
-  /* Frameless window: the bar is the drag handle. */
+  /* Frameless window: the bar is the drag handle. Round 14: the real
+     cross-platform drag handle is data-tauri-drag-region="deep" on the
+     element (Tauri's injected drag script calls start_dragging, which works
+     on Linux too); -webkit-app-region below is the Chromium-only extra
+     that makes the same bar draggable in WebView2 on Windows. */
   -webkit-app-region: drag;
   transition: background var(--slow) var(--ease), box-shadow var(--slow) var(--ease);
 }
@@ -520,25 +510,17 @@ body.sidebar-collapsed .side-brand { justify-content: center; padding: 0; }
 @media (prefers-reduced-transparency: reduce) {
   #sidebar, #topbar { -webkit-backdrop-filter: none; backdrop-filter: none; }
   [data-theme="light"] #sidebar, [data-theme="light"] #topbar { background: #fff; }
-  [data-theme="dark"] #sidebar, [data-theme="dark"] #topbar { background: #0e040f; }
+  /* Dark rail keeps its plum even with glass off; the top bar is untouched. */
+  [data-theme="dark"] #sidebar { background: #11040e; }
+  [data-theme="dark"] #topbar { background: #0e040f; }
 }
 @media (prefers-contrast: more) {
   #sidebar, #topbar { border-color: var(--line-2); }
   #sidebar #nav a.active { background: var(--ov-3); }
 }
 
-/* Narrow window: sidebar collapses on its own (sidebars.md, desktop). */
-@media (max-width: 1080px) {
-  body:not(.sidebar-pinned) #sidebar { width: var(--sidebar-w-collapsed); }
-  body:not(.sidebar-pinned) .side-brand .word,
-  body:not(.sidebar-pinned) .side-version,
-  body:not(.sidebar-pinned) .side-label,
-  body:not(.sidebar-pinned) .nav-label { display: none; }
-  body:not(.sidebar-pinned) #sidebar #nav a,
-  body:not(.sidebar-pinned) .side-settings { justify-content: center; padding: 0; }
-  body:not(.sidebar-pinned) .side-brand { justify-content: center; padding: 0; }
-  body:not(.sidebar-pinned) .side-brand .mark { display: none; }
-}
+/* Sidefix: the narrow-window auto-collapse is gone with the collapse
+   behaviour itself — the sidebar keeps its 68px rail at any window size. */
 
 /* ------------------------------ style polish (both themes) ------------------------------
    Small, tasteful tightening from the 2026-11-28 style pass: section headers

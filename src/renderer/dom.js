@@ -144,14 +144,18 @@ export function errorState({ title = "Something went wrong", message = "", retry
   );
 }
 
-/** What the user sees when the API cannot be reached at all. */
+/** What the user sees when the API cannot be reached at all. The empty
+ * [data-retry] line is where app.js paints the auto-retry countdown
+ * (round 14); without it the line is just blank space. */
 export function offlineState(retry) {
-  return errorState({
+  const node = errorState({
     title: "You're offline",
     message: "AniFam couldn't reach anifam.net. Downloaded episodes still play from the Downloads tab.",
     retry,
     offline: true,
   });
+  node.append(el("p", { class: "muted", "data-retry": "" }, ""));
+  return node;
 }
 
 /* ----------------------------- anchored menus ----------------------------- */

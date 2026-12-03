@@ -169,8 +169,17 @@ fn js_truthy(v: Option<&serde_json::Value>) -> bool {
 /// struct parameter would need a nested `{"req": {…}}` payload the
 /// renderer does not send. Eight named parameters would also trip
 /// clippy's `too_many_arguments` lint.
+///
+/// Round 14: this is an ASYNC command and the blocking reqwest call runs
+/// on a `spawn_blocking` worker, never on the main thread. It used to be
+/// a synchronous command, so every API call — including the four-mirror
+/// walk at boot (4 × 15 s) — ran on the main thread: the window could
+/// not be dragged while loading, and with no network Windows reported
+/// "Not Responding" for up to a minute. The renderer only awaits the
+/// promise, so the behaviour is unchanged apart from the thread it runs
+/// on.
 #[tauri::command]
-fn api_request(request: tauri::ipc::Request<'_>) -> Result<ApiResponse, String> {
+async fn api_request(request: tauri::ipc::Request<'_>) -> Result<ApiResponse, String> {
     let req: ApiRequest = match request.body() {
         tauri::ipc::InvokeBody::Json(value) => serde_json::from_value(value.clone())
             .map_err(|e| format!("invalid api_request payload: {e}"))?,
@@ -178,7 +187,9 @@ fn api_request(request: tauri::ipc::Request<'_>) -> Result<ApiResponse, String> 
             return Err("api_request expects a JSON payload".to_string());
         }
     };
-    anifam_core::api::api_request(req)
+    tokio::task::spawn_blocking(move || anifam_core::api::api_request(req))
+        .await
+        .map_err(|e| format!("api_request task failed: {e}"))?
 }
 
 /// Register extra HTTP headers for a stream host (`main.js`
@@ -210,9 +221,15 @@ fn proxy_base(state: State<'_, ProxyBase>) -> String {
 /// restriction, so the fetch + decode + quantize happens here and the hex
 /// comes back over the bridge. A failure rejects, and the renderer falls
 /// back to canvas sampling, then to the per-title palette.
+///
+/// Round 14: async + `spawn_blocking` (see `api_request`): the 15 s
+/// poster fetch used to run on the main thread too, freezing the window
+/// every time a details page or hero slide sampled a poster.
 #[tauri::command]
-fn poster_palette(url: String) -> Result<anifam_core::palette::Palette, String> {
-    anifam_core::palette::poster_palette(&url)
+async fn poster_palette(url: String) -> Result<anifam_core::palette::Palette, String> {
+    tokio::task::spawn_blocking(move || anifam_core::palette::poster_palette(&url))
+        .await
+        .map_err(|e| format!("poster_palette task failed: {e}"))?
 }
 
 /* ------------------------------ downloads --------------------------------- */
@@ -484,11 +501,19 @@ struct UpdateCheckResult {
 /// it with this build (round 10). No auth, no secrets. A failure returns
 /// `error` instead of rejecting, so the renderer can fail silently on the
 /// automatic check and show a message on the manual one.
+///
+/// Round 14: async + `spawn_blocking` (see `api_request`): the auto-check
+/// fires 4 s after boot, and its 10 s GitHub timeout used to block the
+/// main thread right in the middle of loading.
 #[tauri::command]
-fn check_update() -> UpdateCheckResult {
+async fn check_update() -> UpdateCheckResult {
     let current = env!("CARGO_PKG_VERSION").to_string();
     let os = std::env::consts::OS.to_string();
-    match anifam_core::update::check_latest() {
+    let checked = tokio::task::spawn_blocking(anifam_core::update::check_latest)
+        .await
+        .map_err(|e| format!("update check task failed: {e}"))
+        .and_then(|r| r);
+    match checked {
         Ok(info) => {
             let update_available = anifam_core::update::is_newer(&current, &info.tag);
             UpdateCheckResult {
