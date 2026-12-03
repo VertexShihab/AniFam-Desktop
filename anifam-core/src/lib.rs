@@ -16,6 +16,7 @@
 
 pub mod api;
 pub mod auth;
+pub mod cast;
 pub mod downloads;
 pub mod headers;
 pub mod models;

@@ -62,6 +62,102 @@ export async function listRemove(animeId) {
   await api.watchlistRemove(animeId);
 }
 
+/* ------------------------- new episodes (round 15) ------------------------ */
+/* Item 5: the API has no "what is new for my list" route and no push
+   feed the app could poll. What it does offer is the current episode
+   count per anime — getAnime() reports sub/dub, and the signed-in
+   watchlist returns the same fields fresh. So the check is a comparison:
+   the count now against the count stored the last time My List was
+   looked at (store.js: epseen). A count that grew means new episodes.
+   The server's own notifications endpoint (me/notifications) is a
+   different thing — account-wide notices, not per-anime episode counts —
+   and it needs a signed-in account, which the VM cannot verify. */
+
+const releasedOf = (a) => Math.max(Number(a?.sub) || 0, Number(a?.dub) || 0);
+
+// One request per anime, cached for ten minutes so a boot check and the
+// My List visit right after it do not fetch the same counts twice.
+const epCountCache = new Map();
+const EP_COUNT_TTL_MS = 10 * 60 * 1000;
+
+async function fetchCounts(animeId) {
+  const hit = epCountCache.get(animeId);
+  if (hit && Date.now() - hit.at < EP_COUNT_TTL_MS) return hit.counts;
+  const a = await api.getAnime(animeId);
+  const counts = { sub: Number(a?.sub) || 0, dub: Number(a?.dub) || 0, released: releasedOf(a) };
+  epCountCache.set(animeId, { at: Date.now(), counts });
+  return counts;
+}
+
+async function fetchCountsMany(ids, limit = 4) {
+  const out = new Map();
+  for (let i = 0; i < ids.length; i += limit) {
+    const batch = await Promise.all(
+      ids.slice(i, i + limit).map((id) =>
+        fetchCounts(id)
+          .then((counts) => [id, counts])
+          .catch(() => null)
+      )
+    );
+    for (const row of batch) if (row) out.set(row[0], row[1]);
+  }
+  return out;
+}
+
+/**
+ * Which of `items` (My List entries) gained episodes since they were last
+ * seen. Returns { grown: [{ id, title, grownBy, now }], now: Map(id, counts) }.
+ * Signed-in items already carry fresh counts from the server, so they are
+ * compared as-is; guest items are local snapshots, so each one is fetched.
+ * Items seen for the first time only set a baseline in `now` — they never
+ * badge. A failed fetch just skips that anime; it never fails the check.
+ */
+export async function checkNewEpisodes(items) {
+  const seen = store.getSeenCounts();
+  const fresh = auth.isSignedIn();
+  let now;
+  if (fresh) {
+    now = new Map(items.map((it) => [it.id, { sub: Number(it.sub) || 0, dub: Number(it.dub) || 0, released: releasedOf(it) }]));
+  } else {
+    now = await fetchCountsMany(items.map((it) => it.id));
+  }
+  const grown = [];
+  for (const it of items) {
+    const counts = now.get(it.id);
+    if (!counts) continue;
+    const prev = seen[String(it.id)];
+    if (!prev) continue; // first sighting: baseline only, no badge
+    const grewBy = counts.released - (Number(prev.released) || 0);
+    if (grewBy > 0) grown.push({ id: it.id, title: it.title, grownBy: grewBy, now: counts });
+  }
+  return { grown, now };
+}
+
+/** Records the counts just checked as "seen" — the badge clears because
+ *  the user has now looked at the list. Call after painting the dots, so
+ *  this visit still shows them. */
+export function acknowledgeEpisodes(now) {
+  for (const [id, counts] of now) store.markEpisodesSeen(id, counts);
+}
+
+/** Boot check: how many list anime have new episodes, without marking
+ *  anything seen — that happens on the My List visit itself. Returns the
+ *  grown list (empty when there is nothing to badge, or no list at all). */
+export async function newEpisodeCount() {
+  let items = [];
+  try {
+    items = (await loadList(1)).items || [];
+  } catch {
+    return [];
+  }
+  if (!items.length) return [];
+  try {
+    return (await checkNewEpisodes(items)).grown;
+  } catch {
+    return [];
+  }
+}
+
 /* ---------------------------- continue watching --------------------------- */
 
 function fromServer(e) {

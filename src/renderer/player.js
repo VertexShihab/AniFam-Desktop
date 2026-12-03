@@ -66,6 +66,14 @@ const ASPECTS = [
   ["1:1", "1:1", 1],
 ];
 
+/* Picture-in-picture glyph: the same 24px grid / 1.75 stroke / round caps
+   as icons.js (which this round may not edit — the set has no pip entry).
+   Same paths as AniStation's pip icon. */
+const PIP_SVG = (size) =>
+  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" ` +
+  `stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+  `<rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="12" width="8" height="5" rx="1" fill="currentColor" stroke="none"/></svg>`;
+
 /* The same keys `_key` answers to, listed in the sheet so they can be found
    without hunting for them. */
 const KEYS_GUIDE = () =>
@@ -82,6 +90,7 @@ const KEYS_GUIDE = () =>
       ["C", "Subtitles"],
       ["N / P", "Next · previous episode"],
       ["F", "Fullscreen"],
+      ["I", "Picture-in-picture"],
       ["Esc", "Close menu · player"],
     ].flatMap(([k, t]) => [el("kbd", {}, k), el("span", {}, t)])
   );
@@ -179,8 +188,19 @@ export class Player {
     this.aspect = prefs().aspect || "auto";
     this.party = null;
     this.menuOpen = false;
+    this.miniMode = false;
+    this.pipOn = false;
     this.menuFocus = "speed";
     this.keysOpen = false;
+    // Round 15: Chromecast. `castDevices` is the last scan's result,
+    // `castScanning` is true while a scan is running, `castActive` is the
+    // name of the TV currently playing this episode (null when local),
+    // and `castPaused` tracks the TV's play state while casting (the
+    // local video is paused then, so it cannot answer for the icon).
+    this.castDevices = [];
+    this.castScanning = false;
+    this.castActive = null;
+    this.castPaused = false;
     this.scrubbing = false;
     this.pendingSeek = null;
 
@@ -246,6 +266,26 @@ export class Player {
     $("p-settings").innerHTML = icon("gear", 18);
     $("p-subs").innerHTML = icon("subtitles", 18);
     $("p-full").innerHTML = icon("fullscreen", 18);
+    // PiP + mini buttons (round 15): created here because index.html is not
+    // this round's file — they join the controls row before Fullscreen.
+    this.pipBtn = el("button", { id: "p-pip", class: "pbtn", type: "button", title: "Picture-in-picture (I)", "aria-label": "Picture-in-picture", html: PIP_SVG(18) });
+    this.miniBtn = el("button", { id: "p-mini", class: "pbtn", type: "button", title: "Mini player", "aria-label": "Mini player", html: icon("winMin", 18) });
+    $("p-full").before(this.pipBtn, this.miniBtn);
+    // Mini bar: the only chrome the floating card keeps. Built here for the
+    // same reason — index.html is not this round's file.
+    this.miniPlayBtn = el("button", { id: "p-mini-play", class: "pbtn", type: "button", title: "Play/Pause (Space)", "aria-label": "Play or pause", html: icon("play", 17), onclick: () => this._toggle() });
+    this.miniTitleEl = el("span", { id: "p-mini-title", class: "p-mini-title" });
+    this.miniBar = el(
+      "div",
+      { id: "p-mini-bar", class: "p-mini-bar" },
+      this.miniPlayBtn,
+      this.miniTitleEl,
+      el("button", { id: "p-mini-restore", class: "pbtn", type: "button", title: "Back to player", "aria-label": "Back to full player", html: icon("fullscreen", 18), onclick: () => this.exitMini() }),
+      el("button", { id: "p-mini-close", class: "pbtn", type: "button", title: "Close player (Esc)", "aria-label": "Close player", html: icon("close", 16), onclick: () => this.close() })
+    );
+    this.miniBar.hidden = true;
+    this.shell.append(this.miniBar);
+    $("p-cast").innerHTML = icon("cast", 18);
     this.skipBtn.replaceChildren(el("span", { html: icon("next", 16) }), this.skipLabel);
 
     // The way out must answer on the FIRST press, not the first click.
@@ -260,6 +300,7 @@ export class Player {
       this.close();
     });
     backBtn.onclick = () => this.close();
+
     this.playBtn.onclick = () => this._toggle();
     $("p-back10").onclick = () => this.nudge(-10);
     $("p-fwd10").onclick = () => this.nudge(10);
@@ -297,7 +338,10 @@ export class Player {
 
     $("p-settings").onclick = () => this.toggleMenu("speed");
     $("p-subs").onclick = () => this.toggleMenu("subs");
+    $("p-cast").onclick = () => this._onCastButton();
     $("p-dl").onclick = () => this._downloadCurrent();
+    this.pipBtn.onclick = () => this._togglePip();
+    this.miniBtn.onclick = () => this.enterMini();
 
     // A paused frame keeps its chrome: the controls are the only way back to
     // playback with a mouse, and a hidden cursor over a still picture is a dead
@@ -331,6 +375,8 @@ export class Player {
     v.addEventListener("ratechange", () => {
       this.speed = v.playbackRate;
     });
+    v.addEventListener("enterpictureinpicture", () => this._paintPip(true));
+    v.addEventListener("leavepictureinpicture", () => this._paintPip(false));
 
     // While the settings sheet is up, the first click anywhere else only
     // dismisses it — otherwise picking a quality would also pause the episode.
@@ -353,6 +399,12 @@ export class Player {
     // click still means fullscreen, so a single one waits to find out.
     let clickTimer = null;
     v.addEventListener("click", () => {
+      // Mini: a click is play/pause, not the full player's hide-chrome
+      // switch — the card has no chrome to hide and no fullscreen to enter.
+      if (this.miniMode) {
+        this._toggle();
+        return;
+      }
       clearTimeout(clickTimer);
       clickTimer = setTimeout(() => {
         if (v.paused) {
@@ -367,6 +419,12 @@ export class Player {
     });
     v.addEventListener("dblclick", () => {
       clearTimeout(clickTimer);
+      // Mini: a double-click restores the full player, it does not go
+      // fullscreen — the card is for browsing, not for watching big.
+      if (this.miniMode) {
+        this.exitMini();
+        return;
+      }
       $("p-full").click();
     });
 
@@ -378,6 +436,8 @@ export class Player {
     // back to the normal idle rules, chrome up.
     v.addEventListener("contextmenu", (e) => {
       e.preventDefault();
+      // Mini has no clean mode: the card is already as small as it gets.
+      if (this.miniMode) return;
       if (this.menuOpen) this.closeMenu();
       const clean = this.root.classList.toggle("clean");
       if (!clean) this._wake(true);
@@ -405,6 +465,7 @@ export class Player {
     this._wake = (hold) => {
       this.root.classList.remove("idle");
       clearTimeout(this._idle);
+      if (this.miniMode) return; // the floating card keeps its own bar
       if (hold || this._overChrome) return;
       this._idle = setTimeout(() => {
         if (!v.paused && !this.menuOpen && !this._overChrome) this.root.classList.add("idle");
@@ -462,6 +523,9 @@ export class Player {
     // player would not close (user report, 2026-11-28).
     if (e.code === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey) {
       if (this.menuOpen) this.closeMenu();
+      // Mini is an intermediate state: the first Escape restores the full
+      // player, the next one closes it.
+      else if (this.miniMode) this.exitMini();
       // In fullscreen Chromium eats the first Escape to exit fullscreen
       // and the page never sees it, so this branch only runs windowed —
       // and _onFullscreenChange() tells the user the next Escape closes.
@@ -523,7 +587,12 @@ export class Player {
         this.hooks.onPrev?.();
         break;
       case "KeyF":
-        $("p-full").click();
+        // Mini: F restores the full player first — a second F goes fullscreen.
+        if (this.miniMode) this.exitMini();
+        else $("p-full").click();
+        break;
+      case "KeyI":
+        this._togglePip();
         break;
       // Escape is handled above, before the input guard (see _key top).
       case "BrowserBack":
@@ -561,16 +630,40 @@ export class Player {
   /* ------------------------------ state paint ------------------------------ */
 
   _toggle() {
+    // While casting, the TV is the player: Space / the play button
+    // pauses and resumes it instead of the (already paused) local video.
+    if (this.castActive) {
+      this._toggleCastPlayback();
+      return;
+    }
     const v = this.video;
     if (v.paused) v.play().catch(() => this._autoplayBlocked());
     else v.pause();
   }
 
+  async _toggleCastPlayback() {
+    try {
+      if (this.castPaused) {
+        await window.desktop?.castResume?.();
+        this.castPaused = false;
+      } else {
+        await window.desktop?.castPause?.();
+        this.castPaused = true;
+      }
+      this._paintPlay();
+    } catch (e) {
+      this._toast("Could not control the TV: " + (e?.message || e), 4000);
+    }
+  }
+
   _paintPlay() {
-    const paused = this.video.paused;
+    // While casting, the TV's state drives the icon — the local video is
+    // paused for the whole cast, so reading it would always show "play".
+    const paused = this.castActive ? !!this.castPaused : this.video.paused;
     // Round 10: the centre big-play circle is gone — the paused frame is
     // just the picture, and the bottom play button is the control.
     this.playBtn.innerHTML = icon(paused ? "play" : "pause", 17);
+    if (this.miniPlayBtn) this.miniPlayBtn.innerHTML = icon(paused ? "play" : "pause", 17);
     this._paintMute();
   }
 
@@ -728,6 +821,78 @@ export class Player {
     $("p-full").innerHTML = icon(document.fullscreenElement ? "exitFullscreen" : "fullscreen", 18);
   }
 
+  _paintPip(on) {
+    this.pipOn = on;
+    this.pipBtn?.classList.toggle("on", on);
+    this.pipBtn?.setAttribute("aria-pressed", String(on));
+    if (this.pipBtn) this.pipBtn.title = on ? "Exit picture-in-picture (I)" : "Picture-in-picture (I)";
+  }
+
+  /* Picture-in-picture (round 15, AniStation's behaviour): the OS window
+     floats over any app while the episode keeps playing here. WebKitGTK may
+     not offer it — then the button says so instead of failing silently. */
+  async _togglePip() {
+    const v = this.video;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        return;
+      }
+      if (this.miniMode) this.exitMini();
+      if (document.fullscreenElement) {
+        this._leavingFullscreen = true;
+        try {
+          await document.exitFullscreen();
+        } catch {
+          /* already out */
+        }
+      }
+      if (typeof v.requestPictureInPicture !== "function") {
+        this._toast("Picture-in-picture unavailable");
+        return;
+      }
+      await v.requestPictureInPicture();
+    } catch {
+      this._toast("Picture-in-picture unavailable");
+    }
+  }
+
+  /* Mini player (round 15, AniStation's behaviour: same video, shrunk to a
+     floating card that keeps playing while the page underneath is browsed).
+     AniFam's player is a fixed overlay, so there is nothing to re-parent —
+     the root stops covering the screen (pointer-events none, transparent)
+     and the shell becomes the card; the page beneath takes clicks again. */
+  enterMini() {
+    if (this.root.hidden || this.miniMode) return;
+    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+    if (document.fullscreenElement) {
+      this._leavingFullscreen = true;
+      document.exitFullscreen?.()?.catch(() => {});
+    }
+    this.closeMenu();
+    this.miniMode = true;
+    this.root.classList.remove("idle", "clean");
+    clearTimeout(this._idle);
+    this._paintMiniTitle();
+    this.miniBar.hidden = false;
+    this.root.classList.add("mini");
+  }
+
+  exitMini() {
+    if (!this.miniMode) return;
+    this.miniMode = false;
+    this.root.classList.remove("mini");
+    this.miniBar.hidden = true;
+    this._wake();
+  }
+
+  _paintMiniTitle() {
+    const c = this.ctx;
+    if (!c) return;
+    const no = c.epNumber ?? "";
+    this.miniTitleEl.textContent = `${c.animeTitle || ""} — Episode ${no}`;
+  }
+
   /* ------------------------------ open/close ------------------------------ */
 
   /** The neighbouring episode named by the last play response, if any. */
@@ -767,6 +932,10 @@ export class Player {
   }
 
   async open(ctx) {
+    // A new episode restores the full player (AniStation does the same) —
+    // the mini card is for browsing between episodes, not for watching
+    // the next one.
+    if (this.miniMode && this.ctx && this.ctx.epId !== ctx.epId) this.exitMini();
     // Stepping to another episode: keep the outgoing one where it was left
     // rather than where the periodic save last caught it, and stop it rather
     // than let it play on under the spinner.
@@ -793,6 +962,7 @@ export class Player {
     const no = ctx.epNumber ?? "";
     const named = ctx.epTitle && ctx.epTitle !== `Episode ${no}` && ctx.epTitle !== String(no);
     this.sub.textContent = `Episode ${no}${named ? " · " + ctx.epTitle : ""}`;
+    if (this.miniMode) this._paintMiniTitle();
     // An offline copy is already on disk — there is nothing left to download.
     $("p-dl").hidden = !!ctx.offline;
     this.spinner.classList.add("on");
@@ -808,6 +978,15 @@ export class Player {
   close() {
     // Already closed (e.g. pointerdown + click both fired): nothing to do.
     if (this.root.hidden && !document.fullscreenElement) return;
+    // Closing ends every floating surface: the mini card and the OS PiP
+    // window must not outlive the player (a PiP window would keep the audio
+    // going with no way back to it).
+    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+    if (this.miniMode) {
+      this.miniMode = false;
+      this.root.classList.remove("mini");
+      this.miniBar.hidden = true;
+    }
     this._gen++;
     // Closing while the player is the fullscreen element hides every node the
     // browser is still presenting, which leaves the whole app black and dead
@@ -822,6 +1001,9 @@ export class Player {
     flushProgress();
     clearTimeout(this._prefetch);
     this._stopParty();
+    // Leaving the player hands playback back: stop the cast rather than
+    // leaving the TV playing an episode the user has walked away from.
+    if (this.castActive) this._stopCasting();
     // Stop the picture AND the sound right away: removing the source alone
     // leaves the last frame's audio to finish on its own in some builds.
     this.video.pause();
@@ -1092,6 +1274,120 @@ export class Player {
     if (this.menuOpen) this.openMenu(this.menuFocus || "speed");
   }
 
+  /* ------------------------------ cast to TV ------------------------------ */
+
+  /** Cast button: stop when already casting, otherwise open the picker
+   *  and scan the network for TVs. */
+  _onCastButton() {
+    if (this.castActive) {
+      this._stopCasting();
+      return;
+    }
+    const source = this.sources[this.serverIndex];
+    if (!source?.url) {
+      this._toast("No stream loaded to cast", 3000);
+      return;
+    }
+    this.openMenu("cast");
+    this._scanCastDevices();
+  }
+
+  async _scanCastDevices() {
+    this.castScanning = true;
+    this._renderCastMenu();
+    try {
+      const devices = await window.desktop?.castDiscover?.(5);
+      this.castDevices = Array.isArray(devices) ? devices : [];
+    } catch (e) {
+      this.castDevices = [];
+      this._toast("Cast scan failed: " + (e?.message || e), 4000);
+    }
+    this.castScanning = false;
+    this._renderCastMenu();
+  }
+
+  _renderCastMenu() {
+    if (this.menuOpen) this.openMenu(this.menuFocus || "cast");
+  }
+
+  /** The picker only earns its place in the sheet once it has something
+   *  to show: a scan in flight, results, or a live cast. Otherwise the
+   *  settings sheet stays exactly as it was. */
+  _showCastGroup() {
+    return (
+      this.menuFocus === "cast" ||
+      this.castActive ||
+      this.castScanning ||
+      this.castDevices.length > 0
+    );
+  }
+
+  _castGroup() {
+    let rows;
+    if (this.castActive) {
+      rows = [
+        el("div", { class: "pm-empty" }, `Casting to ${this.castActive}`),
+        this._chip("Stop casting", false, () => this._stopCasting()),
+      ];
+    } else if (this.castScanning) {
+      rows = [el("div", { class: "pm-empty" }, "Scanning for TVs…")];
+    } else if (this.castDevices.length) {
+      rows = this.castDevices.map((d) =>
+        this._chip(d.model ? `${d.name} (${d.model})` : d.name, false, () => this._castTo(d))
+      );
+    } else {
+      rows = [el("div", { class: "pm-empty" }, "No TVs found on this network.")];
+    }
+    return this._group("cast", null, this._field("Cast to TV", rows, "cast"));
+  }
+
+  /** Hand the current episode to a TV. The TV fetches the upstream
+   *  stream URL itself, from where local playback had reached; the local
+   *  video pauses so the sound does not play twice. */
+  async _castTo(device) {
+    const source = this.sources[this.serverIndex];
+    if (!source?.url) {
+      this._toast("No stream loaded to cast", 3000);
+      return;
+    }
+    const no = this.ctx?.epNumber ?? "";
+    const title = `${this.ctx?.animeTitle || "AniFam"} — Episode ${no}`;
+    const subtitle = this.ctx?.epTitle || "";
+    const position = this.video?.currentTime || 0;
+    this.closeMenu();
+    this._toast(`Casting to ${device.name}…`, 3000);
+    try {
+      await window.desktop?.castPlay?.(device, source.url, title, subtitle, position);
+      this.castActive = device.name;
+      this.castPaused = false;
+      this.video.pause();
+      this._paintCast();
+      this._paintPlay();
+      this._toast(`Casting to ${device.name}`, 3000);
+    } catch (e) {
+      this._toast("Could not cast: " + (e?.message || e), 5000);
+    }
+  }
+
+  async _stopCasting() {
+    try {
+      await window.desktop?.castStop?.();
+    } catch (e) {
+      /* the session is dropped either way — see cast_stop */
+    }
+    this.castActive = null;
+    this.castPaused = false;
+    this._paintCast();
+    this._paintPlay();
+  }
+
+  _paintCast() {
+    const btn = $("p-cast");
+    if (!btn) return;
+    btn.classList.toggle("on", !!this.castActive);
+    btn.title = this.castActive ? `Casting to ${this.castActive} — click to stop` : "Cast to TV";
+  }
+
   openMenu(focus = "speed") {
     this.menuFocus = focus;
     this.menuOpen = true;
@@ -1230,6 +1526,7 @@ export class Player {
         subsOn && hasSubs ? subList : null
       ),
       hasSubs ? this._subStyleGroup() : null,
+      this._showCastGroup() ? this._castGroup() : null,
       this._group("keys", null, this._keysToggle(), this.keysOpen ? KEYS_GUIDE() : null),
     ].filter(Boolean);
 

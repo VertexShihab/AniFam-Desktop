@@ -9,6 +9,7 @@ import { clear, el, toast } from "./dom.js";
 import { icon } from "./icons.js";
 import { openSignIn } from "./modal.js";
 import { card } from "./profile.js";
+import * as store from "./store.js";
 import * as theme from "./theme.js";
 import { paintAppVersion, manualCheckForUpdates } from "./updater.js";
 
@@ -226,6 +227,74 @@ function appCard() {
   );
 }
 
+/* --------------------------------- my data --------------------------------- */
+/* Round 15 item 8: My List + watch progress live only on this PC, so they
+   can be exported to a JSON backup and imported back. Export downloads
+   the file; import reads one back through the file picker and merges it —
+   existing entries always win, so an import can only add what is missing.
+   The server already keeps the signed-in list and progress, so the backup
+   is the guest data plus the two device preferences. */
+function backupCard() {
+  const status = el(
+    "p",
+    { class: "pf-note bk-status" },
+    "Export before reinstalling — your list and progress do not travel with your account."
+  );
+
+  const doExport = () => {
+    const data = store.exportBackup();
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const stamp = new Date().toISOString().slice(0, 10);
+    const a = el("a", { href: url, download: `anifam-backup-${stamp}.json` });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    const nProgress = Object.keys(data.progress).length;
+    status.textContent =
+      `Backup downloaded — ${data.list.length} list item${data.list.length === 1 ? "" : "s"}, ` +
+      `${nProgress} progress ${nProgress === 1 ? "entry" : "entries"}.`;
+  };
+
+  const fileInput = el("input", { type: "file", accept: ".json,application/json", class: "bk-file", "aria-label": "Choose a backup file" });
+  fileInput.onchange = async () => {
+    const file = fileInput.files?.[0];
+    fileInput.value = "";
+    if (!file) return;
+    try {
+      const data = JSON.parse(await file.text());
+      const r = store.importBackup(data);
+      const skipped = r.skippedList + r.skippedProgress;
+      status.textContent =
+        `Imported ${r.addedList} new list item${r.addedList === 1 ? "" : "s"} and ` +
+        `${r.addedProgress} progress ${r.addedProgress === 1 ? "entry" : "entries"}` +
+        (skipped ? ` — ${skipped} already here, left untouched.` : ".");
+      toast("Backup imported");
+    } catch (e) {
+      toast(e?.message || "Could not read that backup file");
+    }
+  };
+
+  return card(
+    "My data",
+    null,
+    el(
+      "p",
+      { class: "pf-note" },
+      "Your list and watch progress live only on this PC. Export a backup file, and import it on this PC or another to get them back."
+    ),
+    el(
+      "div",
+      { class: "bk-row" },
+      el("button", { class: "btn", type: "button", onclick: doExport }, "Export backup"),
+      el("button", { class: "btn", type: "button", onclick: () => fileInput.click() }, "Import backup"),
+      fileInput
+    ),
+    status
+  );
+}
+
 /* --------------------------------- about --------------------------------- */
 
 function aboutCard() {
@@ -288,6 +357,7 @@ export async function settingsView(view) {
               ),
           appearanceCard(),
           appCard(),
+          backupCard(),
           aboutCard()
         )
       )

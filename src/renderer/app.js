@@ -11,6 +11,8 @@ import {
   el,
   empty,
   errorState,
+  fmtDate,
+  fmtTime,
   img,
   isNavCurrent,
   navToken,
@@ -19,6 +21,7 @@ import {
   pageLoading,
   skeletonGrid,
   skeletonHome,
+  toast,
 } from "./dom.js";
 import { icon } from "./icons.js";
 import { listView } from "./list.js";
@@ -26,6 +29,7 @@ import { openSignIn, requireSignIn } from "./modal.js";
 import { Player } from "./player.js";
 import { profileView } from "./profile.js";
 import { settingsView } from "./settings.js";
+import * as store from "./store.js";
 import { setTheme, resolvedTheme, onThemeChange } from "./theme.js";
 import { applyAnimeAccent, applyDefaultTint, reapplyStoredTint } from "./accent.js";
 import { currentAnime, clearAnimeAccent } from "./anime.js";
@@ -588,6 +592,9 @@ async function myListView() {
   view.append(grid, pager);
 
   let page = 1;
+  // Round 15 item 5: anime on this page with new episodes since the last
+  // look at the list, keyed by anime id. Rebuilt on every reset load.
+  let grownById = new Map();
   async function load(reset) {
     if (reset) {
       page = 1;
@@ -603,7 +610,20 @@ async function myListView() {
       grid.append(empty("Could not load your list: " + (e.message || e)));
       return;
     }
-    if (reset) clear(grid);
+    if (reset) {
+      clear(grid);
+      grownById = new Map();
+      try {
+        const { grown, now } = await library.checkNewEpisodes(resp.items);
+        grownById = new Map(grown.map((g) => [g.id, g]));
+        paintListBadge(grown.length);
+        // Paint first, persist after: this visit still shows the dots,
+        // the next visit (and the boot badge) stays quiet until more land.
+        library.acknowledgeEpisodes(now);
+      } catch {
+        /* a failed check just means no dots this visit */
+      }
+    }
     if (reset && !resp.items.length) {
       // AniStation's empty state, centered title + subtitle.
       grid.append(
@@ -619,7 +639,17 @@ async function myListView() {
         )
       );
     }
-    resp.items.forEach((it) => grid.append(card(it)));
+    resp.items.forEach((it) => {
+      const c = card(it);
+      const g = grownById.get(it.id);
+      if (g) {
+        // The dot sits on the poster corner, over the art, so it reads at a
+        // glance without changing the card's text rows.
+        c.classList.add("has-new");
+        c.querySelector(".art")?.append(el("span", { class: "new-ep-dot" }, `+${g.grownBy} new`));
+      }
+      grid.append(c);
+    });
 
     clear(pager);
     if (resp.hasMore) {
@@ -634,6 +664,132 @@ async function myListView() {
     }
   }
   load(true);
+}
+
+/* ------------------------------ history ------------------------------ */
+/* Round 15 item 6: every episode ever watched on this PC, newest first.
+   Continue Watching is the resumable subset (unfinished, one row per
+   show); History is the full log — finished episodes included, one row
+   per episode — read straight from the stored progress. Clicking a row
+   resumes it; a finished episode starts over from the beginning, because
+   the player only seeks back into an episode left unfinished. */
+
+function historyView() {
+  clear(view);
+  const rows = Object.entries(store.allProgress())
+    .map(([id, v]) => ({ episodeId: Number(id), ...v }))
+    .filter((e) => e.duration > 0 && e.animeId)
+    .sort((a, b) => (b.ts || 0) - (a.ts || 0));
+
+  const wrap = el("div", { class: "cw-wrap" });
+  const list = el("div", { class: "cw-list" });
+
+  function paint() {
+    clear(view);
+    clear(list);
+    const head = el(
+      "div",
+      { class: "cw-head" },
+      el("button", {
+        class: "cw-back",
+        type: "button",
+        title: "Back to Home",
+        html: icon("chevronLeft", 18),
+        onclick: () => (location.hash = "#/"),
+      }),
+      el(
+        "div",
+        { class: "cw-heading" },
+        el("h2", {}, "History"),
+        rows.length ? el("div", { class: "cw-count" }, `${rows.length} episode${rows.length === 1 ? "" : "s"}`) : null
+      )
+    );
+    view.append(wrap);
+    wrap.replaceChildren(head, list);
+
+    if (!rows.length) {
+      list.append(
+        el(
+          "div",
+          { class: "cw-empty" },
+          el("div", { class: "cw-empty-ico", html: icon("clock", 24) }),
+          el("b", {}, "No watch history yet"),
+          el("span", {}, "Episodes you watch will show up here, newest first.")
+        )
+      );
+      return;
+    }
+
+    for (const entry of rows) {
+      const done = entry.time >= entry.duration - 15;
+      const pct = Math.min(100, Math.round(((entry.time || 0) / entry.duration) * 100));
+      const meta = [
+        entry.epNumber ? `Episode ${entry.epNumber}` : null,
+        done ? "Watched" : `${fmtTime(entry.time || 0)} of ${fmtTime(entry.duration)}`,
+        entry.ts ? fmtDate(entry.ts) : null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const resume = () =>
+        openPlayerFor({
+          animeId: entry.animeId,
+          animeTitle: entry.animeTitle,
+          poster: entry.poster,
+          slug: entry.slug,
+          epId: entry.episodeId,
+          epNumber: entry.epNumber,
+          epTitle: entry.epTitle,
+          track: entry.track,
+        });
+      const remove = el("button", {
+        class: "hist-remove",
+        type: "button",
+        title: "Remove from history",
+        html: icon("trash", 16),
+      });
+      remove.onclick = (e) => {
+        e.stopPropagation();
+        store.clearProgress(entry.episodeId);
+        rows.splice(rows.indexOf(entry), 1);
+        paint();
+        toast("Removed from history");
+      };
+      const rowEl = el(
+        "div",
+        {
+          class: "cw-row hist-row",
+          role: "button",
+          tabindex: "0",
+          "aria-label": `${entry.animeTitle || "Unknown anime"}, episode ${entry.epNumber ?? ""}`,
+          onclick: resume,
+          onkeydown: (e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              resume();
+            }
+          },
+        },
+        el(
+          "div",
+          { class: "cw-poster" },
+          img(api.assetUrl(entry.poster), entry.animeTitle || "", ""),
+          entry.epNumber ? el("span", { class: "cw-ep" }, `EP ${entry.epNumber}`) : null
+        ),
+        el(
+          "div",
+          { class: "cw-body" },
+          el("div", { class: "cw-title" }, entry.animeTitle || "Unknown anime"),
+          el("div", { class: "cw-meta" }, meta),
+          done ? null : el("div", { class: "cw-bar" }, el("i", { style: `width:${pct}%` }))
+        ),
+        done ? el("span", { class: "hist-done" }, "Watched") : null,
+        remove
+      );
+      list.append(rowEl);
+    }
+  }
+
+  paint();
 }
 
 /* ------------------------------ genres ------------------------------ */
@@ -693,6 +849,7 @@ async function genresView() {
 const ROUTE_TITLES = {
   "": "Home",
   continue: "Continue Watching",
+  history: "History",
   genres: "Genres",
   list: "My List",
   browse: "Browse",
@@ -723,7 +880,7 @@ async function runRoute(gen) {
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === hash));
   // Pages that are drilled into from a tab light that tab; ones reached from
   // anywhere light nothing.
-  const PAGES = { anime: null, search: null, list: null, browse: null, continue: "#/", settings: null };
+  const PAGES = { anime: null, search: null, list: null, browse: null, continue: "#/", history: "#/history", settings: null };
   const activeNav = !parts.length ? "#/" : parts[0] in PAGES ? PAGES[parts[0]] : "#/" + parts[0];
   if (activeNav) {
     document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === activeNav));
@@ -746,6 +903,7 @@ async function runRoute(gen) {
   try {
     if (!parts.length) return await homeView();
     if (parts[0] === "continue") return await continueView(view, { play: openPlayerFor });
+    if (parts[0] === "history") return historyView();
     if (parts[0] === "genres") return await genresView();
     if (parts[0] === "list") return await listView(view, params);
     if (parts[0] === "browse") return await listView(view, params);
@@ -840,12 +998,52 @@ window.addEventListener("keydown", (e) => {
   }
 });
 
+/* Round 15 item 9 — recent searches: the last few searches, newest
+   first, shown in the dropdown while the query is still too short for
+   live suggestions. Clicking one runs it; Clear drops the whole list. */
+function renderRecentSearches() {
+  const recent = store.getRecentSearches();
+  if (!recent.length) {
+    suggestBox.hidden = true;
+    return false;
+  }
+  clear(suggestBox);
+  const clearBtn = el("button", { class: "recent-clear", type: "button" }, "Clear");
+  clearBtn.onclick = (e) => {
+    e.stopPropagation();
+    store.clearRecentSearches();
+    suggestBox.hidden = true;
+    searchBox.focus();
+  };
+  suggestBox.append(el("div", { class: "suggest-head" }, el("span", {}, "Recent searches"), clearBtn));
+  recent.forEach((q) =>
+    suggestBox.append(
+      el(
+        "div",
+        {
+          class: "s recent",
+          onclick: () => {
+            suggestBox.hidden = true;
+            searchBox.value = q;
+            location.hash = `#/search?q=${encodeURIComponent(q)}`;
+          },
+        },
+        el("span", { class: "recent-ico", html: icon("clock", 16) }),
+        el("div", {}, q)
+      )
+    )
+  );
+  suggestBox.hidden = false;
+  return true;
+}
+
 let suggestTimer;
 searchBox.addEventListener("input", () => {
   clearTimeout(suggestTimer);
   const q = searchBox.value.trim();
   if (q.length < 2) {
-    suggestBox.hidden = true;
+    // Too short for live suggestions — offer the recent searches instead.
+    renderRecentSearches();
     return;
   }
   suggestTimer = setTimeout(async () => {
@@ -884,8 +1082,15 @@ document.getElementById("searchform").addEventListener("submit", (e) => {
   e.preventDefault();
   const q = searchBox.value.trim();
   if (!q) return;
+  store.addRecentSearch(q);
   suggestBox.hidden = true;
   location.hash = `#/search?q=${encodeURIComponent(q)}`;
+});
+
+// Opening the bar (or focusing it) with nothing typed shows the recent
+// searches, so the last search is one click away instead of a retype.
+searchBox.addEventListener("focus", () => {
+  if (searchBox.value.trim().length < 2) renderRecentSearches();
 });
 
 document.addEventListener("click", (e) => {
@@ -959,6 +1164,11 @@ renderNet();
 api.getConfig().catch(() => {});
 if (auth.isSignedIn()) auth.refresh();
 route();
+
+// Round 15 item 5: badge the My List icon with new-episode counts once at
+// boot, in the background — it never blocks the first paint, and it marks
+// nothing seen. The counts are only acknowledged when My List is opened.
+library.newEpisodeCount().then((grown) => paintListBadge(grown.length)).catch(() => {});
 
 /* ------------------------- glass shell wiring ------------------------- */
 /* Sidefix: the sidebar is a fixed narrow icon-only rail (~68px) — no
@@ -1039,6 +1249,33 @@ document.getElementById("win-close")?.addEventListener("click", () => window.des
 // produce a dblclick event in WebKitGTK, so double-click maximise is not
 // verifiable on the VM and needs the user's PC test. The win-max button
 // itself works, proven live.)
+
+/* ------------------------- round 15: history nav + badge ------------------------- */
+/* The rail is icon-only, so History joins it the same way the other pages
+   did — one anchor, one SVG, the native title tooltip. It is built here
+   rather than in index.html so the rail markup itself stays untouched. */
+const myListNav = document.querySelector('#nav a[data-nav="#/mylist"]');
+const historyNav = el("a", { href: "#/history", "data-nav": "#/history", "data-icon": "clock", title: "History" }, el("span", { class: "nav-ico" }));
+historyNav.addEventListener("click", () => {
+  if (historyNav.getAttribute("href") === location.hash) route();
+});
+if (myListNav?.nextSibling) myListNav.parentNode.insertBefore(historyNav, myListNav.nextSibling);
+else document.getElementById("nav")?.append(historyNav);
+
+/* Round 15 item 5: the count of My List anime with new episodes, badged
+   onto the My List rail icon. Zero (or a failed check) hides it. */
+function paintListBadge(count) {
+  const anchor = document.querySelector('#nav a[data-nav="#/mylist"]');
+  if (!anchor) return;
+  let badge = anchor.querySelector(".nav-badge");
+  if (!badge) {
+    badge = el("span", { class: "nav-badge", "aria-hidden": "true" });
+    anchor.append(badge);
+  }
+  badge.textContent = count > 99 ? "99+" : String(count);
+  badge.hidden = count <= 0;
+  anchor.title = count > 0 ? `My list — ${count} show${count === 1 ? "" : "s"} with new episodes` : "My list";
+}
 
 // Sidebar + top-bar icons (icons.js). data-icon on each nav link.
 // The rail is icon-only, so each link's title attribute is its tooltip.

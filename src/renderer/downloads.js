@@ -22,9 +22,11 @@ function subscribe() {
   teardown();
   offs = [
     window.desktop.onDownloadProgress((p) => {
-      if (p?.state !== "downloading") return;
+      // "paused" arrives from dl_pause / dl_resume, restating the last
+      // known progress with the new state (round 15, item 7).
+      if (p?.state !== "downloading" && p?.state !== "paused") return;
       const prev = active.get(String(p.id)) || {};
-      active.set(String(p.id), { ...prev, done: p.done, total: p.total, bytes: p.bytes });
+      active.set(String(p.id), { ...prev, state: p.state, done: p.done, total: p.total, bytes: p.bytes });
       repaint?.();
     }),
     window.desktop.onDownloadDone((p) => {
@@ -105,6 +107,7 @@ export async function startDownload(ep, anime, opts = {}) {
   }
   const id = String(grant.download_id);
   active.set(id, {
+    state: "downloading",
     done: 0,
     total: 0,
     bytes: 0,
@@ -546,13 +549,18 @@ function epLabelFor(n, title) {
   return base ? `${base} · ${title}` : title;
 }
 
-function progressCard(id, p, onCancel) {
+/** One in-flight download: progress bar, Pause/Resume (round 15, item 7), Cancel. */
+function progressCard(id, p, onPause, onResume, onCancel) {
   const meta = p.meta || {};
+  const paused = p.state === "paused";
   const epLabel = meta.epNumber ? epLabelFor(meta.epNumber, meta.epTitle) : "Preparing…";
   const pct = p.total ? Math.round((p.done / p.total) * 100) : 2;
+  const metaLine = paused
+    ? `Paused · ${p.done}/${p.total || "?"} segments · ${fmtBytes(p.bytes)}`
+    : `${p.done}/${p.total || "?"} segments · ${fmtBytes(p.bytes)}`;
   return el(
     "div",
-    { class: "dl-card busy" },
+    { class: `dl-card busy${paused ? " paused" : ""}` },
     meta.poster
       ? img(api.assetUrl(meta.poster), meta.animeTitle, "dl-thumb")
       : el("div", { class: "dl-thumb placeholder", html: icon("download", 20) }),
@@ -566,9 +574,16 @@ function progressCard(id, p, onCancel) {
         { class: "bar" },
         el("i", { style: `width:${pct}%` })
       ),
-      el("div", { class: "dl-meta" }, `${p.done}/${p.total || "?"} segments · ${fmtBytes(p.bytes)}`)
+      el("div", { class: "dl-meta" }, metaLine)
     ),
-    el("div", { class: "dl-actions" }, el("button", { class: "btn small danger", onclick: onCancel }, "Cancel"))
+    el(
+      "div",
+      { class: "dl-actions" },
+      paused
+        ? el("button", { class: "btn small", onclick: onResume, html: `${icon("play", 12)} Resume` })
+        : el("button", { class: "btn small", onclick: onPause, html: `${icon("pause", 12)} Pause` }),
+      el("button", { class: "btn small danger", onclick: onCancel }, "Cancel")
+    )
   );
 }
 
@@ -726,11 +741,27 @@ export async function downloadsView(target, { play, animeId }) {
 
     for (const [id, p] of active) {
       body.append(
-        progressCard(id, p, async () => {
-          await window.desktop.downloadRemove(id);
-          active.delete(id);
-          render();
-        })
+        progressCard(
+          id,
+          p,
+          async () => {
+            await window.desktop.downloadPause(id).catch(() => {});
+            const cur = active.get(id);
+            if (cur) active.set(id, { ...cur, state: "paused" });
+            render();
+          },
+          async () => {
+            await window.desktop.downloadResume(id).catch(() => {});
+            const cur = active.get(id);
+            if (cur) active.set(id, { ...cur, state: "downloading" });
+            render();
+          },
+          async () => {
+            await window.desktop.downloadRemove(id);
+            active.delete(id);
+            render();
+          }
+        )
       );
     }
 

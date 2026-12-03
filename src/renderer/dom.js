@@ -131,15 +131,43 @@ export function skeletonDetail() {
  * A dead end the user can act on: what failed, and a way to try again.
  * `retry` re-runs the same view.
  */
+/* Round 15, item 4: the error page. The title stays exactly as it was
+   ("Something went wrong" by default) — the user was asked about it twice
+   and never answered, so it is not renamed here. What changes is the
+   presentation: a drawn alert mark (same 24px grid / 1.75 stroke as the
+   icon set in icons.js, which has no alert glyph) instead of a typed "!",
+   a message is always shown — callers pass the failure detail, and when
+   they pass none a plain fallback explains what happened — and the Retry
+   button carries a refresh glyph and a real label. Retry still re-runs
+   the failed route/fetch through the `retry` callback the caller passed
+   (app.js passes () => route()); it never reloads the whole app. */
+const ALERT_ICON =
+  `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" ` +
+  `stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+  `<path d="M12 3.5 22 20H2z" /><path d="M12 9.5v5" /><path d="M12 17.5h.01" /></svg>`;
+
 export function errorState({ title = "Something went wrong", message = "", retry, offline = false } = {}) {
-  const btn = el("button", { class: "btn primary" }, "Try again");
-  if (retry) btn.onclick = () => { btn.disabled = true; btn.textContent = "Retrying..."; retry(); };
+  const btn = el(
+    "button",
+    { class: "btn primary state-retry" },
+    el("span", { class: "state-retry-ico", html: icon("refresh", 16) }),
+    el("span", {}, "Retry")
+  );
+  if (retry) {
+    btn.onclick = () => {
+      btn.disabled = true;
+      btn.lastChild.textContent = "Retrying…";
+      retry();
+    };
+  }
   return el(
     "div",
-    { class: "state" },
-    offline ? el("div", { class: "state-icon", html: icon("bolt", 24) }) : el("div", { class: "state-icon" }, "!"),
+    { class: "state", role: "alert" },
+    offline
+      ? el("div", { class: "state-icon", html: icon("bolt", 24) })
+      : el("div", { class: "state-icon", html: ALERT_ICON }),
     el("h2", {}, title),
-    message ? el("p", { class: "muted" }, message) : null,
+    el("p", { class: "muted" }, message || "This page couldn't load. Check your connection and try again."),
     retry ? btn : null
   );
 }

@@ -21,8 +21,10 @@
 
 use anifam_core::api::{ApiRequest, ApiResponse};
 use anifam_core::auth::{callback_from, callback_in_argv, AuthResult};
+use anifam_core::cast::{CastDeviceInfo, CastSession};
 use anifam_core::downloads::{
-    downloads_root, list_local, remove_local, run_grab, start_server, sweep_orphans,
+    downloads_root, list_local, remove_local, run_grab, start_server, sweep_orphans, PauseControl,
+    ProgressEvent,
 };
 use anifam_core::headers::MediaHeaders;
 use serde::Serialize;
@@ -43,6 +45,14 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// direct playback.
 struct ProxyBase(String);
 
+/// The live Chromecast session, if any. `Arc` so the async cast commands
+/// can move it into `spawn_blocking` (see `api_request`); dropping the
+/// session ends the cast (the worker stops the receiver app on its way
+/// out). Locking is brief except across a connect + load, which is a
+/// foreground user action.
+#[derive(Clone, Default)]
+struct CastState(Arc<Mutex<Option<CastSession>>>);
+
 /// The shared per-host header map. The SAME `Arc` is handed to the proxy
 /// at startup and updated by `set_media_headers` as playback sources
 /// arrive, so the proxy always sees the latest headers.
@@ -60,13 +70,19 @@ struct PendingAuth(Mutex<Option<oneshot::Sender<AuthOutcome>>>);
 /// Offline-download state, created in `setup` once the app-data dir is
 /// known. The download file server is started lazily by the first
 /// `dl_list` call and its port kept here; `running` tracks in-flight grab
-/// ids; `cancelled` is the set `run_grab` polls between segment jobs.
+/// ids; `cancelled` is the set `run_grab` polls between segment jobs;
+/// `paused` is the shared pause control (round 15, item 7) — one control
+/// for every grab, keyed by download id — and `last_progress` keeps the
+/// latest progress event per id so a pause/resume can re-emit it with
+/// the new state immediately instead of waiting for the next segment.
 struct DownloadsState {
     root: PathBuf,
     port: Mutex<Option<u16>>,
     swept: Mutex<bool>,
     running: Mutex<HashSet<String>>,
     cancelled: Arc<Mutex<HashSet<String>>>,
+    paused: Arc<PauseControl>,
+    last_progress: Mutex<HashMap<String, ProgressEvent>>,
 }
 
 /// What `social_login` resolves with: either a `code`, or an `error`.
@@ -232,6 +248,139 @@ async fn poster_palette(url: String) -> Result<anifam_core::palette::Palette, St
         .map_err(|e| format!("poster_palette task failed: {e}"))?
 }
 
+/* ------------------------------ cast to TV ---------------------------------- */
+
+// Round 15, item 10: Chromecast sender (see `anifam-core/src/cast.rs`
+// for the feasibility notes — Chromecast via `rust_cast` + mDNS is
+// viable; DLNA is not, for HLS-only sources). All blocking work runs in
+// `spawn_blocking` like `api_request`: discovery scans for seconds and a
+// connect can take up to ~20 s, and neither may run on the async runtime.
+
+/// Scan the local network for Cast receivers (`cast_discover`).
+/// `timeout_secs` is clamped to 1–30 s; an empty list is normal (no Cast
+/// device on this network), not an error.
+#[tauri::command]
+async fn cast_discover(timeout_secs: u64) -> Result<Vec<CastDeviceInfo>, String> {
+    let timeout = Duration::from_secs(timeout_secs.clamp(1, 30));
+    tokio::task::spawn_blocking(move || anifam_core::cast::discover_cast_devices(timeout))
+        .await
+        .map_err(|e| format!("cast_discover task failed: {e}"))?
+}
+
+/// Cast the currently-playing stream to a discovered device
+/// (`cast_play`). Connects on first use (launching the Default Media
+/// Receiver) and reuses the session when already connected to the same
+/// device; switching devices drops the old session first. `position` is
+/// where local playback had reached, so the TV resumes from there.
+/// Resolves with the device name once the TV has accepted the load.
+#[tauri::command]
+async fn cast_play(
+    state: State<'_, CastState>,
+    device: CastDeviceInfo,
+    url: String,
+    title: String,
+    subtitle: String,
+    position: f64,
+) -> Result<String, String> {
+    let cast = state.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut guard = cast
+            .lock()
+            .map_err(|_| "cast state is poisoned".to_string())?;
+        let same_device = guard
+            .as_ref()
+            .is_some_and(|session| session.device().ip == device.ip);
+        if !same_device {
+            *guard = None;
+            let session = CastSession::connect(device.clone())?;
+            *guard = Some(session);
+        }
+        let session = guard
+            .as_ref()
+            .ok_or_else(|| "cast session ended".to_string())?;
+        session.load(&url, &title, &subtitle, position)?;
+        Ok(device.name.clone())
+    })
+    .await
+    .map_err(|e| format!("cast_play task failed: {e}"))?
+}
+
+/// Pause playback on the TV (`cast_pause`). Errors when not casting.
+#[tauri::command]
+async fn cast_pause(state: State<'_, CastState>) -> Result<(), String> {
+    let cast = state.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let guard = cast
+            .lock()
+            .map_err(|_| "cast state is poisoned".to_string())?;
+        guard
+            .as_ref()
+            .ok_or_else(|| "not casting".to_string())?
+            .pause()
+    })
+    .await
+    .map_err(|e| format!("cast_pause task failed: {e}"))?
+}
+
+/// Resume playback on the TV (`cast_resume`). Errors when not casting.
+#[tauri::command]
+async fn cast_resume(state: State<'_, CastState>) -> Result<(), String> {
+    let cast = state.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let guard = cast
+            .lock()
+            .map_err(|_| "cast state is poisoned".to_string())?;
+        guard
+            .as_ref()
+            .ok_or_else(|| "not casting".to_string())?
+            .resume()
+    })
+    .await
+    .map_err(|e| format!("cast_resume task failed: {e}"))?
+}
+
+/// Stop casting (`cast_stop`): stops playback on the TV and drops the
+/// session, which stops the receiver app. Idempotent — stopping when not
+/// casting is a no-op, so player teardown can call it unconditionally.
+#[tauri::command]
+async fn cast_stop(state: State<'_, CastState>) -> Result<(), String> {
+    let cast = state.0.clone();
+    tokio::task::spawn_blocking(move || {
+        let mut guard = cast
+            .lock()
+            .map_err(|_| "cast state is poisoned".to_string())?;
+        if let Some(session) = guard.take() {
+            let _ = session.stop();
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| format!("cast_stop task failed: {e}"))?
+}
+
+/// Whether a cast session is live, and to which device (`cast_status`).
+/// Synchronous: the lock is only ever held briefly here.
+#[derive(Serialize)]
+struct CastStatus {
+    active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device: Option<String>,
+}
+
+#[tauri::command]
+fn cast_status(state: State<'_, CastState>) -> CastStatus {
+    match state.0.lock() {
+        Ok(guard) => CastStatus {
+            active: guard.is_some(),
+            device: guard.as_ref().map(|session| session.device().name.clone()),
+        },
+        Err(_) => CastStatus {
+            active: false,
+            device: None,
+        },
+    }
+}
+
 /* ------------------------------ downloads --------------------------------- */
 
 #[derive(Serialize)]
@@ -325,14 +474,23 @@ fn dl_start(
 
     let root = state.root.clone();
     let cancelled = Arc::clone(&state.cancelled);
+    let paused = Arc::clone(&state.paused);
     let thread_id = id.clone();
     std::thread::spawn(move || {
-        let result = run_grab(&root, &grant, &meta, &cancelled, &|event| {
+        let result = run_grab(&root, &grant, &meta, &cancelled, &paused, &|event| {
+            if let Some(dl) = app.try_state::<DownloadsState>() {
+                if let Ok(mut last) = dl.last_progress.lock() {
+                    last.insert(event.id.clone(), event.clone());
+                }
+            }
             let _ = app.emit("dl:progress", event);
         });
         if let Some(dl) = app.try_state::<DownloadsState>() {
             if let Ok(mut running) = dl.running.lock() {
                 running.remove(&thread_id);
+            }
+            if let Ok(mut last) = dl.last_progress.lock() {
+                last.remove(&thread_id);
             }
         }
         match result {
@@ -361,6 +519,58 @@ fn dl_start(
     }
 }
 
+/// Pause an in-flight download (round 15, item 7). Only a running id
+/// can pause: the grab's workers finish the segment they are on, then
+/// wait, and the renderer is told at once with a `dl:progress` event
+/// whose state is `"paused"` (the last known progress, restated).
+/// Already-written segments stay on disk, so resume continues the same
+/// grab — no segment is fetched twice and no `Range` is ever needed.
+#[tauri::command]
+fn dl_pause(app: AppHandle, state: State<'_, DownloadsState>, id: String) -> DlOk {
+    let running = state
+        .running
+        .lock()
+        .map(|g| g.contains(&id))
+        .unwrap_or(false);
+    if !running {
+        return DlOk { ok: false };
+    }
+    state.paused.pause(&id);
+    if let Ok(last) = state.last_progress.lock() {
+        if let Some(event) = last.get(&id) {
+            let mut event = event.clone();
+            event.state = "paused".to_string();
+            let _ = app.emit("dl:progress", event);
+        }
+    }
+    DlOk { ok: true }
+}
+
+/// Resume a paused download (round 15, item 7): the workers pick up the
+/// same cursor, so the download continues exactly where it stopped. The
+/// renderer is told at once with a `dl:progress` event whose state is
+/// back to `"downloading"`.
+#[tauri::command]
+fn dl_resume(app: AppHandle, state: State<'_, DownloadsState>, id: String) -> DlOk {
+    let running = state
+        .running
+        .lock()
+        .map(|g| g.contains(&id))
+        .unwrap_or(false);
+    if !running || !state.paused.is_paused(&id) {
+        return DlOk { ok: false };
+    }
+    state.paused.resume(&id);
+    if let Ok(last) = state.last_progress.lock() {
+        if let Some(event) = last.get(&id) {
+            let mut event = event.clone();
+            event.state = "downloading".to_string();
+            let _ = app.emit("dl:progress", event);
+        }
+    }
+    DlOk { ok: true }
+}
+
 /// Cancel an in-flight download and/or delete a finished one
 /// (`downloads.js` `dl:remove`).
 #[tauri::command]
@@ -368,8 +578,14 @@ fn dl_remove(state: State<'_, DownloadsState>, id: String) -> DlOk {
     if let Ok(mut cancelled) = state.cancelled.lock() {
         cancelled.insert(id.clone());
     }
+    // Unpause so a worker blocked in wait_while_paused wakes and sees
+    // the cancel instead of sleeping through it (round 15, item 7).
+    state.paused.resume(&id);
     if let Ok(mut running) = state.running.lock() {
         running.remove(&id);
+    }
+    if let Ok(mut last) = state.last_progress.lock() {
+        last.remove(&id);
     }
     DlOk {
         ok: remove_local(&state.root, &id).is_ok(),
@@ -679,6 +895,7 @@ fn main() {
         .plugin(tauri_plugin_deep_link::init())
         .manage(ProxyBase(proxy_base_url))
         .manage(SharedHeaders(headers))
+        .manage(CastState::default())
         .manage(PendingAuth(Mutex::new(None)))
         .setup(|app| {
             // Downloads root: on Windows an existing
@@ -694,6 +911,8 @@ fn main() {
                 swept: Mutex::new(false),
                 running: Mutex::new(HashSet::new()),
                 cancelled: Arc::new(Mutex::new(HashSet::new())),
+                paused: Arc::new(PauseControl::new()),
+                last_progress: Mutex::new(HashMap::new()),
             });
 
             // Register the `anifam-app://` scheme (Windows registry /
@@ -726,8 +945,16 @@ fn main() {
             clear_media_headers,
             proxy_base,
             poster_palette,
+            cast_discover,
+            cast_play,
+            cast_pause,
+            cast_resume,
+            cast_stop,
+            cast_status,
             dl_list,
             dl_start,
+            dl_pause,
+            dl_resume,
             dl_remove,
             dl_reveal,
             window_minimize,

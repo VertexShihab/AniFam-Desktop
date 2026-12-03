@@ -52,6 +52,9 @@ const BODIES = {
     solid("M11 5 6.5 8.8H3v6.4h3.5L11 19z") + `<path d="m16 9.5 5 5M21 9.5l-5 5" />`,
   fullscreen: `<path d="M8.5 3.5H3.5v5M15.5 3.5h5v5M15.5 20.5h5v-5M8.5 20.5h-5v-5" />`,
   exitFullscreen: `<path d="M3.5 8.5h5v-5M20.5 8.5h-5v-5M20.5 15.5h-5v5M3.5 15.5h5v5" />`,
+  // Cast to TV (Feather's cast glyph, redrawn on this set's grid): a screen
+  // with the signal arcs radiating from the bottom-left dot.
+  cast: `<path d="M2 16.1A5 5 0 0 1 5.9 20M2 12.05A9 9 0 0 1 9.95 20M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6" /><path d="M2 20h.01" />`,
   close: `<path d="m6 6 12 12M18 6 6 18" />`,
   // Window controls: hairline glyphs like the Music reference — a minus, a
   // square, and the close cross. They share the set's stroke; at 12px it

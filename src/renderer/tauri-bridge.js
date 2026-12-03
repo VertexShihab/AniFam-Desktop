@@ -42,6 +42,8 @@
       onUpdateProgress: function () { return function () {}; },
       downloadList: fail,
       downloadStart: fail,
+      downloadPause: fail,
+      downloadResume: fail,
       downloadRemove: fail,
       downloadReveal: fail,
       onDownloadProgress: function () { return function () {}; },
@@ -50,7 +52,16 @@
       // No-op outside Tauri: there is no system browser hand-off to perform.
       openExternal: function () { return Promise.resolve(); },
       // No Rust backend outside Tauri: palette sampling falls back to canvas.
-      posterPalette: function () { return Promise.reject(new Error(UNAVAILABLE)); }
+      posterPalette: function () { return Promise.reject(new Error(UNAVAILABLE)); },
+      // No Rust backend outside Tauri: casting needs the backend's mDNS
+      // scan and CASTV2 session, so discovery finds nothing and the rest
+      // reject instead of pretending a TV is there.
+      castDiscover: function () { return Promise.resolve([]); },
+      castPlay: function () { return Promise.reject(new Error(UNAVAILABLE)); },
+      castPause: function () { return Promise.reject(new Error(UNAVAILABLE)); },
+      castResume: function () { return Promise.reject(new Error(UNAVAILABLE)); },
+      castStop: function () { return Promise.resolve(); },
+      castStatus: function () { return Promise.resolve({ active: false, device: null }); }
     };
     window.__anifamProxy = {
       base: function () { return Promise.resolve(''); },
@@ -137,6 +148,14 @@
     downloadStart: function (grant, meta) {
       return invoke('dl_start', { grant: grant, meta: meta });
     },
+    // Round 15, item 7: hold / continue an in-flight download. The grab
+    // keeps its cursor, so resume continues the same download.
+    downloadPause: function (id) {
+      return invoke('dl_pause', { id: id });
+    },
+    downloadResume: function (id) {
+      return invoke('dl_resume', { id: id });
+    },
     downloadRemove: function (id) {
       return invoke('dl_remove', { id: id });
     },
@@ -149,6 +168,28 @@
     // New: not in the Electron contract. Opens a URL in the system browser.
     openExternal: function (url) {
       return invoke('open_external', { url: url });
+    },
+    // Round 15: Chromecast sender. Discovery returns the devices on the
+    // local network; play hands the TV the upstream stream URL (the TV
+    // fetches it itself — see cast.rs for why header-gated streams may
+    // fail there). Rejects when no device answers or the TV refuses.
+    castDiscover: function (timeoutSecs) {
+      return invoke('cast_discover', { timeoutSecs: timeoutSecs || 5 });
+    },
+    castPlay: function (device, url, title, subtitle, position) {
+      return invoke('cast_play', { device: device, url: url, title: title, subtitle: subtitle || '', position: position || 0 });
+    },
+    castPause: function () {
+      return invoke('cast_pause', {});
+    },
+    castResume: function () {
+      return invoke('cast_resume', {});
+    },
+    castStop: function () {
+      return invoke('cast_stop', {});
+    },
+    castStatus: function () {
+      return invoke('cast_status', {});
     },
     // Round 6: dominant colours of a poster image, computed in Rust (the
     // renderer cannot sample a poster itself — the cover CDN sends no CORS

@@ -1490,6 +1490,21 @@ button, input, select { font: inherit; color: inherit; }
   }
 }
 
+/* Round 15, item 3: the in-app Reduce motion switch (Settings) sets
+   body.reduce-motion, but until now no rule targeted the class, so the
+   switch was a no-op. This mirrors the OS media-query rule above exactly —
+   same durations, same !important — so the switch kills animation and
+   transition durations the same way the OS setting does. The OS rule is
+   untouched: it still applies on its own when the OS asks for it. */
+body.reduce-motion *,
+body.reduce-motion *::before,
+body.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
 /* ------------------------------ my list chips ------------------------------
    AniStation-style filter chips on the My List page (2026-12-03): the
    dropdown select is gone, the filter is a row of pills. Active chip uses
@@ -1520,3 +1535,118 @@ button, input, select { font: inherit; color: inherit; }
 .grid > .ml-empty { grid-column: 1 / -1; }
 .ml-empty-title { font-size: 22px; font-weight: 800; color: var(--text); margin-bottom: 10px; }
 .ml-empty-sub { color: var(--muted); font-size: 13.5px; line-height: 1.6; max-width: 480px; margin: 0 auto; }
+
+/* ------------------------- Round 15 items 5/6/8/9 -------------------------
+   Appended block (2026-12-04): new-episode badge + dots (5), History
+   page rows (6), backup card (8), recent searches (9). One block, nothing
+   above this line touched. Colours come from the existing tokens; the red
+   badge uses the deepened #d92b31 in both themes so white text on it
+   holds contrast on the dark rail and the light one alike. */
+
+/* Item 5 — the count badge on the My List rail icon. The rail anchors are
+   position: static in styles-glass.css, so the badge needs its own
+   positioned anchor; the attribute selector outranks that rule. */
+#sidebar #nav a[data-nav="#/mylist"] { position: relative; }
+.nav-badge {
+  position: absolute; top: 2px; right: 2px; min-width: 16px; height: 16px;
+  padding: 0 4px; border-radius: 8px; background: #d92b31; color: #ffffff;
+  font-size: 10px; font-weight: 800; line-height: 16px; text-align: center;
+  pointer-events: none;
+}
+/* Item 5 — the "+N new" dot on a My List poster. Same treatment as the
+   .cw-ep plate: dark wash, light text, readable in both themes. */
+.card.has-new .art { border-color: var(--accent); }
+.new-ep-dot {
+  position: absolute; top: 8px; right: 8px; padding: 2px 6px; border-radius: 4px;
+  font-size: 10px; font-weight: 800; letter-spacing: 0.3px;
+  background: rgba(0, 0, 0, 0.74); color: #f2f2f5; white-space: nowrap;
+}
+
+/* Item 6 — History rows reuse the Continue Watching row (.cw-row); only
+   the Watched chip and the per-row remove button are new. */
+.hist-done {
+  flex: 0 0 auto; font-size: 12px; font-weight: 700; color: var(--muted);
+  white-space: nowrap;
+}
+.hist-remove {
+  width: 34px; height: 34px; flex: 0 0 auto; display: grid; place-items: center;
+  padding: 0; border: 0; border-radius: var(--r-sm); cursor: pointer;
+  background: transparent; color: var(--muted);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.hist-remove:hover { background: var(--ov-2); color: var(--text-strong); }
+
+/* Item 9 — recent searches inside the search dropdown. */
+.suggest-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 12px 4px; font-size: 12px; font-weight: 700; color: var(--muted);
+}
+.recent-clear {
+  background: none; border: 0; padding: 4px 2px; cursor: pointer;
+  font: inherit; font-size: 12px; font-weight: 700; color: var(--accent);
+}
+#suggest .recent { padding: 8px 12px; }
+.recent-ico { display: grid; place-items: center; color: var(--muted); flex: 0 0 auto; }
+
+/* Item 8 — backup card on the Settings page. The file input stays in the
+   DOM (a display:none input cannot open the picker reliably) but takes
+   no space and no pointer. */
+.bk-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.bk-file { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.bk-status { margin-top: 4px; }
+
+/* ================= Round 15 — player (items 1 + 2) =================
+   One block. Item 1 is a single rule (see below); item 2 is the mini
+   player. NOTE on cascade: styles-glass.css loads AFTER this file, so the
+   item-1 rule needs higher specificity than the glass rule it overrides. */
+
+/* Item 1 — Back in fullscreen idle. Phase-1 root cause (reproduced live):
+   styles-glass.css hides the whole row 2 in fullscreen idle AND clears the
+   back chip's own pointer-events, so a click aimed at Back lands on the
+   video and only wakes the chrome; only the next click reaches Back.
+   This keeps Back hit-testable while idle. It stays invisible while idle
+   (the round-10 fullscreen design is unchanged — only the hit test is
+   fixed). :not(.clean) keeps right-click clean mode's pointer-events:none
+   intact: clean is a deliberate hide-everything, idle is not. */
+#player-root:fullscreen.idle:not(.clean) .player-sub button.p-back { pointer-events: auto; }
+
+/* Item 2 — mini player. The root stops covering the screen (transparent,
+   pointer-events none) so the page beneath takes clicks again; the shell
+   becomes the floating card. The full chrome hides; only the mini bar stays. */
+#player-root.mini { background: transparent; pointer-events: none; }
+#player-root.mini .player-shell {
+  position: fixed; right: 16px; bottom: 16px; width: 360px; height: 202px; flex: none;
+  border-radius: 12px; border: 1px solid var(--line); box-shadow: var(--shadow-lg);
+  pointer-events: auto; background: #000;
+}
+#player-root.mini .player-top,
+#player-root.mini .player-sub,
+#player-root.mini .player-bottom,
+#player-root.mini #p-menu,
+#player-root.mini #p-skip,
+#player-root.mini .player-spinner,
+#player-root.mini .p-toast,
+#player-root.mini .p-vignette,
+#player-root.mini .p-flash { display: none; }
+.p-mini-bar {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 5;
+  display: flex; align-items: center; gap: 4px; padding: 4px 8px;
+  background: rgba(12, 10, 14, 0.72); backdrop-filter: blur(12px) saturate(1.15);
+  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+.p-mini-bar[hidden] { display: none; }
+.p-mini-bar .pbtn { width: 40px; height: 40px; }
+.p-mini-title {
+  flex: 1; min-width: 0; font-size: 12.5px; font-weight: 600; color: #fff;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* Cues are sized in viewport height, which would dwarf the 202px card. */
+#player-root.mini #video::cue { font-size: 12px; }
+
+/* ------------------- download pause/resume (round 15, item 7) -------------
+   A paused download keeps its card and its progress, but the fill goes
+   quiet (muted instead of accent) so a held row reads as held, not
+   broken. The Pause/Resume buttons reuse .btn.small; nothing else here
+   needs a rule. */
+.dl-card.paused .bar i { background: var(--muted); }

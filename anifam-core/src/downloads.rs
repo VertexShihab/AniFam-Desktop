@@ -34,7 +34,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
@@ -63,7 +63,9 @@ pub struct DownloadJob {
 }
 
 /// Progress report, mirroring the JS `dl:progress` patch
-/// `{ id, state, done, total, bytes }` (state is always `"downloading"`).
+/// `{ id, state, done, total, bytes }`. `state` is `"downloading"` while
+/// segments are flowing and `"paused"` while a paused grab is held
+/// (round 15, item 7) — the renderer keys its Pause/Resume button off it.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProgressEvent {
     pub id: String,
@@ -71,6 +73,80 @@ pub struct ProgressEvent {
     pub done: usize,
     pub total: usize,
     pub bytes: u64,
+}
+
+/// Pause control for in-flight grabs (round 15, item 7).
+///
+/// Segment files are written whole — a fetch either completes and the
+/// file lands on disk, or it fails and the grab errors — so there is
+/// never a partial segment to resume. Pausing therefore needs no HTTP
+/// `Range` support from the server: workers simply stop taking new jobs
+/// while the id is paused, and resume picks up the same cursor, so
+/// already-downloaded segments are never fetched again. No `Range` is
+/// ever sent, so a server that refuses `Range` cannot break a resume.
+#[derive(Debug, Default)]
+pub struct PauseControl {
+    paused: Mutex<HashSet<String>>,
+    changed: Condvar,
+}
+
+impl PauseControl {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Hold `id`: workers finish the segment they are on, then wait.
+    pub fn pause(&self, id: &str) {
+        if let Ok(mut guard) = self.paused.lock() {
+            guard.insert(id.to_string());
+        }
+        self.changed.notify_all();
+    }
+
+    /// Release `id` and wake its workers; also the way to wake a paused
+    /// worker for a cancel (see [`PauseControl::wait_while_paused`]).
+    pub fn resume(&self, id: &str) {
+        if let Ok(mut guard) = self.paused.lock() {
+            guard.remove(id);
+        }
+        self.changed.notify_all();
+    }
+
+    /// Wake every waiting worker without changing the paused set.
+    pub fn wake(&self) {
+        self.changed.notify_all();
+    }
+
+    pub fn is_paused(&self, id: &str) -> bool {
+        self.paused.lock().map(|g| g.contains(id)).unwrap_or(false)
+    }
+
+    /// Block while `id` is paused. Returns `false` when the download was
+    /// cancelled while waiting, so a paused worker still wakes for a
+    /// cancel instead of sleeping through it; `true` means "resumed,
+    /// carry on". Callers must check `cancelled` again after a `true`
+    /// return only when they cannot afford one more job — the worker
+    /// loop's own cancel check covers that.
+    pub fn wait_while_paused(&self, id: &str, cancelled: &Arc<Mutex<HashSet<String>>>) -> bool {
+        let mut guard = match self.paused.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+        while guard.contains(id) {
+            let is_cancelled = cancelled
+                .lock()
+                .map(|set| set.contains(id))
+                .unwrap_or(false);
+            if is_cancelled {
+                return false;
+            }
+            guard = match self.changed.wait(guard) {
+                Ok(g) => g,
+                Err(e) => e.into_inner(),
+            };
+        }
+        true
+    }
 }
 
 /// Download concurrency (`downloads.js` `CONCURRENCY`).
@@ -426,11 +502,17 @@ fn grant_quality(grant: &serde_json::Value) -> u32 {
 /// `cancelled` is checked between jobs; when the id is present the grab
 /// aborts with `Err("cancelled")` and the caller deletes the folder with
 /// [`remove_local`], exactly like the JS `dl:start` handler.
+///
+/// `paused` holds a grab between jobs instead of aborting it (round 15,
+/// item 7): workers wait in [`PauseControl::wait_while_paused`] and pick
+/// up the same cursor on resume, so no segment is fetched twice and no
+/// partial file is ever written.
 pub fn run_grab(
     root: &Path,
     grant: &serde_json::Value,
     meta: &serde_json::Value,
     cancelled: &Arc<Mutex<HashSet<String>>>,
+    paused: &Arc<PauseControl>,
     on_progress: &(dyn Fn(ProgressEvent) + Sync),
 ) -> Result<serde_json::Value, String> {
     let id = js_string(grant.get("download_id"));
@@ -461,7 +543,13 @@ pub fn run_grab(
     let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     on_progress(ProgressEvent {
         id: id.clone(),
-        state: "downloading".to_string(),
+        // The state is read live: a pause that raced in before the
+        // grab started must not report "downloading" (round 15, item 7).
+        state: if paused.is_paused(&id) {
+            "paused".to_string()
+        } else {
+            "downloading".to_string()
+        },
         done: 0,
         total,
         bytes: 0,
@@ -493,9 +581,16 @@ pub fn run_grab(
             let done = Arc::clone(&done);
             let first_error = Arc::clone(&first_error);
             let cursor = Arc::clone(&cursor);
+            let paused = Arc::clone(paused);
             let id = id.clone();
             let headers = headers.clone();
             s.spawn(move || loop {
+                // A paused worker finishes the segment it is on, then
+                // waits here; a cancel while paused wakes it to abort.
+                if !paused.wait_while_paused(&id, cancelled) {
+                    record_error(&first_error, "cancelled".to_string());
+                    return;
+                }
                 if is_cancelled(cancelled) {
                     record_error(&first_error, "cancelled".to_string());
                     return;
@@ -523,7 +618,17 @@ pub fn run_grab(
                         if new_done.is_multiple_of(4) || new_done == total {
                             on_progress(ProgressEvent {
                                 id: id.clone(),
-                                state: "downloading".to_string(),
+                                // Segments that were in flight when the
+                                // pause landed report "paused", not
+                                // "downloading" — otherwise the renderer
+                                // flips the card back to Downloading while
+                                // the grab is actually held (round 15,
+                                // item 7).
+                                state: if paused.is_paused(&id) {
+                                    "paused".to_string()
+                                } else {
+                                    "downloading".to_string()
+                                },
                                 done: new_done,
                                 total,
                                 bytes: bytes.load(Ordering::SeqCst),
@@ -1027,6 +1132,15 @@ mod tests {
 
     /// Loopback HTTP fixture for run_grab: serves canned bodies per path.
     fn spawn_fixture(routes: HashMap<String, (String, Vec<u8>)>) -> (u16, mpsc::Receiver<String>) {
+        spawn_fixture_delayed(routes, 0)
+    }
+
+    /// As [`spawn_fixture`], but every response is delayed by `delay_ms`
+    /// (round 15, item 7: a grab slow enough to pause mid-flight).
+    fn spawn_fixture_delayed(
+        routes: HashMap<String, (String, Vec<u8>)>,
+        delay_ms: u64,
+    ) -> (u16, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = mpsc::channel();
@@ -1062,6 +1176,9 @@ mod tests {
                     .get(&path)
                     .cloned()
                     .unwrap_or_else(|| ("text/plain".to_string(), b"not found".to_vec()));
+                if delay_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(delay_ms));
+                }
                 let status = if routes.contains_key(&path) {
                     "200 OK"
                 } else {
@@ -1138,9 +1255,10 @@ mod tests {
         });
         let meta = json!({"animeTitle": "Test Anime", "epId": 7, "epNumber": 1});
         let cancelled = Arc::new(Mutex::new(HashSet::new()));
+        let paused = Arc::new(PauseControl::new());
         let events: Arc<Mutex<Vec<ProgressEvent>>> = Arc::new(Mutex::new(Vec::new()));
         let events_clone = Arc::clone(&events);
-        let entry = run_grab(&root, &grant, &meta, &cancelled, &move |e| {
+        let entry = run_grab(&root, &grant, &meta, &cancelled, &paused, &move |e| {
             events_clone.lock().unwrap().push(e);
         })
         .expect("grab succeeds");
@@ -1227,11 +1345,216 @@ mod tests {
         let mut set = HashSet::new();
         set.insert("ep9".to_string());
         let cancelled = Arc::new(Mutex::new(set));
-        let err = run_grab(&root, &grant, &json!({}), &cancelled, &|_| {}).unwrap_err();
+        let paused = Arc::new(PauseControl::new());
+        let err = run_grab(&root, &grant, &json!({}), &cancelled, &paused, &|_| {}).unwrap_err();
         assert_eq!(err, "cancelled");
         // The caller deletes the folder on "cancelled" (JS dl:start).
         remove_local(&root, "ep9").unwrap();
         assert!(!root.join("ep9").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Round 15, item 7: a grab paused mid-flight holds still — no new
+    /// segments land, no progress is reported — and resumes to a complete,
+    /// byte-identical download. No HTTP `Range` is involved at any point:
+    /// segments already on disk are simply never fetched again.
+    #[test]
+    fn run_grab_pause_resume_completes() {
+        const SEGMENTS: usize = 40;
+        let mut routes: HashMap<String, (String, Vec<u8>)> = HashMap::new();
+        let mut media = String::from("#EXTM3U\n");
+        for i in 0..SEGMENTS {
+            media.push_str(&format!("#EXTINF:10,\nseg{i}.ts\n"));
+            routes.insert(
+                format!("/seg{i}.ts"),
+                ("video/mp2t".into(), vec![i as u8; 100]),
+            );
+        }
+        routes.insert(
+            "/media.m3u8".into(),
+            (
+                "application/vnd.apple.mpegurl".into(),
+                media.as_bytes().to_vec(),
+            ),
+        );
+        // 150 ms per segment over 4 workers: ~1.5 s of fetching, so the
+        // pause below lands well before the grab can finish on its own.
+        let (port, _rx) = spawn_fixture_delayed(routes, 150);
+        let root = temp_root("grab-pause");
+        let grant = json!({
+            "download_id": "pause1",
+            "url": format!("http://127.0.0.1:{port}/media.m3u8"),
+            "media_headers": {},
+            "subLangs": []
+        });
+        let cancelled = Arc::new(Mutex::new(HashSet::new()));
+        let paused = Arc::new(PauseControl::new());
+        let events: Arc<Mutex<Vec<ProgressEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_clone = Arc::clone(&events);
+        let root_clone = root.clone();
+        let grant_clone = grant.clone();
+        let cancelled_clone = Arc::clone(&cancelled);
+        let paused_clone = Arc::clone(&paused);
+        let handle = std::thread::spawn(move || {
+            run_grab(
+                &root_clone,
+                &grant_clone,
+                &json!({}),
+                &cancelled_clone,
+                &paused_clone,
+                &move |e| events_clone.lock().unwrap().push(e),
+            )
+        });
+
+        // Wait until the grab is properly under way, then pause it.
+        let started = std::time::Instant::now();
+        loop {
+            let done = events
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|e| e.done)
+                .max()
+                .unwrap_or(0);
+            if done >= 4 || started.elapsed() > Duration::from_secs(10) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            events.lock().unwrap().iter().any(|e| e.done >= 4),
+            "grab never got going: {:?}",
+            events.lock().unwrap()
+        );
+        paused.pause("pause1");
+        assert!(paused.is_paused("pause1"));
+        // Events from segments that were in flight when the pause landed
+        // must report "paused" — a "downloading" event here flips the
+        // renderer's card back to Downloading while the grab is held.
+        let paused_at = events.lock().unwrap().len();
+        // Let the fetches that were already in flight land, then the
+        // download must hold perfectly still. The fixture serves one
+        // request at a time at 150 ms each, so up to 4 in-flight
+        // segments can take 600 ms to land after the pause.
+        std::thread::sleep(Duration::from_millis(1200));
+        let dir = root.join("pause1");
+        let snapshot = |dir: &Path| -> Vec<(String, u64)> {
+            let mut out: Vec<(String, u64)> = fs::read_dir(dir)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter_map(|e| {
+                            e.metadata()
+                                .ok()
+                                .map(|m| (e.file_name().to_string_lossy().into_owned(), m.len()))
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            out.sort();
+            out
+        };
+        let frozen = snapshot(&dir);
+        assert!(!frozen.is_empty(), "nothing downloaded before the pause");
+        let events_frozen = events.lock().unwrap().len();
+        std::thread::sleep(Duration::from_millis(500));
+        assert_eq!(snapshot(&dir), frozen, "segments landed while paused");
+        assert_eq!(
+            events.lock().unwrap().len(),
+            events_frozen,
+            "progress was reported while paused"
+        );
+        assert!(
+            events.lock().unwrap()[paused_at..]
+                .iter()
+                .all(|e| e.state == "paused"),
+            "a post-pause progress event said downloading: {:?}",
+            events.lock().unwrap()
+        );
+
+        paused.resume("pause1");
+        assert!(!paused.is_paused("pause1"));
+        let entry = handle
+            .join()
+            .expect("grab thread panicked")
+            .expect("grab succeeds");
+        assert_eq!(entry.get("segments").and_then(|v| v.as_u64()), Some(40));
+        assert_eq!(entry.get("bytes").and_then(|v| v.as_u64()), Some(4000));
+        for i in 0..SEGMENTS {
+            let bytes = fs::read(dir.join(format!("seg_{i:05}.ts"))).unwrap();
+            assert_eq!(
+                bytes,
+                vec![i as u8; 100],
+                "segment {i} corrupted by the pause"
+            );
+        }
+        assert!(dir.join("index.m3u8").exists());
+        assert!(dir.join("meta.json").exists());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Round 15, item 7: cancelling a paused grab wakes its workers and
+    /// aborts with "cancelled" (the dl_remove path: cancel + resume to
+    /// wake), instead of sleeping through the cancel.
+    #[test]
+    fn run_grab_cancel_while_paused() {
+        const SEGMENTS: usize = 40;
+        let mut routes: HashMap<String, (String, Vec<u8>)> = HashMap::new();
+        let mut media = String::from("#EXTM3U\n");
+        for i in 0..SEGMENTS {
+            media.push_str(&format!("#EXTINF:10,\nseg{i}.ts\n"));
+            routes.insert(
+                format!("/seg{i}.ts"),
+                ("video/mp2t".into(), vec![i as u8; 100]),
+            );
+        }
+        routes.insert(
+            "/media.m3u8".into(),
+            (
+                "application/vnd.apple.mpegurl".into(),
+                media.as_bytes().to_vec(),
+            ),
+        );
+        let (port, _rx) = spawn_fixture_delayed(routes, 150);
+        let root = temp_root("grab-pause-cancel");
+        let grant = json!({
+            "download_id": "pause2",
+            "url": format!("http://127.0.0.1:{port}/media.m3u8"),
+            "media_headers": {}
+        });
+        let cancelled = Arc::new(Mutex::new(HashSet::new()));
+        let paused = Arc::new(PauseControl::new());
+        let events: Arc<Mutex<Vec<ProgressEvent>>> = Arc::new(Mutex::new(Vec::new()));
+        let events_clone = Arc::clone(&events);
+        let root_clone = root.clone();
+        let grant_clone = grant.clone();
+        let cancelled_clone = Arc::clone(&cancelled);
+        let paused_clone = Arc::clone(&paused);
+        let handle = std::thread::spawn(move || {
+            run_grab(
+                &root_clone,
+                &grant_clone,
+                &json!({}),
+                &cancelled_clone,
+                &paused_clone,
+                &move |e| events_clone.lock().unwrap().push(e),
+            )
+        });
+        let started = std::time::Instant::now();
+        loop {
+            if events.lock().unwrap().iter().any(|e| e.done >= 4)
+                || started.elapsed() > Duration::from_secs(10)
+            {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        paused.pause("pause2");
+        std::thread::sleep(Duration::from_millis(300));
+        cancelled.lock().unwrap().insert("pause2".to_string());
+        // dl_remove wakes a paused worker exactly this way.
+        paused.resume("pause2");
+        let err = handle.join().expect("grab thread panicked").unwrap_err();
+        assert_eq!(err, "cancelled");
         let _ = fs::remove_dir_all(&root);
     }
 
