@@ -711,19 +711,17 @@ button, input, select { font: inherit; color: inherit; }
     linear-gradient(0deg, var(--bg) 0%, rgba(12, 10, 14, 0.62) 42%, rgba(12, 10, 14, 0.08) 100%),
     linear-gradient(90deg, rgba(12, 10, 14, 0.8), transparent 62%);
 }
-/* The plate under this one is literally dark whichever theme is on, so its ink
-   and its edge are literal too. A theme token here reads as an offset: --text is
-   near-black in light mode and the arrow disappears into the circle. */
-.an-back {
-  position: absolute; top: 16px; left: 24px; width: 42px; height: 42px; border-radius: 50%;
-  display: flex; align-items: center; justify-content: center; cursor: pointer; color: #f2f0f5;
-  background: rgba(12, 10, 14, 0.66);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
-  z-index: 2;
+/* Light theme: the title is dark ink, so the scrim behind it must be light —
+   the dark washes above turn the banner into a dark backdrop the dark title
+   disappears into (Bleach movie hero). The bottom wash stays solid page
+   background through the title band, so title, alt title and meta chips sit
+   on var(--bg); the banner still shows at the top. Dark theme keeps the dark
+   scrim above — its light title needs it. */
+[data-theme="light"] .an-banner-fade {
+  background:
+    linear-gradient(0deg, var(--bg) 0%, var(--bg) 58%, transparent 100%),
+    linear-gradient(90deg, var(--bg), transparent 62%);
 }
-.an-back:hover { background: rgba(38, 34, 42, 0.86); border-color: rgba(255, 255, 255, 0.28); }
-
 .an-hero-body { position: relative; display: flex; gap: 28px; padding: 0 var(--gutter); margin-top: -160px; align-items: flex-end; }
 .an-poster-wrap { flex: 0 0 auto; }
 .an-poster {
@@ -734,6 +732,10 @@ button, input, select { font: inherit; color: inherit; }
 .an-info { flex: 1; min-width: 0; padding-bottom: 4px; }
 .an-title { margin: 0; font-size: 32px; line-height: 1.12; letter-spacing: -0.5px; }
 .an-alt { color: var(--muted); margin-top: 5px; font-size: 13px; }
+/* Light theme: the alt title is 13px muted text; on the tinted wash it only
+   reaches ~3.8:1, under AA. One step darker (--text-2) clears 6:1. Dark
+   theme keeps --muted — its alt title already measures ~8:1. */
+[data-theme="light"] .an-alt { color: var(--text-2); }
 .an-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 16px 0 12px; }
 .an-score { display: inline-flex; align-items: center; gap: 4px; font-weight: 800; font-size: 15px; }
 .an-score .star { color: var(--warn); display: inline-flex; }
@@ -1487,3 +1489,34 @@ button, input, select { font: inherit; color: inherit; }
     scroll-behavior: auto !important;
   }
 }
+
+/* ------------------------------ my list chips ------------------------------
+   AniStation-style filter chips on the My List page (2026-12-03): the
+   dropdown select is gone, the filter is a row of pills. Active chip uses
+   the app's own solid pair — white pill on dark, near-black pill on light —
+   which is exactly AniStation's active look in both themes (its --pill /
+   --pill-text). Inactive chips sit on --raised with a hairline border. */
+.ml-chip-row {
+  display: flex; gap: 8px; overflow-x: auto;
+  padding: 0 var(--gutter) 12px; scrollbar-width: none;
+  /* AniStation fades the right edge so a cut-off chip reads as "more to
+     scroll", not a clipped layout. */
+  -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+  mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent);
+}
+.ml-chip {
+  background: var(--raised); color: var(--text);
+  border: 1px solid var(--line);
+  padding: 7px 14px; border-radius: 16px; font-size: 13px;
+  white-space: nowrap; cursor: pointer; font: inherit;
+}
+.ml-chip.active {
+  background: var(--solid); color: var(--solid-ink);
+  border-color: transparent; font-weight: 700;
+}
+/* AniStation's empty state: centered bold title + muted subtitle. Lives
+   inside the poster grid, so it spans the row like .empty does. */
+.ml-empty { text-align: center; padding: 60px 20px; }
+.grid > .ml-empty { grid-column: 1 / -1; }
+.ml-empty-title { font-size: 22px; font-weight: 800; color: var(--text); margin-bottom: 10px; }
+.ml-empty-sub { color: var(--muted); font-size: 13.5px; line-height: 1.6; max-width: 480px; margin: 0 auto; }

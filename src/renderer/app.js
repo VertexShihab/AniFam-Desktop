@@ -559,36 +559,29 @@ async function myListView() {
   clear(view);
   let status = "";
 
-  view.append(
-    el(
-      "div",
-      { class: "section head-row" },
-      el("h2", { style: "margin:0" }, "My List"),
-      el("span", { class: "grow" }),
-      el(
-        "select",
-        {
-          onchange: (e) => {
-            status = e.target.value;
-            load(true);
-          },
-        },
-        el("option", { value: "" }, "All"),
-        library.LIST_STATUSES.map((s) => el("option", { value: s.key }, s.label))
-      )
-    )
-  );
+  view.append(el("div", { class: "section head-row" }, el("h2", { style: "margin:0" }, "My List")));
 
-  const note = auth.isSignedIn()
-    ? el("p", { class: "muted small-note" }, `Synced with anifam.net as @${auth.getUser()?.username || ""}.`)
-    : el(
-        "p",
-        { class: "muted small-note" },
-        "Saved on this computer only. ",
-        el("a", { class: "link", href: "#", onclick: (e) => { e.preventDefault(); openSignIn(); } }, "Sign in"),
-        " to sync it across devices."
-      );
-  view.append(note);
+  // AniStation-style filter chips (All + every status, Rewatching included)
+  // instead of the old dropdown select.
+  const chipRow = el("div", { class: "ml-chip-row" });
+  const paintChips = () => {
+    for (const b of chipRow.children) b.classList.toggle("active", b.dataset.status === status);
+  };
+  const chip = (value, label) => {
+    // el() sets unknown props as attributes, so data-status is the way to
+    // carry the value — dataset.status then reads it back in paintChips().
+    const b = el("button", { class: "ml-chip", type: "button", "data-status": value }, label);
+    b.onclick = () => {
+      status = value;
+      paintChips();
+      load(true);
+    };
+    return b;
+  };
+  chipRow.append(chip("", "All"));
+  library.LIST_STATUSES.forEach((s) => chipRow.append(chip(s.key, s.label)));
+  paintChips();
+  view.append(chipRow);
 
   const grid = el("div", { class: "grid" });
   const pager = el("div", { class: "pager" });
@@ -612,8 +605,18 @@ async function myListView() {
     }
     if (reset) clear(grid);
     if (reset && !resp.items.length) {
+      // AniStation's empty state, centered title + subtitle.
       grid.append(
-        empty(auth.isSignedIn() ? "Nothing here yet." : "Nothing saved yet. Open an anime and press “＋ My List”.")
+        el(
+          "div",
+          { class: "ml-empty" },
+          el("div", { class: "ml-empty-title" }, "Time to Start Watching!"),
+          el(
+            "div",
+            { class: "ml-empty-sub" },
+            "Your list is a blank canvas. Discover trending shows and save them here for later."
+          )
+        )
       );
     }
     resp.items.forEach((it) => grid.append(card(it)));

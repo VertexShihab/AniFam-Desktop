@@ -8,6 +8,8 @@ export const LIST_STATUSES = [
   { key: "completed", label: "Completed" },
   { key: "on_hold", label: "On hold" },
   { key: "dropped", label: "Dropped" },
+  // AniStation parity (My List chips): Rewatching is a real status here too.
+  { key: "rewatching", label: "Rewatching" },
 ];
 
 export const statusLabel = (key) =>
@@ -16,20 +18,23 @@ export const statusLabel = (key) =>
 /* --------------------------------- my list -------------------------------- */
 
 /**
- * Server-backed once signed in; local-only for guests. The status filter only
- * exists server-side, so guests always get the unfiltered local list.
+ * Server-backed once signed in; local-only for guests. Guests filter on the
+ * status stored with each local item (see store.setListStatus).
  */
 export async function loadList(page = 1, status) {
   if (!auth.isSignedIn()) {
     const items = store.getList();
-    return { items: status ? items.filter((i) => i.status === status) : items, hasMore: false, page: 1 };
+    // Items saved before statuses were stored carry no status field; they
+    // read as "watching", the same default listStatus() reports for guests.
+    const withStatus = (i) => i.status || "watching";
+    return { items: status ? items.filter((i) => withStatus(i) === status) : items, hasMore: false, page: 1 };
   }
   const resp = await api.watchlist(status, page);
   return { items: resp?.data || [], hasMore: !!resp?.meta?.has_more, page };
 }
 
 export async function listStatus(animeId) {
-  if (!auth.isSignedIn()) return store.inList(animeId) ? "watching" : null;
+  if (!auth.isSignedIn()) return store.getListStatus(animeId) || (store.inList(animeId) ? "watching" : null);
   try {
     return (await api.watchlistStatus(animeId))?.status || null;
   } catch {
@@ -40,6 +45,9 @@ export async function listStatus(animeId) {
 export async function listSet(anime, status) {
   if (!auth.isSignedIn()) {
     if (!store.inList(anime.id)) store.addToList(anime);
+    // Guests keep their status in the local list, so the My List chips can
+    // filter on it — the server round-trip below is the signed-in path only.
+    store.setListStatus(anime.id, status);
     return status;
   }
   await api.watchlistPut(anime.id, status);

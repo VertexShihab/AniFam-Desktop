@@ -60,6 +60,7 @@ const SAVE_ITEMS = [
   { key: "planning", label: "Plan to watch", hint: "Saved for later" },
   { key: "dropped", label: "Dropped", hint: "Stopped watching" },
   { key: "completed", label: "Completed", hint: "Finished it" },
+  { key: "rewatching", label: "Rewatching", hint: "Watching it again" },
 ];
 
 /* ---------------------------------- view --------------------------------- */
@@ -102,9 +103,6 @@ function render(anime) {
 
 function hero(anime) {
   const banner = api.assetUrl(anime.banner || anime.poster);
-
-  const back = el("button", { class: "an-back", title: "Back", onclick: () => (location.hash = "#/") });
-  back.innerHTML = icon("arrowLeft", 18);
 
   const title = el("h1", { class: "an-title" }, anime.title);
   const alt = anime.title_romaji && anime.title_romaji !== anime.title ? el("div", { class: "an-alt" }, anime.title_romaji) : null;
@@ -219,7 +217,6 @@ function hero(anime) {
     { class: "an-hero" },
     el("div", { class: "an-banner", style: `background-image:url('${banner}')` }),
     el("div", { class: "an-banner-fade" }),
-    back,
     el(
       "div",
       { class: "an-hero-body" },

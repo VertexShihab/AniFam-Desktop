@@ -85,7 +85,25 @@ export function addToList(anime) {
     type: anime.type,
     sub: anime.sub,
     dub: anime.dub,
+    // New saves start as "watching" — the same default library.listStatus()
+    // reports for guests — until the save menu picks another status.
+    status: "watching",
   });
+  write(LKEY, list);
+  return true;
+}
+
+/** The status a local list item was saved with, or null when not listed. */
+export function getListStatus(animeId) {
+  return getList().find((x) => x.id === animeId)?.status || null;
+}
+
+/** Persist a new status for a local list item (guest path; no-op if absent). */
+export function setListStatus(animeId, status) {
+  const list = getList();
+  const item = list.find((x) => x.id === animeId);
+  if (!item) return false;
+  item.status = status;
   write(LKEY, list);
   return true;
 }
