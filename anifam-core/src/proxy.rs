@@ -19,6 +19,11 @@
 //! is present — exactly what `player.js` stores) instead of being carried
 //! in the query string, and there is no DASH rewriting (AniFam serves HLS
 //! only).
+//!
+//! Round 22, item 1: the connection handler takes [`ProxyOptions`] so the
+//! cast LAN relay (`relay.rs`) can reuse it behind a token prefix
+//! (`/r/<token>/media?...`) on a LAN-facing listener. With `token: None`
+//! (the loopback proxy) behaviour is unchanged.
 
 use crate::headers::MediaHeaders;
 use std::collections::HashMap;
@@ -47,9 +52,19 @@ fn http_client() -> &'static reqwest::blocking::Client {
 /// `"http://127.0.0.1:53111"`. EXACT FORMAT (the frontend relies on it):
 /// `"{base}/media?u={percent-encoded target URL}"`.
 pub fn proxy_url(base: &str, target_url: &str) -> String {
-    let mut q = form_urlencoded::Serializer::new(String::new());
-    q.append_pair("u", target_url);
-    format!("{base}/media?{}", q.finish())
+    let mut out = String::with_capacity(base.len() + "/media?u=".len() + target_url.len());
+    push_proxy_url(&mut out, base, target_url);
+    out
+}
+
+/// Append `proxy_url(base, target_url)` to `out` without a temporary
+/// string — playlist rewriting emits one of these per segment line.
+fn push_proxy_url(out: &mut String, base: &str, target_url: &str) {
+    out.push_str(base);
+    out.push_str("/media?u=");
+    // Same encoding append_pair("u", ..) produced; the Serializer itself
+    // cannot append to a non-empty string without inserting '&'.
+    out.extend(form_urlencoded::byte_serialize(target_url.as_bytes()));
 }
 
 /// Rewrite one HLS playlist so every fetched URI goes back through the
@@ -57,47 +72,59 @@ pub fn proxy_url(base: &str, target_url: &str) -> String {
 /// proxied, and every `URI="..."` attribute (`#EXT-X-KEY`, `#EXT-X-MAP`)
 /// is replaced the same way.
 pub fn rewrite_playlist(text: &str, target_url: &str, base: &str) -> String {
-    let mut out: Vec<String> = Vec::new();
-    for line in text.split('\n') {
+    // Parse the playlist URL once: resolving every segment line against a
+    // fresh parse of the same target was the hot spot of this function
+    // (one full URL parse per segment). A target that does not parse
+    // resolves nothing, exactly as before — every line passes through.
+    let target = Url::parse(target_url).ok();
+    // Rewritten playlists grow (each bare URI gains the proxy prefix and
+    // percent-encoding); reserve headroom so the output does not
+    // reallocate-and-copy its way up. Joining with '\n' below reproduces
+    // split('\n') + join("\n") byte for byte, trailing newline included.
+    let mut out = String::with_capacity(text.len() + text.len() / 2 + 64);
+    for (i, line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            out.push(line.to_string());
+            out.push_str(line);
             continue;
         }
         if trimmed.starts_with('#') {
-            out.push(rewrite_uri_attrs(line, target_url, base));
+            rewrite_uri_attrs(&mut out, line, target.as_ref(), base);
             continue;
         }
-        match Url::parse(target_url).and_then(|u| u.join(trimmed)) {
-            Ok(abs) => out.push(proxy_url(base, abs.as_str())),
-            Err(_) => out.push(line.to_string()),
+        match target.as_ref().and_then(|u| u.join(trimmed).ok()) {
+            Some(abs) => push_proxy_url(&mut out, base, abs.as_str()),
+            None => out.push_str(line),
         }
     }
-    out.join("\n")
+    out
 }
 
-/// Replace every `URI="..."` in a line with its proxied absolute form.
-fn rewrite_uri_attrs(line: &str, target_url: &str, base: &str) -> String {
-    let mut out = String::with_capacity(line.len());
+/// Append `line` to `out`, replacing every `URI="..."` with its proxied
+/// absolute form.
+fn rewrite_uri_attrs(out: &mut String, line: &str, target: Option<&Url>, base: &str) {
     let mut rest = line;
     while let Some(start) = rest.find("URI=\"") {
         let after = &rest[start + 5..];
         match after.find('"') {
             Some(end) => {
                 let uri = &after[..end];
-                let replacement = match Url::parse(target_url).and_then(|u| u.join(uri)) {
-                    Ok(abs) => format!("URI=\"{}\"", proxy_url(base, abs.as_str())),
-                    Err(_) => format!("URI=\"{uri}\""),
-                };
                 out.push_str(&rest[..start]);
-                out.push_str(&replacement);
+                out.push_str("URI=\"");
+                match target.and_then(|u| u.join(uri).ok()) {
+                    Some(abs) => push_proxy_url(out, base, abs.as_str()),
+                    None => out.push_str(uri),
+                }
+                out.push('"');
                 rest = &after[end + 1..];
             }
             None => break,
         }
     }
     out.push_str(rest);
-    out
 }
 
 /// WHATWG `URL.host` for a target: hostname plus `":" + port` when a
@@ -141,21 +168,28 @@ fn fetch_upstream(target: &str, headers: &HashMap<String, String>) -> Result<Ups
                 }
             }
         }
-        let h = res.headers().clone();
+        // Read the three headers we forward before consuming the body —
+        // cloning the whole header map per segment was pure waste.
         let get = |name: &str| {
-            h.get(name)
+            res.headers()
+                .get(name)
                 .and_then(|v| v.to_str().ok())
                 .map(str::to_string)
         };
+        let content_type = get("content-type").unwrap_or_default();
+        let content_range = get("content-range");
+        let accept_ranges = get("accept-ranges");
+        // `Vec::from(Bytes)` reclaims the uniquely-owned buffer instead
+        // of copying the whole segment the way `to_vec()` did.
         let body = res
             .bytes()
-            .map(|b| b.to_vec())
+            .map(Vec::from)
             .map_err(|e| format!("upstream read failed: {e}"))?;
         return Ok(Upstream {
             status,
-            content_type: get("content-type").unwrap_or_default(),
-            content_range: get("content-range"),
-            accept_ranges: get("accept-ranges"),
+            content_type,
+            content_range,
+            accept_ranges,
             body,
         });
     }
@@ -176,36 +210,110 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn write_response(stream: &mut TcpStream, status: u16, headers: &[(String, String)], body: &[u8]) {
-    let mut out = format!("HTTP/1.1 {status} {}\r\n", reason(status));
+/// Write the status line + headers + `Content-Length` for a response
+/// whose body is `content_len` bytes. Shared with the downloads file
+/// server (`downloads.rs`), which streams its body after the head.
+/// Header names/values are borrowed — building owned `String` pairs for
+/// the constant CORS block on every segment request was pure allocation.
+pub(crate) fn write_response_head(
+    stream: &mut TcpStream,
+    status: u16,
+    reason: &str,
+    headers: &[(&str, &str)],
+    content_len: u64,
+) {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(256);
+    let _ = write!(out, "HTTP/1.1 {status} {reason}\r\n");
     for (k, v) in headers {
-        out.push_str(&format!("{k}: {v}\r\n"));
+        out.push_str(k);
+        out.push_str(": ");
+        out.push_str(v);
+        out.push_str("\r\n");
     }
-    out.push_str(&format!("Content-Length: {}\r\n", body.len()));
-    out.push_str("Connection: close\r\n\r\n");
+    let _ = write!(
+        out,
+        "Content-Length: {content_len}\r\nConnection: close\r\n\r\n"
+    );
     let _ = stream.write_all(out.as_bytes());
+}
+
+fn write_response(stream: &mut TcpStream, status: u16, headers: &[(&str, &str)], body: &[u8]) {
+    write_response_head(stream, status, reason(status), headers, body.len() as u64);
     let _ = stream.write_all(body);
     let _ = stream.flush();
 }
 
-fn cors_headers() -> Vec<(String, String)> {
-    vec![
-        ("Access-Control-Allow-Origin".to_string(), "*".to_string()),
-        ("Access-Control-Allow-Headers".to_string(), "*".to_string()),
-        (
-            "Access-Control-Allow-Methods".to_string(),
-            "GET, OPTIONS".to_string(),
-        ),
-        ("Access-Control-Expose-Headers".to_string(), "*".to_string()),
-    ]
+const CORS_HEADERS: [(&str, &str); 4] = [
+    ("Access-Control-Allow-Origin", "*"),
+    ("Access-Control-Allow-Headers", "*"),
+    ("Access-Control-Allow-Methods", "GET, OPTIONS"),
+    ("Access-Control-Expose-Headers", "*"),
+];
+
+/// CORS block + Content-Type: the shape every proxy error answers with.
+const ERROR_HEADERS: [(&str, &str); 5] = [
+    CORS_HEADERS[0],
+    CORS_HEADERS[1],
+    CORS_HEADERS[2],
+    CORS_HEADERS[3],
+    ("Content-Type", "text/plain"),
+];
+
+/// How one listener serves the proxy handler (round 22, item 1).
+///
+/// * Loopback proxy: `base` is `"http://127.0.0.1:<port>"`, `token` is
+///   `None`, and requests are `GET /media?u=<target>` — the original
+///   behaviour, byte for byte.
+/// * Cast LAN relay (`relay.rs`): `base` is
+///   `"http://<lan-ip>:<port>/r/<token>"`, `token` is `Some(token)`, and
+///   requests must be `GET /r/<token>/media?u=<target>`. Playlist
+///   rewriting reuses `base`, so rewritten segment/key URLs carry the
+///   token automatically. A wrong or missing token gets a bare 404 —
+///   the relay does not confirm it exists to anyone without the token.
+#[derive(Clone)]
+pub(crate) struct ProxyOptions {
+    pub base: String,
+    pub token: Option<String>,
 }
 
-fn set_header(headers: &mut Vec<(String, String)>, name: &str, value: &str) {
-    headers.retain(|(k, _)| !k.eq_ignore_ascii_case(name));
-    headers.push((name.to_string(), value.to_string()));
+/// Constant-time-ish token comparison: the length check leaks only the
+/// length (fixed at 32 hex chars), the byte loop does not short-circuit
+/// on the first mismatch.
+fn token_matches(expected: &str, presented: &str) -> bool {
+    let (a, b) = (expected.as_bytes(), presented.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for i in 0..a.len() {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
 }
 
-fn handle_connection(mut stream: TcpStream, base: String, media_headers: Arc<MediaHeaders>) {
+/// For a token-gated listener, strip the `/r/<token>` prefix from a raw
+/// request path, returning the remaining `/media...` path. `None` for a
+/// missing/wrong token or any other shape — the caller answers 404
+/// without distinguishing the cases.
+fn strip_token_prefix<'a>(raw_path: &'a str, token: &str) -> Option<&'a str> {
+    let rest = raw_path.strip_prefix("/r/")?;
+    let (presented, tail) = rest.split_once('/')?;
+    if !token_matches(token, presented) {
+        return None;
+    }
+    // `tail` is "media?u=..." (split_once ate the slash); put it back.
+    // The caller checks the "/media" prefix exactly as the loopback
+    // proxy does.
+    let tail_start = raw_path.len() - tail.len() - 1;
+    Some(&raw_path[tail_start..])
+}
+
+fn handle_connection(
+    mut stream: TcpStream,
+    options: Arc<ProxyOptions>,
+    media_headers: Arc<MediaHeaders>,
+) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
     let mut reader = BufReader::new(match stream.try_clone() {
@@ -216,25 +324,26 @@ fn handle_connection(mut stream: TcpStream, base: String, media_headers: Arc<Med
     if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
         return;
     }
-    let parts: Vec<&str> = request_line.split_whitespace().collect();
-    if parts.len() < 2 {
+    // Borrow method/path out of the request line instead of allocating
+    // owned copies per connection.
+    let mut parts = request_line.split_whitespace();
+    let (Some(method), Some(raw_path)) = (parts.next(), parts.next()) else {
         return;
-    }
-    let method = parts[0].to_string();
-    let raw_path = parts[1].to_string();
-    // Headers (only Range matters here).
+    };
+    // Headers (only Range matters here). One reused line buffer.
     let mut range: Option<String> = None;
+    let mut line = String::new();
     loop {
-        let mut line = String::new();
+        line.clear();
         match reader.read_line(&mut line) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
         }
-        let line = line.trim_end();
-        if line.is_empty() {
+        let trimmed = line.trim_end();
+        if trimmed.is_empty() {
             break;
         }
-        if let Some((k, v)) = line.split_once(':') {
+        if let Some((k, v)) = trimmed.split_once(':') {
             if k.trim().eq_ignore_ascii_case("range") {
                 range = Some(v.trim().to_string());
             }
@@ -242,40 +351,57 @@ fn handle_connection(mut stream: TcpStream, base: String, media_headers: Arc<Med
     }
     drop(reader);
 
+    // Token-gated (relay) listeners answer everything that is not a GET
+    // carrying the right token with the same bare 404, so a LAN scanner
+    // learns nothing — not even that this is a media relay. GET only:
+    // the TV fetches playlists/segments/keys with GET (+ Range).
+    let raw_path = match &options.token {
+        Some(token) => match (method, strip_token_prefix(raw_path, token)) {
+            ("GET", Some(path)) => path,
+            _ => {
+                write_response(
+                    &mut stream,
+                    404,
+                    &[("Content-Type", "text/plain")],
+                    b"not found",
+                );
+                return;
+            }
+        },
+        None => raw_path,
+    };
+
     if method == "OPTIONS" {
-        write_response(&mut stream, 204, &cors_headers(), b"");
+        write_response(&mut stream, 204, &CORS_HEADERS, b"");
         return;
     }
     if method != "GET" || !raw_path.starts_with("/media") {
-        let mut h = cors_headers();
-        h.push(("Content-Type".to_string(), "text/plain".to_string()));
-        write_response(&mut stream, 400, &h, b"bad target url");
+        write_response(&mut stream, 400, &ERROR_HEADERS, b"bad target url");
         return;
     }
     let url = match Url::parse(&format!("http://127.0.0.1{raw_path}")) {
         Ok(u) => u,
         Err(_) => {
-            let mut h = cors_headers();
-            h.push(("Content-Type".to_string(), "text/plain".to_string()));
-            write_response(&mut stream, 400, &h, b"bad target url");
+            write_response(&mut stream, 400, &ERROR_HEADERS, b"bad target url");
             return;
         }
     };
     // query_pairs() already percent-decodes once; do NOT decode again.
-    let q: HashMap<String, String> = url
-        .query_pairs()
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    let Some(target) = q.get("u").cloned() else {
-        let mut h = cors_headers();
-        h.push(("Content-Type".to_string(), "text/plain".to_string()));
-        write_response(&mut stream, 400, &h, b"bad target url");
+    // Only `u` matters; collecting every pair into a HashMap (the old
+    // code) also made a duplicate `u` resolve last-wins, so keep that:
+    // scan all pairs and keep the last `u`.
+    let mut target: Option<String> = None;
+    for (k, v) in url.query_pairs() {
+        if &*k == "u" {
+            target = Some(v.into_owned());
+        }
+    }
+    let Some(target) = target else {
+        write_response(&mut stream, 400, &ERROR_HEADERS, b"bad target url");
         return;
     };
     if !target.starts_with("http://") && !target.starts_with("https://") {
-        let mut h = cors_headers();
-        h.push(("Content-Type".to_string(), "text/plain".to_string()));
-        write_response(&mut stream, 400, &h, b"bad target url");
+        write_response(&mut stream, 400, &ERROR_HEADERS, b"bad target url");
         return;
     }
 
@@ -298,46 +424,69 @@ fn handle_connection(mut stream: TcpStream, base: String, media_headers: Arc<Med
         Ok(u) => u,
         Err(e) => {
             eprintln!("[anifam-proxy] upstream fetch failed for {target}: {e}");
-            let mut h = cors_headers();
-            h.push(("Content-Type".to_string(), "text/plain".to_string()));
             write_response(
                 &mut stream,
                 502,
-                &h,
+                &ERROR_HEADERS,
                 format!("upstream fetch failed: {e}").as_bytes(),
             );
             return;
         }
     };
 
-    let is_playlist = upstream.content_type.to_lowercase().contains("mpegurl")
+    // `content_type` came from `HeaderValue::to_str`, so it is ASCII;
+    // a case-insensitive byte-window search is the same test as the old
+    // `to_lowercase().contains(..)` without the allocation.
+    let is_playlist = upstream
+        .content_type
+        .as_bytes()
+        .windows(b"mpegurl".len())
+        .any(|w| w.eq_ignore_ascii_case(b"mpegurl"))
         || upstream.body.starts_with(b"#EXTM3U");
 
-    let mut out_headers = cors_headers();
-    if !upstream.content_type.is_empty() {
-        out_headers.push(("Content-Type".to_string(), upstream.content_type.clone()));
-    }
-    if let Some(v) = &upstream.content_range {
-        out_headers.push(("Content-Range".to_string(), v.clone()));
-    }
-    if let Some(v) = &upstream.accept_ranges {
-        out_headers.push(("Accept-Ranges".to_string(), v.clone()));
-    }
-
     if is_playlist {
-        let text = String::from_utf8_lossy(&upstream.body).into_owned();
-        let body = rewrite_playlist(&text, &target, &base).into_bytes();
-        set_header(
-            &mut out_headers,
-            "Content-Type",
-            "application/vnd.apple.mpegurl",
-        );
-        out_headers.retain(|(k, _)| !k.eq_ignore_ascii_case("Content-Range"));
-        write_response(&mut stream, 200, &out_headers, &body);
+        // Borrow the lossy text instead of copying it into an owned
+        // String first; rewrite reads it once.
+        let text = String::from_utf8_lossy(&upstream.body);
+        let body = rewrite_playlist(&text, &target, &options.base).into_bytes();
+        // Header order preserved from the original construction: CORS,
+        // then Accept-Ranges if present, then the playlist Content-Type
+        // last (the old set_header pushed it at the end) and no
+        // Content-Range.
+        let mut out_headers = [("", ""); CORS_HEADERS.len() + 2];
+        out_headers[..CORS_HEADERS.len()].copy_from_slice(&CORS_HEADERS);
+        let mut n = CORS_HEADERS.len();
+        if let Some(v) = &upstream.accept_ranges {
+            out_headers[n] = ("Accept-Ranges", v);
+            n += 1;
+        }
+        out_headers[n] = ("Content-Type", "application/vnd.apple.mpegurl");
+        n += 1;
+        write_response(&mut stream, 200, &out_headers[..n], &body);
         return;
     }
 
-    write_response(&mut stream, upstream.status, &out_headers, &upstream.body);
+    let mut out_headers = [("", ""); CORS_HEADERS.len() + 3];
+    out_headers[..CORS_HEADERS.len()].copy_from_slice(&CORS_HEADERS);
+    let mut n = CORS_HEADERS.len();
+    if !upstream.content_type.is_empty() {
+        out_headers[n] = ("Content-Type", &upstream.content_type);
+        n += 1;
+    }
+    if let Some(v) = &upstream.content_range {
+        out_headers[n] = ("Content-Range", v);
+        n += 1;
+    }
+    if let Some(v) = &upstream.accept_ranges {
+        out_headers[n] = ("Accept-Ranges", v);
+        n += 1;
+    }
+    write_response(
+        &mut stream,
+        upstream.status,
+        &out_headers[..n],
+        &upstream.body,
+    );
 }
 
 /// Start the proxy on 127.0.0.1 with an ephemeral port.
@@ -349,20 +498,32 @@ pub fn start_proxy(headers: Arc<MediaHeaders>) -> std::io::Result<String> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
     let base = format!("http://127.0.0.1:{port}");
-    let base_clone = base.clone();
+    // Arc so each accepted connection clones a pointer, not the
+    // base/token strings.
+    let options = Arc::new(ProxyOptions {
+        base: base.clone(),
+        token: None,
+    });
     std::thread::spawn(move || {
         for conn in listener.incoming() {
             match conn {
-                Ok(stream) => {
-                    let b = base_clone.clone();
-                    let h = Arc::clone(&headers);
-                    std::thread::spawn(move || handle_connection(stream, b, h));
-                }
+                Ok(stream) => spawn_connection(stream, Arc::clone(&options), Arc::clone(&headers)),
                 Err(_) => continue,
             }
         }
     });
     Ok(base)
+}
+
+/// Serve one accepted connection on its own thread. Shared by the
+/// loopback proxy above and the cast LAN relay (`relay.rs`), which owns
+/// its listener (and its shutdown) itself.
+pub(crate) fn spawn_connection(
+    stream: TcpStream,
+    options: Arc<ProxyOptions>,
+    media_headers: Arc<MediaHeaders>,
+) {
+    std::thread::spawn(move || handle_connection(stream, options, media_headers));
 }
 
 #[cfg(test)]
@@ -524,6 +685,27 @@ mod tests {
             seen.get("user-agent").map(String::as_str),
             Some("CustomUA/9")
         );
+    }
+
+    #[test]
+    fn strip_token_prefix_accepts_only_the_right_token() {
+        let token = "0123456789abcdef0123456789abcdef";
+        assert_eq!(
+            strip_token_prefix(&format!("/r/{token}/media?u=https%3A%2F%2Fx"), token),
+            Some("/media?u=https%3A%2F%2Fx")
+        );
+        // Wrong token, missing token, missing /r/ prefix, bare token.
+        assert_eq!(
+            strip_token_prefix("/r/ffffffffffffffffffffffffffffffff/media?u=x", token),
+            None
+        );
+        assert_eq!(strip_token_prefix("/media?u=x", token), None);
+        assert_eq!(
+            strip_token_prefix(&format!("/{token}/media?u=x"), token),
+            None
+        );
+        assert_eq!(strip_token_prefix(&format!("/r/{token}"), token), None);
+        assert_eq!(strip_token_prefix("/r//media?u=x", token), None);
     }
 
     #[test]

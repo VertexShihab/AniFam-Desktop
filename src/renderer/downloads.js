@@ -23,19 +23,30 @@ function subscribe() {
   offs = [
     window.desktop.onDownloadProgress((p) => {
       // "paused" arrives from dl_pause / dl_resume, restating the last
-      // known progress with the new state (round 15, item 7).
-      if (p?.state !== "downloading" && p?.state !== "paused") return;
+      // known progress with the new state (round 15, item 7). "queued"
+      // is round 22: the engine runs at most 3 grabs at once, and a
+      // dl_start beyond that waits its turn, reporting this state until
+      // a slot frees. It is a live download, not an error — keep the
+      // card, with Pause/Cancel still offered.
+      if (p?.state !== "downloading" && p?.state !== "paused" && p?.state !== "queued") return;
       const prev = active.get(String(p.id)) || {};
-      active.set(String(p.id), { ...prev, state: p.state, done: p.done, total: p.total, bytes: p.bytes });
-      repaint?.();
+      active.set(String(p.id), {
+        ...prev,
+        state: p.state,
+        done: p.done ?? prev.done ?? 0,
+        total: p.total ?? prev.total ?? 0,
+        bytes: p.bytes ?? prev.bytes ?? 0,
+        meta: p.meta || prev.meta,
+      });
+      repaint?.(false);
     }),
     window.desktop.onDownloadDone((p) => {
       active.delete(String(p.id));
-      repaint?.();
+      repaint?.(true);
     }),
     window.desktop.onDownloadError((p) => {
       active.delete(String(p.id));
-      repaint?.();
+      repaint?.(true);
       toast("Download failed: " + (p?.error || "unknown error"));
     }),
   ];
@@ -113,7 +124,7 @@ export async function startDownload(ep, anime, opts = {}) {
     bytes: 0,
     meta: { animeTitle: anime?.title, poster: anime?.poster, epNumber: ep.number, epTitle: ep.title, track, quality },
   });
-  repaint?.();
+  repaint?.(false);
   // `subLangs` rides along with the grant: the grabber downloads only those
   // tracks, in this order, and treats the first as the one to show by default.
   await window.desktop.downloadStart(
@@ -549,18 +560,30 @@ function epLabelFor(n, title) {
   return base ? `${base} · ${title}` : title;
 }
 
-/** One in-flight download: progress bar, Pause/Resume (round 15, item 7), Cancel. */
-function progressCard(id, p, onPause, onResume, onCancel) {
+/**
+ * One in-flight download: progress bar, Pause/Resume (round 15, item 7),
+ * Cancel. Round 22 adds the queued state: the engine runs at most 3 grabs
+ * at once, so a batch's later episodes wait here — labelled Queued with
+ * their place in line, an indeterminate bar (there is no honest percent
+ * yet), and Pause/Cancel still offered. `queuePos` is the 1-based place
+ * among queued downloads, when the caller knows it.
+ */
+function progressCard(id, p, onPause, onResume, onCancel, queuePos = 0) {
   const meta = p.meta || {};
   const paused = p.state === "paused";
+  const queued = p.state === "queued";
   const epLabel = meta.epNumber ? epLabelFor(meta.epNumber, meta.epTitle) : "Preparing…";
   const pct = p.total ? Math.round((p.done / p.total) * 100) : 2;
-  const metaLine = paused
-    ? `Paused · ${p.done}/${p.total || "?"} segments · ${fmtBytes(p.bytes)}`
-    : `${p.done}/${p.total || "?"} segments · ${fmtBytes(p.bytes)}`;
+  const metaLine = queued
+    ? `Queued${queuePos ? ` · #${queuePos} in line` : ""}${p.done ? ` · ${p.done}/${p.total || "?"} segments` : ""}`
+    : paused
+      ? p.done || p.total
+        ? `Paused · ${p.done}/${p.total || "?"} segments · ${fmtBytes(p.bytes)}`
+        : "Paused"
+      : `${p.done}/${p.total || "?"} segments · ${fmtBytes(p.bytes)}`;
   return el(
     "div",
-    { class: `dl-card busy${paused ? " paused" : ""}` },
+    { class: `dl-card busy${paused ? " paused" : ""}${queued ? " queued" : ""}` },
     meta.poster
       ? img(api.assetUrl(meta.poster), meta.animeTitle, "dl-thumb")
       : el("div", { class: "dl-thumb placeholder", html: icon("download", 20) }),
@@ -569,11 +592,9 @@ function progressCard(id, p, onPause, onResume, onCancel) {
       { class: "dl-body" },
       el("div", { class: "dl-title" }, meta.animeTitle || "Downloading"),
       el("div", { class: "dl-sub" }, epLabel),
-      el(
-        "div",
-        { class: "bar" },
-        el("i", { style: `width:${pct}%` })
-      ),
+      queued
+        ? el("div", { class: "bar queued", role: "progressbar", "aria-label": "Queued" }, el("i"))
+        : el("div", { class: "bar" }, el("i", { style: `width:${pct}%` })),
       el("div", { class: "dl-meta" }, metaLine)
     ),
     el(
@@ -637,6 +658,105 @@ function episodeRow(entry, onPlay, onDelete) {
   );
 }
 
+/**
+ * Round 22, item 6: bulk controls for a batch in flight. One row above the
+ * active cards — a plain count of each state, then Pause all / Resume all /
+ * Cancel all. Each acts per download id through the same bridge calls the
+ * per-card buttons use (queued ids cancel through downloadRemove too).
+ * Pause all covers downloading and queued; Resume all covers paused.
+ * Cancel all asks first, with the same small-modal pattern as clearing
+ * Continue Watching — a batch is a lot to lose to one stray press.
+ * Returns null when nothing is in flight.
+ */
+function bulkActionsRow(render) {
+  if (!active.size) return null;
+  const counts = { downloading: 0, queued: 0, paused: 0 };
+  for (const p of active.values()) if (counts[p.state] != null) counts[p.state]++;
+  const summary = [
+    counts.downloading ? `${counts.downloading} downloading` : null,
+    counts.queued ? `${counts.queued} queued` : null,
+    counts.paused ? `${counts.paused} paused` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const pauseBtn = el(
+    "button",
+    { class: "btn small", type: "button", disabled: !(counts.downloading || counts.queued) },
+    "Pause all"
+  );
+  const resumeBtn = el("button", { class: "btn small", type: "button", disabled: !counts.paused }, "Resume all");
+  const cancelBtn = el("button", { class: "btn small danger", type: "button" }, "Cancel all");
+  const lock = () => [pauseBtn, resumeBtn, cancelBtn].forEach((b) => (b.disabled = true));
+
+  async function act(states, call, nextState, doneWord, onlyIds = null) {
+    const ids = [...active.entries()]
+      .filter(([id, p]) => states.includes(p.state) && (!onlyIds || onlyIds.includes(id)))
+      .map(([id]) => id);
+    if (!ids.length) return;
+    lock();
+    const results = await Promise.allSettled(ids.map((id) => call(id)));
+    let done = 0;
+    results.forEach((r, i) => {
+      if (r.status !== "fulfilled") return;
+      done++;
+      const cur = active.get(ids[i]);
+      if (cur && nextState) active.set(ids[i], { ...cur, state: nextState });
+      if (!nextState) active.delete(ids[i]);
+    });
+    const failed = ids.length - done;
+    toast(
+      failed
+        ? `${doneWord} ${done} of ${ids.length} downloads · ${failed} could not be changed`
+        : `${doneWord} ${done} download${done === 1 ? "" : "s"}`
+    );
+    render();
+  }
+
+  pauseBtn.onclick = () => act(["downloading", "queued"], (id) => window.desktop.downloadPause(id), "paused", "Paused");
+  resumeBtn.onclick = () => act(["paused"], (id) => window.desktop.downloadResume(id), "downloading", "Resumed");
+  cancelBtn.onclick = () => {
+    // The ids the dialog counts are the ids it cancels — a download that
+    // starts while the dialog is open is not swept up by it.
+    const ids = [...active.keys()];
+    const n = ids.length;
+    const go = el("button", { class: "btn primary", type: "button" }, "Cancel all");
+    go.onclick = () => {
+      closeModal();
+      act(["downloading", "queued", "paused"], (id) => window.desktop.downloadRemove(id), null, "Cancelled", ids);
+    };
+    openModal(
+      el(
+        "div",
+        { class: "modal small", role: "dialog", "aria-modal": "true" },
+        el("h2", { class: "m-title" }, "Cancel all downloads?"),
+        el(
+          "p",
+          { class: "m-sub" },
+          `${n} download${n === 1 ? "" : "s"} in progress will stop and ${n === 1 ? "its" : "their"} partial files will be removed. Episodes already downloaded stay saved.`
+        ),
+        el(
+          "div",
+          { class: "m-row right" },
+          el("button", { class: "btn", type: "button", onclick: () => closeModal() }, "Keep downloading"),
+          go
+        )
+      )
+    );
+  };
+
+  return el(
+    "div",
+    { class: "dl-bulk" },
+    el("span", { class: "dl-bulk-ico", html: icon("download", 16) }),
+    el("span", { class: "dl-bulk-sum" }, summary),
+    el("span", { class: "grow" }),
+    pauseBtn,
+    resumeBtn,
+    cancelBtn
+  );
+}
+
 export async function downloadsView(target, { play, animeId }) {
   clear(target);
 
@@ -661,28 +781,66 @@ export async function downloadsView(target, { play, animeId }) {
   subscribe();
 
   let booted = false;
+  // The entries on disk only change when a download finishes, fails or is
+  // deleted. A progress event (every 4th segment, per download) used to
+  // re-run the whole render anyway: a dl_list round trip to Rust — a
+  // filesystem scan — plus a full rebuild of the list, several times a
+  // second with three downloads running. Progress repaints now reuse the
+  // last fetched entries and coalesce into one animation frame; done /
+  // error / button actions still fetch fresh.
+  let cached = null;
+  let renderGen = 0;
+  let repaintQueued = false;
+  let repaintFull = false;
+  let repaintToken = 0;
 
-  async function render() {
+  function scheduleRepaint(full) {
+    repaintFull = repaintFull || full;
+    if (repaintQueued) return;
+    repaintQueued = true;
+    const token = ++repaintToken;
+    requestAnimationFrame(() => {
+      if (token !== repaintToken || !body.isConnected) return; // superseded, or page left
+      repaintQueued = false;
+      const f = repaintFull;
+      repaintFull = false;
+      render(f);
+    });
+  }
+
+  async function render(full = true) {
+    // A direct render (button, bulk action, first paint) supersedes any
+    // queued progress repaint, so a stale frame can never paint over it.
+    repaintToken++;
+    repaintQueued = false;
+    repaintFull = false;
+    const gen = ++renderGen;
     if (!booted) {
       clear(body);
       body.append(skeletonRows(4));
     }
 
-    let port = 0;
-    let root = "";
-    let entries = [];
-    try {
-      ({ port, root, entries } = await fetchEntries());
-    } catch (e) {
-      clear(body);
-      body.append(empty("Could not read your downloads: " + (e.message || e)));
-      return;
+    if (full || !cached) {
+      try {
+        cached = await fetchEntries();
+      } catch (e) {
+        if (gen !== renderGen) return;
+        clear(body);
+        body.append(empty("Could not read your downloads: " + (e.message || e)));
+        return;
+      }
+      // A newer render started while the fetch was in flight; it owns
+      // the paint, this one must not overwrite it with older state.
+      if (gen !== renderGen) return;
     }
     booted = true;
-    clear(body);
+    const { port, root, entries } = cached;
 
     const groups = groupByAnime(entries);
     const totalBytes = entries.reduce((n, e) => n + (e.bytes || 0), 0);
+    // Build detached, swap in once: appending card by card to the live
+    // list re-runs layout bookkeeping per card on every progress tick.
+    const frag = document.createDocumentFragment();
 
     /* ------------------------- one anime's episodes ------------------------- */
     if (animeId != null && animeId !== "") {
@@ -707,11 +865,11 @@ export async function downloadsView(target, { play, animeId }) {
       headWrap.append(heading);
 
       if (!group?.items.length) {
-        body.append(empty("No downloaded episodes for this anime."));
+        body.replaceChildren(empty("No downloaded episodes for this anime."));
         return;
       }
       for (const e of group.items) {
-        body.append(
+        frag.append(
           episodeRow(
             e,
             () => play({ ...e, offline: offlineSource(e, port) }),
@@ -724,6 +882,7 @@ export async function downloadsView(target, { play, animeId }) {
           )
         );
       }
+      body.replaceChildren(frag);
       return;
     }
 
@@ -739,8 +898,13 @@ export async function downloadsView(target, { play, animeId }) {
     clear(headWrap);
     headWrap.append(head);
 
+    const bulk = bulkActionsRow(render);
+    if (bulk) frag.append(bulk);
+
+    let queuePos = 0;
     for (const [id, p] of active) {
-      body.append(
+      if (p.state === "queued") queuePos++;
+      frag.append(
         progressCard(
           id,
           p,
@@ -757,22 +921,28 @@ export async function downloadsView(target, { play, animeId }) {
             render();
           },
           async () => {
-            await window.desktop.downloadRemove(id);
-            active.delete(id);
+            try {
+              await window.desktop.downloadRemove(id);
+              active.delete(id);
+            } catch {
+              toast("Could not cancel that download");
+            }
             render();
-          }
+          },
+          p.state === "queued" ? queuePos : 0
         )
       );
     }
 
     if (!groups.length && !active.size) {
-      body.append(empty("No downloads yet. Open an anime and press the download button next to an episode."));
+      frag.append(empty("No downloads yet. Open an anime and press the download button next to an episode."));
     }
-    for (const g of groups) body.append(animeTile(g, () => (location.hash = `#/downloads/${g.animeId}`)));
+    for (const g of groups) frag.append(animeTile(g, () => (location.hash = `#/downloads/${g.animeId}`)));
 
-    if (root) body.append(el("p", { class: "muted small-note" }, `Stored in ${root}`));
+    if (root) frag.append(el("p", { class: "muted small-note" }, `Stored in ${root}`));
+    body.replaceChildren(frag);
   }
 
-  repaint = render;
+  repaint = scheduleRepaint;
   render();
 }

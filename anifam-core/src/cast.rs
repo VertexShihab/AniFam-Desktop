@@ -25,9 +25,13 @@
 //!   in-app loopback proxy (`proxy.rs`) exists precisely because some
 //!   CDNs demand per-host headers (e.g. `Referer`); a header-gated
 //!   stream handed to the TV bare will be refused by the CDN and fail on
-//!   the TV. Casting the URL still works for streams whose CDN accepts a
-//!   bare request. Serving the proxied stream on the LAN (a LAN relay)
-//!   would close that gap and is a follow-up, not this slice.
+//!   the TV. Round 22, item 1 closed that gap with the LAN relay
+//!   (`relay.rs`): while casting, `main.rs` serves the same proxy
+//!   handler on a token-gated LAN listener and hands the TV a relay URL,
+//!   so segments/keys are fetched with the stored per-host headers. If
+//!   the relay cannot start (no route to the TV, bind failure), the cast
+//!   falls back to the bare URL — the old behaviour — instead of
+//!   failing.
 //! * `rust_cast` is a synchronous API and its message manager is not
 //!   safe for concurrent readers, so one dedicated worker thread owns
 //!   the `CastDevice` for the whole session: every operation — including
@@ -86,16 +90,17 @@ pub struct CastDeviceInfo {
 /// are HLS too in practice, so anything unrecognised defaults to HLS
 /// rather than failing the cast outright.
 pub fn content_type_for_url(url: &str) -> &'static str {
-    let path = url
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    if path.ends_with(".mpd") {
+    // Suffix test on the borrowed path; lowercasing the whole URL
+    // allocated a copy per cast for three extension checks.
+    let path = url.split(['?', '#']).next().unwrap_or("").as_bytes();
+    let ends = |suffix: &[u8]| {
+        path.len() >= suffix.len() && path[path.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    };
+    if ends(b".mpd") {
         "application/dash+xml"
-    } else if path.ends_with(".mp4") {
+    } else if ends(b".mp4") {
         "video/mp4"
-    } else if path.ends_with(".webm") {
+    } else if ends(b".webm") {
         "video/webm"
     } else {
         // ".m3u8" and everything else (extensionless HLS URLs included).
@@ -235,7 +240,8 @@ impl CastSession {
     /// Load a stream URL on the TV and start playing it from `start_secs`.
     /// The URL must be fetchable by the TV itself (see the module docs:
     /// no custom headers are sent, and loopback proxy URLs are not
-    /// reachable from the TV).
+    /// reachable from the TV — `main.rs` passes a LAN relay URL from
+    /// `relay.rs` when the relay is up).
     pub fn load(
         &self,
         url: &str,

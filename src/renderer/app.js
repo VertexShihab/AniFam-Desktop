@@ -26,7 +26,10 @@ import {
 import { icon, winGlyph } from "./icons.js";
 import { listView } from "./list.js";
 import { openSignIn, requireSignIn } from "./modal.js";
-import { Player } from "./player.js";
+import { Player, prefetchHls } from "./player.js";
+import { initMediaKeys } from "./mediakeys.js";
+import { initGamepad } from "./gamepad.js";
+import { statsSection } from "./stats.js";
 import { profileView } from "./profile.js";
 import { settingsView } from "./settings.js";
 import * as store from "./store.js";
@@ -742,7 +745,7 @@ async function homeView() {
                   }
                 },
               },
-              el("div", { class: "art" }, el("img", { src: api.assetUrl(e.poster), loading: "lazy", alt: "" })),
+              el("div", { class: "art" }, el("img", { src: api.assetUrl(e.poster), loading: "lazy", decoding: "async", alt: "" })),
               el("div", { class: "t" }, e.animeTitle),
               el("div", { class: "s" }, `EP ${e.epNumber ?? ""}`),
               el("div", { class: "progress" }, el("i", { style: `width:${Math.min(100, (e.time / e.duration) * 100)}%` }))
@@ -753,10 +756,11 @@ async function homeView() {
     );
   }
 
+  const shelves = document.createDocumentFragment();
   for (const { key, title, ranked } of HOME_ROWS) {
     const items = data[key];
     if (!items?.length) continue;
-    view.append(
+    shelves.append(
       el(
         "div",
         { class: "section" },
@@ -764,18 +768,81 @@ async function homeView() {
         ranked ? rankedRow(items) : row(items)
       )
     );
-    if (key === "new_releases" && data.top10) view.append(top10Section(data.top10));
+    if (key === "new_releases" && data.top10) shelves.append(top10Section(data.top10));
   }
+  view.append(shelves);
 }
 
 /* ------------------------------ player ------------------------------ */
 
 const player = new Player({
-  onClose: () => restorePageTint(),
+  onClose: () => {
+    mediaKeys.clear();
+    restorePageTint();
+  },
+  onOpen: (ctx) => mediaKeys.update(ctx),
   onNext: () => stepEpisode(1),
   onPrev: () => stepEpisode(-1),
-  onEnded: () => stepEpisode(1),
+  onEnded: () => onEpisodeEnded(),
 });
+
+// Round 22 item 13: OS media keys / media session. Stepping goes through
+// the same stepEpisode as the Next button and the N key.
+const mediaKeys = initMediaKeys(player, {
+  onNext: () => stepEpisode(1),
+  onPrev: () => stepEpisode(-1),
+});
+
+/* Round 22 item 19: gamepad navigation. Browsing focus/A/B live in
+   gamepad.js; the player actions are the same ones the keys and buttons
+   take. The poll loop only runs while a controller is connected. */
+initGamepad({
+  isPlayerOpen: () => player.isOpen,
+  isMini: () => player.isMini,
+  playerToggle: () => player.togglePlayback(),
+  playerSeek: (sec) => player.nudge(sec),
+  playerVolume: (delta) => player.volumeBy(delta),
+  playerNext: () => stepEpisode(1),
+  playerPrev: () => stepEpisode(-1),
+  playerFullscreen: () => player.toggleFullscreen(),
+  playerClose: () => player.close(),
+  playerSubs: () => player.toggleSubtitles(),
+  playerSettings: () => player.openSettings(),
+  goBack: () => history.back(),
+});
+
+/* Round 22 item 3: what ending an episode means. The auto_next setting
+   (signed-in, settings page) is finally consumed: explicitly off means
+   stay on the ended frame; guest/unknown keeps the old behaviour of
+   rolling on — but now through the 5-second countdown, and only when a
+   next episode actually exists. The peek mirrors stepEpisode's own
+   lookup exactly (play-response sibling first, then the detail page's
+   episode list — stepAnimeEpisode is a pure lookup, no side effects),
+   so the countdown can never promise an episode that is not there. */
+function peekNextEpisode() {
+  const sib = player.sibling(1);
+  if (sib) return sib.ep;
+  return stepAnimeEpisode(1, activeCtx)?.ep || null;
+}
+
+function onEpisodeEnded() {
+  if (auth.getUser()?.settings?.auto_next === false) {
+    player.notify("Auto next is off.");
+    return;
+  }
+  const next = peekNextEpisode();
+  if (!next) {
+    // No next episode: the old behaviour, "This is the last episode."
+    stepEpisode(1);
+    return;
+  }
+  const no = next.number ?? "";
+  const named = next.title && next.title !== `Episode ${no}` && next.title !== String(no);
+  player.showAutoNextCountdown(
+    `Episode ${no}${named ? " · " + next.title : ""}`,
+    () => stepEpisode(1)
+  );
+}
 
 let activeCtx = null;
 
@@ -859,7 +926,7 @@ async function searchView(q) {
   const grid = el("div", { class: "grid" });
   view.append(grid);
   if (!items.length) grid.append(el("div", { class: "empty" }, "No results."));
-  items.forEach((it) => grid.append(card(it)));
+  grid.append(...items.map(card));
 }
 
 /* ------------------------------ my list ------------------------------ */
@@ -944,17 +1011,19 @@ async function myListView() {
         )
       );
     }
-    resp.items.forEach((it) => {
-      const c = card(it);
-      const g = grownById.get(it.id);
-      if (g) {
-        // The dot sits on the poster corner, over the art, so it reads at a
-        // glance without changing the card's text rows.
-        c.classList.add("has-new");
-        c.querySelector(".art")?.append(el("span", { class: "new-ep-dot" }, `+${g.grownBy} new`));
-      }
-      grid.append(c);
-    });
+    grid.append(
+      ...resp.items.map((it) => {
+        const c = card(it);
+        const g = grownById.get(it.id);
+        if (g) {
+          // The dot sits on the poster corner, over the art, so it reads at a
+          // glance without changing the card's text rows.
+          c.classList.add("has-new");
+          c.querySelector(".art")?.append(el("span", { class: "new-ep-dot" }, `+${g.grownBy} new`));
+        }
+        return c;
+      })
+    );
 
     clear(pager);
     if (resp.hasMore) {
@@ -988,6 +1057,10 @@ function historyView() {
 
   const wrap = el("div", { class: "cw-wrap" });
   const list = el("div", { class: "cw-list" });
+  // Round 22 item 5: watch stats above the history list, computed from
+  // the same stored progress. Built once per visit; the empty-history
+  // state below already explains itself, so no stats block then.
+  const stats = rows.length ? statsSection() : null;
 
   function paint() {
     clear(view);
@@ -1010,7 +1083,7 @@ function historyView() {
       )
     );
     view.append(wrap);
-    wrap.replaceChildren(head, list);
+    wrap.replaceChildren(...[head, stats, list].filter(Boolean));
 
     if (!rows.length) {
       list.append(
@@ -1025,6 +1098,7 @@ function historyView() {
       return;
     }
 
+    const frag = document.createDocumentFragment();
     for (const entry of rows) {
       const done = entry.time >= entry.duration - 15;
       const pct = Math.min(100, Math.round(((entry.time || 0) / entry.duration) * 100));
@@ -1046,12 +1120,7 @@ function historyView() {
           epTitle: entry.epTitle,
           track: entry.track,
         });
-      const remove = el("button", {
-        class: "hist-remove",
-        type: "button",
-        title: "Remove from history",
-        html: icon("trash", 16),
-      });
+      const remove = histRemoveTemplate().cloneNode(true);
       remove.onclick = (e) => {
         e.stopPropagation();
         store.clearProgress(entry.episodeId);
@@ -1090,11 +1159,28 @@ function historyView() {
         done ? el("span", { class: "hist-done" }, "Watched") : null,
         remove
       );
-      list.append(rowEl);
+      frag.append(rowEl);
     }
+    list.append(frag);
   }
 
   paint();
+}
+
+/* The remove glyph is identical on every history row; parse it once and
+   clone, instead of innerHTML-parsing the same SVG for every episode
+   ever watched. */
+let histRemoveTpl = null;
+function histRemoveTemplate() {
+  if (!histRemoveTpl) {
+    histRemoveTpl = el("button", {
+      class: "hist-remove",
+      type: "button",
+      title: "Remove from history",
+      html: icon("trash", 16),
+    });
+  }
+  return histRemoveTpl;
 }
 
 /* ------------------------------ genres ------------------------------ */
@@ -1231,6 +1317,11 @@ async function runRoute(gen) {
       // flipped while the page was loading.
       const a = currentAnime();
       if (a) applyAnimeAccent(a);
+      // The detail page is where Play lives: warm the 624 KB hls.js
+      // fetch+parse in idle time so the first open() does not pay it.
+      // Fire-and-forget and idempotent (player.js); no visual change.
+      if (window.requestIdleCallback) requestIdleCallback(() => prefetchHls(), { timeout: 3000 });
+      else setTimeout(prefetchHls, 1000);
       return;
     }
     if (parts[0] === "search") return await searchView(params.get("q") || "");
@@ -1378,7 +1469,7 @@ searchBox.addEventListener("input", () => {
           el(
             "div",
             { class: "s", onclick: () => { suggestBox.hidden = true; searchBox.value = ""; location.hash = `#/anime/${it.id}`; } },
-            el("img", { src: api.assetUrl(it.poster) }),
+            el("img", { src: api.assetUrl(it.poster), decoding: "async", alt: "" }),
             el("div", {}, el("div", {}, it.title), el("small", {}, [it.type, it.sub ? `${it.sub} sub` : null].filter(Boolean).join(" · ")))
           )
         )

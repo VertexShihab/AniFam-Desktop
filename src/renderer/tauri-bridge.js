@@ -170,9 +170,11 @@
       return invoke('open_external', { url: url });
     },
     // Round 15: Chromecast sender. Discovery returns the devices on the
-    // local network; play hands the TV the upstream stream URL (the TV
-    // fetches it itself — see cast.rs for why header-gated streams may
-    // fail there). Rejects when no device answers or the TV refuses.
+    // local network; play casts the upstream stream URL — since round 22
+    // the backend hands the TV a token-gated LAN relay URL for it, so
+    // header-gated streams fetch with the stored headers (see relay.rs;
+    // bare URL fallback if the relay cannot start). Rejects when no
+    // device answers or the TV refuses.
     castDiscover: function (timeoutSecs) {
       return invoke('cast_discover', { timeoutSecs: timeoutSecs || 5 });
     },

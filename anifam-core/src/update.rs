@@ -12,6 +12,7 @@ use serde::Serialize;
 use std::cmp::Ordering;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Duration;
 
 /// The public releases API for this repo. `/releases/latest` returns the
@@ -173,12 +174,38 @@ pub fn parse_release(json: &serde_json::Value) -> Option<ReleaseInfo> {
 /// Ask the public GitHub releases API for the latest release. The caller
 /// decides what to do with the result; a transport failure, a non-2xx
 /// status, or an unexpected payload is an error, never an update.
+/// Shared clients, built once: constructing a reqwest client loads the
+/// native TLS root store, and the check fires on every boot. The build
+/// result is cached too, so a build failure keeps reporting the same
+/// error instead of panicking. `Client` clones share the pool.
+fn check_client() -> Result<reqwest::blocking::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(UPDATE_CHECK_TIMEOUT)
+                .user_agent("AniFam")
+                .build()
+                .map_err(|e| format!("update client: {e}"))
+        })
+        .clone()
+}
+
+fn download_client() -> Result<reqwest::blocking::Client, String> {
+    static CLIENT: OnceLock<Result<reqwest::blocking::Client, String>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(300))
+                .user_agent("AniFam")
+                .build()
+                .map_err(|e| format!("update client: {e}"))
+        })
+        .clone()
+}
+
 pub fn check_latest() -> Result<ReleaseInfo, String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(UPDATE_CHECK_TIMEOUT)
-        .user_agent("AniFam")
-        .build()
-        .map_err(|e| format!("update client: {e}"))?;
+    let client = check_client()?;
     let resp = client
         .get(RELEASES_LATEST_URL)
         .send()
@@ -196,19 +223,18 @@ pub fn check_latest() -> Result<ReleaseInfo, String> {
 }
 
 /// Stream a release asset to `dest`, calling `on_progress` with
-/// `(downloaded_bytes, total_bytes_or_None)` after each chunk so the UI
-/// can show a progress bar. A failed or partial download leaves no file
-/// behind (the partial file is removed).
+/// `(downloaded_bytes, total_bytes_or_None)` as bytes land so the UI can
+/// show a progress bar — throttled to one call per 256 KiB (plus the
+/// final total, always), because the caller turns each call into a
+/// Tauri event to the renderer and an 8 KiB cadence meant hundreds of
+/// events for one installer. A failed or partial download leaves no
+/// file behind (the partial file is removed).
 pub fn download_asset<F: FnMut(u64, Option<u64>)>(
     url: &str,
     dest: &Path,
     mut on_progress: F,
 ) -> Result<PathBuf, String> {
-    let client = reqwest::blocking::Client::builder()
-        .timeout(Duration::from_secs(300))
-        .user_agent("AniFam")
-        .build()
-        .map_err(|e| format!("update client: {e}"))?;
+    let client = download_client()?;
     let mut resp = client
         .get(url)
         .send()
@@ -219,8 +245,9 @@ pub fn download_asset<F: FnMut(u64, Option<u64>)>(
     let total = resp.content_length();
     let mut file = std::fs::File::create(dest)
         .map_err(|e| format!("update download failed: cannot write file: {e}"))?;
-    let mut buf = [0u8; 8192];
+    let mut buf = [0u8; 65536];
     let mut done: u64 = 0;
+    let mut reported: u64 = 0;
     loop {
         use std::io::Read;
         match resp.read(&mut buf) {
@@ -231,13 +258,21 @@ pub fn download_asset<F: FnMut(u64, Option<u64>)>(
                     return Err("update download failed: cannot write file".to_string());
                 }
                 done += n as u64;
-                on_progress(done, total);
+                if done - reported >= 256 * 1024 || Some(done) == total {
+                    reported = done;
+                    on_progress(done, total);
+                }
             }
             Err(e) => {
                 let _ = std::fs::remove_file(dest);
                 return Err(format!("update download failed: {e}"));
             }
         }
+    }
+    // Final state always reported (unknown-total downloads end here);
+    // a zero-byte asset reports nothing, as before.
+    if reported != done {
+        on_progress(done, total);
     }
     Ok(dest.to_path_buf())
 }

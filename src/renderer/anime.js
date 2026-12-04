@@ -149,16 +149,21 @@ function hero(anime) {
 
   /* actions */
   const firstEp = current.episodes[0];
+  // The label names what a press will actually do — resume the episode
+  // left unfinished, start the next one after a finished episode, or
+  // plain Play from episode 1 — instead of always saying "Play" while
+  // quietly starting over. The target is recomputed on click, so marking
+  // an episode watched from its kebab menu is honoured even though the
+  // label was painted when the page loaded.
   const playBtn = el(
     "button",
     { class: "an-cta primary", disabled: !firstEp },
     el("span", { class: "cta-ico", html: icon("play", 18) }),
-    "Play"
+    playTarget(anime.id).label
   );
   playBtn.onclick = () => {
-    const resume = resumeEntry(anime.id);
-    if (resume) playEpisode(resume, resume.track);
-    else playEpisode(firstEp);
+    const target = playTarget(anime.id);
+    if (target.ep) playEpisode(target.ep, target.track);
   };
 
   const dlBtn = el(
@@ -220,17 +225,68 @@ function hero(anime) {
     el(
       "div",
       { class: "an-hero-body" },
-      el("div", { class: "an-poster-wrap" }, img(api.assetUrl(anime.poster), anime.title, "an-poster")),
+      el("div", { class: "an-poster-wrap" }, img(api.assetUrl(anime.poster), anime.title, "an-poster", { loading: "eager", fetchpriority: "high" })),
       info
     )
   );
 }
 
-function resumeEntry(animeId) {
-  const prog = store.animeProgress(animeId);
-  if (!prog) return null;
-  const ep = current.episodes.find((e) => e.id === prog.episodeId) || null;
-  return ep;
+/* What the hero Play button should start, from the saved progress.
+   The old resumeEntry() read prog.episodeId off store.animeProgress(),
+   but a stored progress entry never carries its episode id — it is the
+   storage key — so the lookup always missed and Play always fell back
+   to episode 1 (animeProgress folds the id back in now; this reads the
+   whole per-anime set because the finished case needs every episode).
+   The anchor is the most recently saved progress among episodes still
+   listed, and the same thresholds the player and Continue Watching use
+   decide what it means: left unfinished (time > 5, more than 15s from
+   the end) resumes that episode at its saved position — the player
+   does the seek on load — in the track it was left in; barely started
+   restarts that episode; finished (including the mark-watched 1s/1s
+   sentinel) moves to the next episode that is not finished, wrapping
+   to earlier skipped episodes, and to episode 1 when the whole series
+   is finished, so Play always starts something watchable. No progress
+   at all is plain episode 1, as before. */
+function playTarget(animeId) {
+  const eps = current.episodes;
+  const first = eps[0] || null;
+  if (!first) return { ep: null, track: undefined, label: "Play" };
+
+  const byEp = new Map();
+  for (const [id, prog] of Object.entries(store.allProgress())) {
+    if (prog && prog.animeId === animeId) byEp.set(String(id), prog);
+  }
+  const progOf = (ep) => byEp.get(String(ep.id)) || null;
+  const resumable = (p) => !!p && p.duration > 0 && p.time > 5 && p.time < p.duration - 15;
+  const finished = (p) => !!p && p.duration > 0 && p.time >= p.duration - 15;
+  const make = (ep, prog, resume) => {
+    // Carry the track the show was left in, unless this episode does
+    // not have it — then playEpisode's own sub/dub default decides.
+    let track = prog?.track;
+    if (track === "dub" && !ep.has_dub) track = undefined;
+    if (track === "sub" && ep.has_sub === false) track = undefined;
+    return {
+      ep,
+      track,
+      label: resume ? `Resume Ep ${ep.number}` : ep === first ? "Play" : `Play Ep ${ep.number}`,
+    };
+  };
+
+  let anchor = null;
+  eps.forEach((ep, i) => {
+    const prog = progOf(ep);
+    if (prog && (!anchor || (prog.ts || 0) >= (anchor.prog.ts || 0))) anchor = { ep, prog, i };
+  });
+  if (!anchor) return make(first, null, false);
+  if (resumable(anchor.prog)) return make(anchor.ep, anchor.prog, true);
+  if (!finished(anchor.prog)) return make(anchor.ep, anchor.prog, false);
+
+  for (let k = 1; k <= eps.length; k++) {
+    const ep = eps[(anchor.i + k) % eps.length];
+    const prog = progOf(ep);
+    if (!finished(prog)) return make(ep, prog || anchor.prog, resumable(prog));
+  }
+  return make(first, anchor.prog, false);
 }
 
 /* --------------------------------- rating -------------------------------- */
@@ -374,10 +430,21 @@ function episodeRanges(episodes) {
 
 const RANGE_KEY = (animeId) => `anifam.eprange.${animeId}`;
 
+/* Round 22, item 4: episode order is a global preference, not per anime —
+   someone who reads a long series newest-first wants that everywhere.
+   "asc" (oldest first) is the default and the order the API returns. */
+const SORT_KEY = "anifam.ep-sort";
+
 function episodesSection(anime) {
   const episodes = current.episodes;
   const wrap = el("section", { class: "an-section" });
   let query = "";
+  let sortDesc = false;
+  try {
+    sortDesc = localStorage.getItem(SORT_KEY) === "desc";
+  } catch {
+    /* storage unavailable: oldest first */
+  }
 
   // Last chosen range, remembered per anime; falls back to 1-99 when the
   // saved range no longer exists (episode list changed).
@@ -429,11 +496,68 @@ function episodesSection(anime) {
         range = r;
         localStorage.setItem(RANGE_KEY(anime.id), String(r.start));
         rangeLabel.textContent = r.label;
+        paintRangeDownload();
         paint();
       };
       menu.append(item);
     }
     openAt(menu, rangeBtn, { width: 168 });
+  }
+
+  /* Round 22, item 4: reverse-sort toggle. The title names what a press
+     gives you; aria-pressed carries the current state (pressed = newest
+     first). Reversing repaints the same list at the same height, so the
+     page does not jump — the same repaint a range switch already does. */
+  const sortBtn = el("button", {
+    class: "an-icon-btn ep-sort-btn",
+    type: "button",
+    html: icon("sort", 18),
+  });
+  function paintSort() {
+    sortBtn.classList.toggle("on", sortDesc);
+    sortBtn.setAttribute("aria-pressed", String(sortDesc));
+    sortBtn.title = sortDesc ? "Oldest first" : "Newest first";
+    sortBtn.setAttribute("aria-label", sortBtn.title);
+  }
+  sortBtn.onclick = () => {
+    sortDesc = !sortDesc;
+    try {
+      localStorage.setItem(SORT_KEY, sortDesc ? "desc" : "asc");
+    } catch {
+      /* the toggle still works for this visit */
+    }
+    paintSort();
+    paint();
+  };
+  paintSort();
+
+  /* Round 22, item 6: batch-download just the current range, through the
+     same checklist the hero Download button opens for every episode.
+     Always the range, even while searching — predictable beats clever
+     here, and the title says exactly which episodes it means. Hidden
+     when there is a single range, where it would only duplicate the
+     hero button. */
+  const rangeDlBtn =
+    ranges.length > 1
+      ? el(
+          "button",
+          { class: "an-range-dl-btn", type: "button" },
+          el("span", { class: "an-range-dl-ico", html: icon("download", 16) }),
+          "Download range"
+        )
+      : null;
+  function paintRangeDownload() {
+    if (!rangeDlBtn || !range) return;
+    rangeDlBtn.title = `Download episodes ${range.label}`;
+    rangeDlBtn.setAttribute("aria-label", rangeDlBtn.title);
+  }
+  if (rangeDlBtn) {
+    rangeDlBtn.onclick = () => {
+      if (!range) return;
+      const inRange = episodes.filter((e) => e.number >= range.start && e.number <= range.end);
+      if (inRange.length) openDownloadPicker(inRange, anime);
+    };
+    paintRangeDownload();
   }
 
   const body = el("div", { class: "an-eps" });
@@ -445,7 +569,9 @@ function episodesSection(anime) {
       el("div", { class: "an-sec-title" }, el("h2", {}, "Episodes"), el("span", { class: "an-count" }, `${episodes.length} episodes`)),
       el("span", { class: "grow" }),
       el("div", { class: "an-search-wrap" }, el("span", { class: "an-search-ico", html: icon("search", 16) }), search),
-      rangeBtn
+      sortBtn,
+      rangeBtn,
+      rangeDlBtn
     ),
     body
   );
@@ -454,21 +580,43 @@ function episodesSection(anime) {
     clear(body);
     // Search still spans every episode, as before — the range only pages
     // the unfiltered list. Clearing the search returns to the range.
+    // Newest-first reverses whichever list that produced, in place of
+    // re-sorting: the API order is episode order.
     const list = query
       ? episodes.filter(
           (e) => String(e.number).includes(query) || (e.title || "").toLowerCase().includes(query)
         )
       : episodes.filter((e) => !range || (e.number >= range.start && e.number <= range.end));
+    if (sortDesc) list.reverse();
 
     if (!list.length) {
       body.append(empty(episodes.length ? "No episode matches that search." : "No episodes are listed yet."));
       return;
     }
-    for (const e of list) body.append(episodeNode(e, anime, paint));
+    // One connected append for the whole list: appending row by row to a
+    // live grid makes the browser re-run style/layout bookkeeping (and
+    // the page-enter observer) for every row of a 99-episode range.
+    const frag = document.createDocumentFragment();
+    for (const e of list) frag.append(episodeNode(e, anime, paint));
+    body.append(frag);
   }
 
   paint();
   return wrap;
+}
+
+/* The kebab and play glyphs are identical on every episode row; parse
+   each SVG once and clone it, instead of innerHTML-parsing both for
+   every row of a 99-episode range (and again on every search keystroke). */
+let epIconTemplates = null;
+function episodeIconTemplates() {
+  if (!epIconTemplates) {
+    epIconTemplates = {
+      kebab: el("button", { class: "eprow-kebab", type: "button", title: "More options", html: icon("more", 16) }),
+      play: el("span", { class: "eprow-play", html: icon("play", 18) }),
+    };
+  }
+  return epIconTemplates;
 }
 
 /* Two-column compact rows (new style): small square thumb, bold
@@ -527,12 +675,7 @@ function episodeNode(e, anime, refresh) {
     openAt(menu, anchor, { width: 220 });
   }
 
-  const kebab = el("button", {
-    class: "eprow-kebab",
-    type: "button",
-    title: "More options",
-    html: icon("more", 16),
-  });
+  const kebab = episodeIconTemplates().kebab.cloneNode(true);
   kebab.onclick = (ev) => {
     ev.stopPropagation();
     openEpisodeMenu(kebab);
@@ -556,7 +699,7 @@ function episodeNode(e, anime, refresh) {
     },
   });
   node.append(
-    el("div", { class: "eprow-thumb" }, el("img", { src: thumb, loading: "lazy", alt: "" })),
+    el("div", { class: "eprow-thumb" }, el("img", { src: thumb, loading: "lazy", decoding: "async", alt: "" })),
     el(
       "div",
       { class: "eprow-body" },
@@ -573,7 +716,7 @@ function episodeNode(e, anime, refresh) {
         : null
     ),
     kebab,
-    el("span", { class: "eprow-play", html: icon("play", 18) })
+    episodeIconTemplates().play.cloneNode(true)
   );
   // Native append() stringifies a null child as the text "null" — the
   // el() helper skips nulls, but this is a direct append, so only append

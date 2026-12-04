@@ -599,14 +599,6 @@
   background: var(--bg-2); border: 1px solid var(--line);
   border-radius: var(--r); box-shadow: var(--shadow-lg);
 }
-.pop-item {
-  display: block; width: 100%; text-align: left;
-  padding: 9px 12px; background: none; border: 0;
-  border-radius: var(--r-sm); cursor: pointer; font-size: 13px;
-}
-.pop-item:hover { background: var(--raised); }
-.pop-item.on { color: var(--accent-soft); font-weight: 600; }
-.pop-item.danger { color: var(--danger); }
 
 /* -------------------------------- downloads -------------------------------- */
 

@@ -22,13 +22,14 @@ pub mod headers;
 pub mod models;
 pub mod palette;
 pub mod proxy;
+pub mod relay;
 pub mod update;
 
 pub use api::{api_request, ApiFile, ApiForm, ApiRequest, ApiResponse};
 pub use auth::{callback_from, callback_in_argv, AuthResult};
 pub use downloads::{
     downloads_root, list_local, pick_variant, relink, remove_local, run_grab, start_server,
-    sweep_orphans, DownloadJob, ProgressEvent,
+    sweep_orphans, DownloadGate, DownloadJob, ProgressEvent, MAX_CONCURRENT_GRABS,
 };
 pub use headers::MediaHeaders;
 pub use models::{Entry, Grant, SubtitleEntry};

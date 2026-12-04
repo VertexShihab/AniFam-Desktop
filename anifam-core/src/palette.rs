@@ -58,6 +58,12 @@ pub fn poster_palette(url: &str) -> Result<Palette, String> {
     if !status.is_success() {
         return Err(format!("poster fetch failed: HTTP {status}"));
     }
+    // Reject an oversized poster from its Content-Length before
+    // downloading the whole body into memory; the length check after
+    // the read stays for servers that do not declare one.
+    if resp.content_length().is_some_and(|len| len > MAX_BYTES) {
+        return Err("poster too large".to_string());
+    }
     let bytes = resp
         .bytes()
         .map_err(|e| format!("poster read failed: {e}"))?;

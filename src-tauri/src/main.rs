@@ -23,10 +23,11 @@ use anifam_core::api::{ApiRequest, ApiResponse};
 use anifam_core::auth::{callback_from, callback_in_argv, AuthResult};
 use anifam_core::cast::{CastDeviceInfo, CastSession};
 use anifam_core::downloads::{
-    downloads_root, list_local, remove_local, run_grab, start_server, sweep_orphans, PauseControl,
-    ProgressEvent,
+    downloads_root, list_local, remove_local, run_grab, start_server, sweep_orphans, DownloadGate,
+    PauseControl, ProgressEvent, MAX_CONCURRENT_GRABS,
 };
 use anifam_core::headers::MediaHeaders;
+use anifam_core::relay::CastRelay;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -45,13 +46,21 @@ const AUTH_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 /// direct playback.
 struct ProxyBase(String);
 
-/// The live Chromecast session, if any. `Arc` so the async cast commands
-/// can move it into `spawn_blocking` (see `api_request`); dropping the
-/// session ends the cast (the worker stops the receiver app on its way
-/// out). Locking is brief except across a connect + load, which is a
+/// The live Chromecast session and its LAN relay, if any (round 22,
+/// item 1). `Arc` so the async cast commands can move it into
+/// `spawn_blocking` (see `api_request`); dropping the session ends the
+/// cast (the worker stops the receiver app on its way out) and dropping
+/// the relay closes its LAN listener — the relay exists only while
+/// casting. Locking is brief except across a connect + load, which is a
 /// foreground user action.
+#[derive(Default)]
+struct CastInner {
+    session: Option<CastSession>,
+    relay: Option<CastRelay>,
+}
+
 #[derive(Clone, Default)]
-struct CastState(Arc<Mutex<Option<CastSession>>>);
+struct CastState(Arc<Mutex<CastInner>>);
 
 /// The shared per-host header map. The SAME `Arc` is handed to the proxy
 /// at startup and updated by `set_media_headers` as playback sources
@@ -70,11 +79,14 @@ struct PendingAuth(Mutex<Option<oneshot::Sender<AuthOutcome>>>);
 /// Offline-download state, created in `setup` once the app-data dir is
 /// known. The download file server is started lazily by the first
 /// `dl_list` call and its port kept here; `running` tracks in-flight grab
-/// ids; `cancelled` is the set `run_grab` polls between segment jobs;
+/// ids (queued ones included, so pause/remove work while queued);
+/// `cancelled` is the set `run_grab` polls between segment jobs;
 /// `paused` is the shared pause control (round 15, item 7) — one control
-/// for every grab, keyed by download id — and `last_progress` keeps the
-/// latest progress event per id so a pause/resume can re-emit it with
-/// the new state immediately instead of waiting for the next segment.
+/// for every grab, keyed by download id — `gate` caps concurrent grabs
+/// at [`MAX_CONCURRENT_GRABS`] with a FIFO queue (round 22, item
+/// 6-engine), and `last_progress` keeps the latest progress event per id
+/// so a pause/resume can re-emit it with the new state immediately
+/// instead of waiting for the next segment.
 struct DownloadsState {
     root: PathBuf,
     port: Mutex<Option<u16>>,
@@ -82,6 +94,7 @@ struct DownloadsState {
     running: Mutex<HashSet<String>>,
     cancelled: Arc<Mutex<HashSet<String>>>,
     paused: Arc<PauseControl>,
+    gate: Arc<DownloadGate>,
     last_progress: Mutex<HashMap<String, ProgressEvent>>,
 }
 
@@ -197,8 +210,13 @@ fn js_truthy(v: Option<&serde_json::Value>) -> bool {
 #[tauri::command]
 async fn api_request(request: tauri::ipc::Request<'_>) -> Result<ApiResponse, String> {
     let req: ApiRequest = match request.body() {
-        tauri::ipc::InvokeBody::Json(value) => serde_json::from_value(value.clone())
-            .map_err(|e| format!("invalid api_request payload: {e}"))?,
+        // Deserialize from the borrowed Value: from_value(value.clone())
+        // deep-copied the whole payload first (megabytes on an avatar
+        // upload) only to consume the copy.
+        tauri::ipc::InvokeBody::Json(value) => {
+            <ApiRequest as serde::Deserialize>::deserialize(value)
+                .map_err(|e| format!("invalid api_request payload: {e}"))?
+        }
         tauri::ipc::InvokeBody::Raw(_) => {
             return Err("api_request expects a JSON payload".to_string());
         }
@@ -270,12 +288,23 @@ async fn cast_discover(timeout_secs: u64) -> Result<Vec<CastDeviceInfo>, String>
 /// Cast the currently-playing stream to a discovered device
 /// (`cast_play`). Connects on first use (launching the Default Media
 /// Receiver) and reuses the session when already connected to the same
-/// device; switching devices drops the old session first. `position` is
-/// where local playback had reached, so the TV resumes from there.
-/// Resolves with the device name once the TV has accepted the load.
+/// device; switching devices drops the old session (and its relay)
+/// first. `position` is where local playback had reached, so the TV
+/// resumes from there. Resolves with the device name once the TV has
+/// accepted the load.
+///
+/// Round 22, item 1: the TV is handed a LAN relay URL (see
+/// `anifam-core/src/relay.rs`) so header-gated CDNs see the stored
+/// per-host headers — the player registers them in [`SharedHeaders`]
+/// before casting. The relay starts here, is reused across episodes on
+/// the same device, and stops in `cast_stop` / on device switch. If it
+/// cannot start, the bare `url` is cast instead (the pre-relay
+/// behaviour) and the reason is logged — casting must not regress
+/// because the relay could not come up.
 #[tauri::command]
 async fn cast_play(
     state: State<'_, CastState>,
+    headers: State<'_, SharedHeaders>,
     device: CastDeviceInfo,
     url: String,
     title: String,
@@ -283,22 +312,43 @@ async fn cast_play(
     position: f64,
 ) -> Result<String, String> {
     let cast = state.0.clone();
+    let headers = Arc::clone(&headers.0);
     tokio::task::spawn_blocking(move || {
         let mut guard = cast
             .lock()
             .map_err(|_| "cast state is poisoned".to_string())?;
         let same_device = guard
+            .session
             .as_ref()
             .is_some_and(|session| session.device().ip == device.ip);
         if !same_device {
-            *guard = None;
+            if let Some(relay) = guard.relay.take() {
+                relay.stop();
+            }
+            guard.session = None;
             let session = CastSession::connect(device.clone())?;
-            *guard = Some(session);
+            guard.session = Some(session);
         }
+        if guard.relay.is_none() {
+            match CastRelay::start(headers, &device.ip) {
+                Ok(relay) => {
+                    println!("[anifam-cast] LAN relay listening on {}", relay.base());
+                    guard.relay = Some(relay);
+                }
+                Err(e) => {
+                    eprintln!("[anifam-cast] LAN relay unavailable, casting the bare URL: {e}");
+                }
+            }
+        }
+        let load_url = match &guard.relay {
+            Some(relay) => relay.url_for(&url),
+            None => url.clone(),
+        };
         let session = guard
+            .session
             .as_ref()
             .ok_or_else(|| "cast session ended".to_string())?;
-        session.load(&url, &title, &subtitle, position)?;
+        session.load(&load_url, &title, &subtitle, position)?;
         Ok(device.name.clone())
     })
     .await
@@ -314,6 +364,7 @@ async fn cast_pause(state: State<'_, CastState>) -> Result<(), String> {
             .lock()
             .map_err(|_| "cast state is poisoned".to_string())?;
         guard
+            .session
             .as_ref()
             .ok_or_else(|| "not casting".to_string())?
             .pause()
@@ -331,6 +382,7 @@ async fn cast_resume(state: State<'_, CastState>) -> Result<(), String> {
             .lock()
             .map_err(|_| "cast state is poisoned".to_string())?;
         guard
+            .session
             .as_ref()
             .ok_or_else(|| "not casting".to_string())?
             .resume()
@@ -339,9 +391,11 @@ async fn cast_resume(state: State<'_, CastState>) -> Result<(), String> {
     .map_err(|e| format!("cast_resume task failed: {e}"))?
 }
 
-/// Stop casting (`cast_stop`): stops playback on the TV and drops the
-/// session, which stops the receiver app. Idempotent — stopping when not
-/// casting is a no-op, so player teardown can call it unconditionally.
+/// Stop casting (`cast_stop`): stops playback on the TV, drops the
+/// session (which stops the receiver app), and stops the LAN relay so
+/// its listener leaves the network with the cast. Idempotent — stopping
+/// when not casting is a no-op, so player teardown can call it
+/// unconditionally.
 #[tauri::command]
 async fn cast_stop(state: State<'_, CastState>) -> Result<(), String> {
     let cast = state.0.clone();
@@ -349,8 +403,11 @@ async fn cast_stop(state: State<'_, CastState>) -> Result<(), String> {
         let mut guard = cast
             .lock()
             .map_err(|_| "cast state is poisoned".to_string())?;
-        if let Some(session) = guard.take() {
+        if let Some(session) = guard.session.take() {
             let _ = session.stop();
+        }
+        if let Some(relay) = guard.relay.take() {
+            relay.stop();
         }
         Ok(())
     })
@@ -371,8 +428,11 @@ struct CastStatus {
 fn cast_status(state: State<'_, CastState>) -> CastStatus {
     match state.0.lock() {
         Ok(guard) => CastStatus {
-            active: guard.is_some(),
-            device: guard.as_ref().map(|session| session.device().name.clone()),
+            active: guard.session.is_some(),
+            device: guard
+                .session
+                .as_ref()
+                .map(|session| session.device().name.clone()),
         },
         Err(_) => CastStatus {
             active: false,
@@ -437,6 +497,13 @@ fn dl_list(state: State<'_, DownloadsState>) -> DlListResult {
 /// immediately while the grab continues on a background thread; progress
 /// and completion arrive as `dl:progress` / `dl:done` / `dl:error` events,
 /// mirroring the Electron handler.
+///
+/// Round 22, item 6-engine: the thread first takes a permit from the
+/// download gate (at most [`MAX_CONCURRENT_GRABS`] grabs at once, FIFO
+/// queue). A grab that has to wait reports `dl:progress` with state
+/// `"queued"` (or `"paused"` if it was paused while waiting) and stays
+/// in the running set, so pause/resume/remove all work while queued;
+/// cancelling while queued aborts before `run_grab` ever starts.
 #[tauri::command]
 fn dl_start(
     app: AppHandle,
@@ -475,16 +542,42 @@ fn dl_start(
     let root = state.root.clone();
     let cancelled = Arc::clone(&state.cancelled);
     let paused = Arc::clone(&state.paused);
+    let gate = Arc::clone(&state.gate);
     let thread_id = id.clone();
     std::thread::spawn(move || {
-        let result = run_grab(&root, &grant, &meta, &cancelled, &paused, &|event| {
+        // One progress sink for the queued event and the grab itself, so
+        // `last_progress` (pause/resume restatements) sees both.
+        let emit_progress = |event: ProgressEvent| {
             if let Some(dl) = app.try_state::<DownloadsState>() {
                 if let Ok(mut last) = dl.last_progress.lock() {
                     last.insert(event.id.clone(), event.clone());
                 }
             }
             let _ = app.emit("dl:progress", event);
-        });
+        };
+        let result = match gate.acquire(&thread_id, &cancelled, || {
+            emit_progress(ProgressEvent {
+                id: thread_id.clone(),
+                // A pause that landed before the queue did must not be
+                // overwritten back to "queued" (same care as run_grab's
+                // first progress event).
+                state: if paused.is_paused(&thread_id) {
+                    "paused".to_string()
+                } else {
+                    "queued".to_string()
+                },
+                done: 0,
+                total: 0,
+                bytes: 0,
+            });
+        }) {
+            // The permit is held for exactly the grab and released on
+            // drop — done, error, and cancel alike — waking the queue.
+            Some(_permit) => run_grab(&root, &grant, &meta, &cancelled, &paused, &emit_progress),
+            // Cancelled while queued: never ran, nothing to clean up
+            // beyond the shared cancelled path below.
+            None => Err("cancelled".to_string()),
+        };
         if let Some(dl) = app.try_state::<DownloadsState>() {
             if let Ok(mut running) = dl.running.lock() {
                 running.remove(&thread_id);
@@ -581,6 +674,9 @@ fn dl_remove(state: State<'_, DownloadsState>, id: String) -> DlOk {
     // Unpause so a worker blocked in wait_while_paused wakes and sees
     // the cancel instead of sleeping through it (round 15, item 7).
     state.paused.resume(&id);
+    // Wake the download gate so a grab cancelled while queued aborts
+    // now instead of at its next timed wait (round 22, item 6-engine).
+    state.gate.wake();
     if let Ok(mut running) = state.running.lock() {
         running.remove(&id);
     }
@@ -912,6 +1008,7 @@ fn main() {
                 running: Mutex::new(HashSet::new()),
                 cancelled: Arc::new(Mutex::new(HashSet::new())),
                 paused: Arc::new(PauseControl::new()),
+                gate: Arc::new(DownloadGate::new(MAX_CONCURRENT_GRABS)),
                 last_progress: Mutex::new(HashMap::new()),
             });
 

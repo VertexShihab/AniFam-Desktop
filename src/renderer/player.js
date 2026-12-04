@@ -1,4 +1,5 @@
-import { play as apiPlay } from "./api.js";
+import { assetUrl, play as apiPlay } from "./api.js";
+import { samplePoster } from "./accent.js";
 import { el } from "./dom.js";
 import { openDownloadOptions } from "./downloads.js";
 import { icon } from "./icons.js";
@@ -88,6 +89,7 @@ const KEYS_GUIDE = () =>
       ["A", "Aspect ratio"],
       ["+ −", "Speed up · down"],
       ["C", "Subtitles"],
+      ["G / H", "Subtitle delay −/+ 50ms"],
       ["N / P", "Next · previous episode"],
       ["F", "Fullscreen"],
       ["I", "Picture-in-picture"],
@@ -126,6 +128,36 @@ function savePrefs(patch) {
   }
 }
 
+/* Round 22: the same reduce-motion test app.js runs (its copy is not
+   exported). Ambient colour changes snap instead of easing, and the
+   countdown bar does not drain, when either switch is on. */
+function reduceMotionOn() {
+  return (
+    document.body.classList.contains("reduce-motion") ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+/* Subtitle delay (item 7): VLC's G/H step and cap. The offset is kept per
+   anime, because a badly synced release is badly synced for every episode
+   of that show and fine for the next one. */
+const SUB_DELAY_STEP = 50;
+const SUB_DELAY_CAP = 30000;
+const subDelayKey = (animeId) => `anifam.subdelay.${animeId}`;
+
+function storedSubDelay(animeId) {
+  if (animeId == null) return 0;
+  try {
+    const ms = Number(localStorage.getItem(subDelayKey(animeId)));
+    return isFinite(ms) ? Math.max(-SUB_DELAY_CAP, Math.min(SUB_DELAY_CAP, Math.round(ms))) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/* Auto-next countdown (item 3): five seconds to change your mind. */
+const NEXT_COUNTDOWN_MS = 5000;
+
 /* The play response is what both the prefetch and the Next button need, and it
    is one signed URL with a short life, so a single entry is all that is kept.
    Prefetching the episode after this one turns Next from a round trip into a
@@ -144,7 +176,9 @@ async function fetchPlay(epId, track) {
 }
 
 // hls.js is 600 kB of parser that only the player ever uses, so it is fetched
-// the first time an episode is opened instead of on every app start.
+// the first time an episode is opened instead of on every app start. open()
+// kicks the fetch off before the play response is awaited, so the download
+// and parse overlap that round trip instead of queuing behind it.
 let hlsReady = null;
 function loadHls() {
   if (!hlsReady) {
@@ -160,6 +194,12 @@ function loadHls() {
     });
   }
   return hlsReady;
+}
+
+/** Warm the hls.js fetch ahead of the first play (details-page hover or
+    idle). Fire-and-forget: a failed prefetch just means open() retries. */
+export function prefetchHls() {
+  loadHls().catch(() => {});
 }
 
 export class Player {
@@ -203,6 +243,41 @@ export class Player {
     this.castPaused = false;
     this.scrubbing = false;
     this.pendingSeek = null;
+    // Round 22 item 3: the auto-next countdown, while it is asking.
+    // { advance, timer, endsAt, left } or null.
+    this._countdown = null;
+    // Round 22 item 7: subtitle delay for the anime now open, in ms.
+    // Loaded per anime in open(); applied to cue times from originals.
+    this.subDelayMs = 0;
+    // Windowed cue shifting (see _applySubDelay): where the shifted
+    // window is centred, and whether cues outside it still owe a shift.
+    this._subDelayWindowT = null;
+    this._subDelayDirty = false;
+    // Seek-tip geometry cache + rAF paint coalescing (see _paintTip).
+    this._trackRect = null;
+    this._tipRaf = null;
+    this._tipX = 0;
+    this._scrubRaf = null;
+    this._scrubT = 0;
+    // Round 22 item 10: ambient glow. Off until asked for; the sampled
+    // colour is smoothed toward each new frame average (_ambientRgb is
+    // what is painted, floats so the easing does not quantise).
+    this.ambient = prefs().ambient === true;
+    this._ambientTimer = null;
+    this._ambientCanvas = null;
+    this._ambientCtx = null;
+    this._ambientPainted = null;
+    this._ambientRgb = null;
+    this._ambientTainted = false;
+    this._ambientPosterFor = null;
+    // Round 22 item 17: volume normalization. The Web Audio graph is
+    // built lazily on first enable (createMediaElementSource is one-way:
+    // afterwards all audio routes through the graph), and toggling off
+    // bypasses the compressor instead of tearing anything down.
+    this.volNorm = prefs().volNorm === true;
+    this._audio = null; // { ctx, source, comp, analyser, makeup }
+    this._playUrl = null;
+    this._usingMse = false;
 
     this.root = $("player-root");
     this.shell = this.root.querySelector(".player-shell");
@@ -296,6 +371,49 @@ export class Player {
     $("p-party").after(this.topActions);
     this.skipBtn.replaceChildren(el("span", { html: icon("next", 16) }), this.skipLabel);
 
+    // Round 22 item 10: the ambient glow layer. Built here because
+    // index.html is not this round's file; it sits above the picture
+    // (whose black background paints the letterbox bars) and below the
+    // chrome — see styles-r22-player.css.
+    this.ambientEl = el("div", { class: "p-ambient", "aria-hidden": "true" });
+    this.video.after(this.ambientEl);
+    this.root.classList.toggle("ambient-on", this.ambient);
+
+    // Round 22 item 3: the auto-next countdown card. One element serves
+    // the full player and the mini card (CSS compacts it there). It is
+    // not chrome the idle timer owns — see the stylesheet.
+    this.nextTitleEl = el("div", { class: "p-next-title" });
+    this.nextCountEl = el("div", { class: "p-next-count", "aria-live": "polite" });
+    this.nextBarEl = el("i", {});
+    this.nextCard = el(
+      "div",
+      { id: "p-next-card", class: "p-next-card", role: "alertdialog", "aria-label": "Next episode" },
+      el("div", { class: "p-next-kicker" }, "Up next"),
+      this.nextTitleEl,
+      this.nextCountEl,
+      el("div", { class: "p-next-bar", "aria-hidden": "true" }, this.nextBarEl),
+      el(
+        "div",
+        { class: "p-next-btns" },
+        el(
+          "button",
+          { class: "p-next-btn", type: "button", onclick: () => this.cancelAutoNext() },
+          "Cancel"
+        ),
+        el(
+          "button",
+          {
+            class: "p-next-btn primary",
+            type: "button",
+            onclick: () => this._advanceAutoNext(),
+          },
+          "Play now"
+        )
+      )
+    );
+    this.nextCard.hidden = true;
+    this.shell.append(this.nextCard);
+
     // The way out must answer on the FIRST press, not the first click.
     // A click can be swallowed while the chrome is waking or the stream is
     // still loading — the user reported exactly that: one click does nothing,
@@ -357,12 +475,18 @@ export class Player {
     // playback with a mouse, and a hidden cursor over a still picture is a dead
     // end. Playing again hands the picture back to the idle timer.
     v.addEventListener("play", () => {
+      // Pressing play on the ended frame means "watch this one again",
+      // not "next": the countdown stands down and the episode resumes
+      // (the element restarts it from the beginning itself).
+      if (this._countdown) this._dismissCountdown();
       this._paintPlay();
       this._wake();
+      this._ambientSync();
     });
     v.addEventListener("pause", () => {
       this._paintPlay();
       this._wake(true);
+      this._ambientSync();
     });
     v.addEventListener("waiting", () => this.spinner.classList.add("on"));
     v.addEventListener("playing", () => {
@@ -380,7 +504,20 @@ export class Player {
     v.addEventListener("progress", () => this._paintBuffer());
     v.addEventListener("ended", () => {
       this._save(true);
+      this._ambientSync();
+      // The shell decides what ending means: countdown, straight advance
+      // (never, since round 22 — the countdown is the advance), staying
+      // put when auto-next is off, or "last episode".
       this.hooks.onEnded?.();
+    });
+    // Seeking back from the ended frame is the other way of saying
+    // "stay": cancel the countdown and resume this episode from there.
+    v.addEventListener("seeking", () => {
+      if (!this._countdown) return;
+      if (v.duration && v.currentTime < v.duration - 0.25) {
+        this._dismissCountdown();
+        v.play().catch(() => this._autoplayBlocked());
+      }
     });
     v.addEventListener("ratechange", () => {
       this.speed = v.playbackRate;
@@ -453,42 +590,78 @@ export class Player {
       if (!clean) this._wake(true);
     });
 
+    // The tip paint is rAF-coalesced (see _queueTip): pointermove can
+    // arrive far faster than frames, and each paint used to force a
+    // synchronous layout through getBoundingClientRect.
+    this.trackEl.addEventListener("mouseenter", () => {
+      this._trackRect = this.trackEl.getBoundingClientRect();
+    }, { passive: true });
     this.trackEl.addEventListener("mousemove", (e) => {
-      if (!this.scrubbing) this._paintTip(e);
-    });
+      if (!this.scrubbing) this._queueTip(e.clientX);
+    }, { passive: true });
     this.trackEl.addEventListener("mouseleave", () => {
+      this._cancelTip();
       if (!this.scrubbing) this.tip.classList.remove("on");
-    });
-    this.seek.addEventListener("pointerdown", () => this._beginScrub());
-    this.seek.addEventListener("input", () => this._scrubTo(this._seekValue()));
+    }, { passive: true });
+    this.seek.addEventListener("pointerdown", () => this._beginScrub(), { passive: true });
+    this.seek.addEventListener("input", () => this._queueScrub(this._seekValue()));
     this.seek.addEventListener("change", () => this._endScrub());
     this.seek.addEventListener("pointerup", () => this._endScrub());
     this.seek.addEventListener("pointercancel", () => this._endScrub());
     v.addEventListener("seeked", () => {
       if (this.pendingSeek != null) this._releaseSeek();
+      // Cues around the new position owe the subtitle delay (windowed
+      // shifting, see _applySubDelay).
+      this._applySubDelay();
     });
+    document.addEventListener("visibilitychange", () => this._ambientSync());
 
     // Idle cursor / control hiding. The pointer resting on the chrome itself
     // keeps it up — hiding the bar out from under the button being aimed at is
     // the one case where going quiet is worse than clutter.
     this._overChrome = false;
+    // One idle timer, rescheduled from the last wake: mousemove used to
+    // clear+recreate the timer (and re-walk closest()) on every event.
+    // The hide still lands exactly IDLE_MS after the last movement —
+    // the timer checks how long ago that was and waits out the rest.
+    this._idle = null;
+    this._lastWake = 0;
     this._wake = (hold) => {
-      this.root.classList.remove("idle");
-      clearTimeout(this._idle);
-      if (this.miniMode) return; // the floating card keeps its own bar
-      if (hold || this._overChrome) return;
-      this._idle = setTimeout(() => {
+      if (this.root.classList.contains("idle")) this.root.classList.remove("idle");
+      this._lastWake = performance.now();
+      if (this.miniMode || hold || this._overChrome) {
+        // the floating card keeps its own bar; held/hovered chrome stays
+        clearTimeout(this._idle);
+        this._idle = null;
+        return;
+      }
+      if (this._idle) return; // pending timer reschedules from _lastWake
+      const tick = () => {
+        const remain = IDLE_MS - (performance.now() - this._lastWake);
+        if (remain > 0) {
+          this._idle = setTimeout(tick, remain);
+          return;
+        }
+        this._idle = null;
         if (!v.paused && !this.menuOpen && !this._overChrome) this.root.classList.add("idle");
-      }, IDLE_MS);
+      };
+      this._idle = setTimeout(tick, IDLE_MS);
     };
     this._hideChrome = () => {
       clearTimeout(this._idle);
+      this._idle = null;
       this.root.classList.add("idle");
     };
+    let lastMoveTarget = null;
     this.root.addEventListener("mousemove", (e) => {
-      this._overChrome = !!e.target.closest?.(".player-top, .player-sub, .player-bottom, #p-menu, #p-skip");
+      // Whether the pointer is over chrome depends only on the target's
+      // ancestor chain, which does not change under a resting target.
+      if (e.target !== lastMoveTarget) {
+        lastMoveTarget = e.target;
+        this._overChrome = !!e.target.closest?.(".player-top, .player-sub, .player-bottom, #p-menu, #p-skip");
+      }
       this._wake();
-    });
+    }, { passive: true });
     // Any control click keeps the chrome up. The picture is not a control here —
 // it decides for itself after its own delay, and waking on its click would
 // cancel the hide it just asked for.
@@ -500,7 +673,22 @@ export class Player {
     // keydown handler on the page can swallow it (the search box and modal
     // handlers both listen for Escape too).
     document.addEventListener("keydown", (e) => this._key(e), true);
+    // Volume normalization (item 17): an AudioContext built without a user
+    // gesture starts suspended, and a suspended graph is silence — so a
+    // remembered "on" only builds its graph at the first gesture inside
+    // the player, and any later gesture resumes a context the OS parked.
+    const audioGesture = () => {
+      if (this.root.hidden) return;
+      if (this._audio) {
+        if (this._audio.ctx.state === "suspended") this._audio.ctx.resume().catch(() => {});
+      } else if (this.volNorm) {
+        this._buildAudioGraph();
+      }
+    };
+    document.addEventListener("pointerdown", audioGesture, { capture: true, passive: true });
+    document.addEventListener("keydown", audioGesture, true);
     document.addEventListener("fullscreenchange", () => {
+      this._trackRect = null;
       this._paintFullscreen();
       this._onFullscreenChange();
       // Leaving fullscreen can land on a maximised window — re-read the
@@ -514,10 +702,11 @@ export class Player {
     // window was already maximised when the player opened) — re-read the
     // state, debounced, while the player is open.
     window.addEventListener("resize", () => {
+      this._trackRect = null;
       if (this.root.hidden) return;
       clearTimeout(this._maxTimer);
       this._maxTimer = setTimeout(() => this._syncMaximized(), 150);
-    });
+    }, { passive: true });
 
     this.menu.addEventListener("click", (e) => {
       if (e.target === this.menu) this.closeMenu();
@@ -532,7 +721,11 @@ export class Player {
     // <input>, so a focused slider used to swallow Escape entirely and the
     // player would not close (user report, 2026-11-28).
     if (e.code === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // The countdown is a question; Escape answers "stay", it does not
+      // also leave the player (or the mini card) on the same press. A
+      // sheet opened over the countdown still closes first.
       if (this.menuOpen) this.closeMenu();
+      else if (this._countdown) this.cancelAutoNext();
       // Mini is an intermediate state: the first Escape restores the full
       // player, the next one closes it.
       else if (this.miniMode) this.exitMini();
@@ -540,6 +733,22 @@ export class Player {
       // and the page never sees it, so this branch only runs windowed —
       // and _onFullscreenChange() tells the user the next Escape closes.
       else if (!document.fullscreenElement) this.close();
+      return;
+    }
+    // While the countdown asks, Space/Enter mean Play now — even with the
+    // seek slider focused (it is an <input>, so this sits above the guard
+    // below). A focused button on the card itself keeps its own meaning:
+    // Enter on Cancel cancels.
+    if (
+      this._countdown &&
+      (e.code === "Space" || e.code === "Enter" || e.code === "NumpadEnter") &&
+      !e.ctrlKey && !e.metaKey && !e.altKey &&
+      !this.nextCard.contains(e.target) &&
+      e.target.tagName !== "TEXTAREA" && e.target.tagName !== "SELECT" &&
+      !(e.target.tagName === "INPUT" && e.target.type !== "range")
+    ) {
+      e.preventDefault();
+      this._advanceAutoNext();
       return;
     }
     if (e.target.tagName === "INPUT" || e.target.tagName === "SELECT" || e.target.tagName === "TEXTAREA") return;
@@ -576,6 +785,13 @@ export class Player {
         break;
       case "KeyC":
         if (this.subTracks.length) this._selectSubtitle(this.subIndex >= 0 ? -1 : this.subOnIndex);
+        break;
+      // VLC's subtitle delay keys: G earlier, H later, 50ms a press.
+      case "KeyG":
+        this._setSubDelay(this.subDelayMs - SUB_DELAY_STEP, true);
+        break;
+      case "KeyH":
+        this._setSubDelay(this.subDelayMs + SUB_DELAY_STEP, true);
         break;
       case "KeyA":
         this._cycleAspect(e.shiftKey ? -1 : 1);
@@ -656,13 +872,390 @@ export class Player {
       if (this.castPaused) {
         await window.desktop?.castResume?.();
         this.castPaused = false;
-      } else {
+        } else {
         await window.desktop?.castPause?.();
         this.castPaused = true;
-      }
+        }
       this._paintPlay();
     } catch (e) {
       this._toast("Could not control the TV: " + (e?.message || e), 4000);
+    }
+  }
+
+  /* Public playback controls for the media keys (item 13, mediakeys.js).
+     They route exactly like the on-screen controls: casting talks to the
+     TV, and play on the ended frame resumes this episode rather than
+     accepting the countdown. */
+  play() {
+    if (this.root.hidden) return;
+    if (this.castActive) {
+      if (this.castPaused) this._toggleCastPlayback();
+      return;
+    }
+    this.video.play().catch(() => this._autoplayBlocked());
+  }
+
+  pause() {
+    if (this.root.hidden) return;
+    // A media pause during the countdown answers "stay", like Cancel.
+    if (this._countdown) this.cancelAutoNext();
+    if (this.castActive) {
+      if (!this.castPaused) this._toggleCastPlayback();
+      return;
+    }
+    this.video.pause();
+  }
+
+  togglePlayback() {
+    if (this.root.hidden) return;
+    this._toggle();
+  }
+
+  /** Media stop: halt and rewind, but stay in the player — the metadata
+      stays registered so Play picks the episode up again. Closing the
+      player is what hands the keys back to other apps. */
+  stopPlayback() {
+    if (this.root.hidden) return;
+    if (this._countdown) this.cancelAutoNext();
+    if (this.castActive) {
+      if (!this.castPaused) this._toggleCastPlayback();
+      return;
+    }
+    this.video.pause();
+    if (this.video.duration) this.video.currentTime = 0;
+    this._wake(true);
+  }
+
+  seekTo(t) {
+    if (this.root.hidden || !isFinite(t)) return;
+    this.video.currentTime = Math.max(0, Math.min(this.video.duration || 0, t));
+    this._applySubDelay();
+  }
+
+  /* Public surface for the gamepad (item 19): same actions as the keys
+     and buttons, no new behaviour. */
+  get isOpen() {
+    return !this.root.hidden;
+  }
+
+  get isMini() {
+    return this.miniMode;
+  }
+
+  volumeBy(delta) {
+    if (this.root.hidden) return;
+    this._volumeBy(delta);
+  }
+
+  toggleFullscreen() {
+    if (this.root.hidden || this.miniMode) return;
+    if (document.fullscreenElement) {
+      this._leavingFullscreen = true;
+      document.exitFullscreen();
+    } else {
+      this._wasFullscreen = true;
+      this.root.requestFullscreen();
+    }
+  }
+
+  toggleSubtitles() {
+    if (this.root.hidden) return;
+    this._toggleSubtitles();
+  }
+
+  openSettings() {
+    if (this.root.hidden || this.miniMode) return;
+    this.toggleMenu("speed");
+  }
+
+  /* --------------------- auto-next countdown (item 3) --------------------- */
+
+  /** Ask before rolling on. The shell (app.js) has already decided that
+      auto-next is on and a next episode exists; `label` names it and
+      `advance` is the same step the Next button takes. */
+  showAutoNextCountdown(label, advance) {
+    this._dismissCountdown();
+    this.closeMenu();
+    this.nextTitleEl.textContent = label || "Next episode";
+    const state = { advance, endsAt: Date.now() + NEXT_COUNTDOWN_MS, left: 5, timer: null };
+    this._countdown = state;
+    this.nextCard.hidden = false;
+    this.root.classList.add("countdown");
+    this._paintCountdown();
+    // Restart the draining bar from full.
+    this.nextBarEl.classList.remove("run");
+    void this.nextBarEl.offsetWidth;
+    this.nextBarEl.classList.add("run");
+    // Chrome up for the question; after that the paused frame keeps it
+    // up on its own, and the card itself is exempt from idle-hide.
+    this._wake(true);
+    state.timer = setInterval(() => {
+      if (this._countdown !== state) return;
+      const left = Math.ceil((state.endsAt - Date.now()) / 1000);
+      if (left <= 0) {
+        this._advanceAutoNext();
+        return;
+      }
+      if (left !== state.left) {
+        state.left = left;
+        this._paintCountdown();
+      }
+    }, 200);
+  }
+
+  _paintCountdown() {
+    const left = this._countdown?.left ?? 5;
+    this.nextCountEl.textContent = `Next episode in ${left}`;
+  }
+
+  /** Cancel/Esc: stay on the ended frame, chrome up. */
+  cancelAutoNext() {
+    if (!this._countdown) return;
+    this._dismissCountdown();
+    this._wake(true);
+  }
+
+  _advanceAutoNext() {
+    const state = this._countdown;
+    if (!state) return;
+    this._dismissCountdown();
+    state.advance?.();
+  }
+
+  _dismissCountdown() {
+    if (!this._countdown) return;
+    clearInterval(this._countdown.timer);
+    this._countdown = null;
+    this.nextCard.hidden = true;
+    this.nextBarEl.classList.remove("run");
+    this.root.classList.remove("countdown");
+  }
+
+  get countdownActive() {
+    return !!this._countdown;
+  }
+
+  /* ----------------------- ambient glow (item 10) -----------------------
+     Sample the playing frame into a 16x9 canvas twice a second, average
+     it, and wash the edges of the picture in that colour. The stream
+     arrives through the loopback proxy without a crossorigin attribute,
+     so the canvas may be tainted; readback is wrapped and a taint falls
+     back to the poster's colour (accent.js sampling, read-only) rather
+     than risking playback by adding crossorigin to the element. */
+
+  _setAmbient(on) {
+    this.ambient = !!on;
+    savePrefs({ ambient: this.ambient });
+    this.root.classList.toggle("ambient-on", this.ambient);
+    if (this.ambient && this._ambientTainted) this._ambientPoster();
+    this._ambientSync();
+    if (this.menuOpen) this._paintMenu();
+  }
+
+  /** Sampling only runs while it can be seen: glow on, player open,
+      playing locally, full size, window visible. */
+  _ambientSync() {
+    const run =
+      this.ambient &&
+      !this.root.hidden &&
+      !this.miniMode &&
+      !this.castActive &&
+      !this.video.paused &&
+      !document.hidden &&
+      !this._ambientTainted;
+    if (run && !this._ambientTimer) {
+      this._sampleAmbient();
+      this._ambientTimer = setInterval(() => this._sampleAmbient(), 500);
+    } else if (!run && this._ambientTimer) {
+      clearInterval(this._ambientTimer);
+      this._ambientTimer = null;
+    }
+  }
+
+  _sampleAmbient() {
+    const v = this.video;
+    if (v.readyState < 2 || !v.videoWidth) return;
+    if (!this._ambientCanvas) {
+      this._ambientCanvas = document.createElement("canvas");
+      this._ambientCanvas.width = 16;
+      this._ambientCanvas.height = 9;
+      this._ambientCtx = this._ambientCanvas.getContext("2d", { willReadFrequently: true });
+    }
+    const ctx = this._ambientCtx;
+    if (!ctx) return;
+    let data;
+    try {
+      ctx.drawImage(v, 0, 0, 16, 9);
+      data = ctx.getImageData(0, 0, 16, 9).data;
+    } catch {
+      // Tainted canvas (no CORS on the media): stop trying the frame and
+      // glow with the poster's colour instead.
+      this._ambientTainted = true;
+      this._ambientSync();
+      this._ambientPoster();
+      return;
+    }
+    let r = 0, g = 0, b = 0;
+    const n = data.length / 4;
+    for (let i = 0; i < data.length; i += 4) {
+      r += data[i];
+      g += data[i + 1];
+      b += data[i + 2];
+    }
+    this._paintAmbient([r / n, g / n, b / n]);
+  }
+
+  /** Poster-colour fallback, once per episode. */
+  _ambientPoster() {
+    const c = this.ctx;
+    if (!c || this._ambientPosterFor === c.epId) return;
+    this._ambientPosterFor = c.epId;
+    const epId = c.epId;
+    samplePoster(c.poster ? assetUrl(c.poster) : "", { title: c.animeTitle })
+      .then((hex) => {
+        if (this.ctx?.epId !== epId || !this.ambient) return;
+        const m = /^#(..)(..)(..)$/.exec(hex || "");
+        if (m) this._paintAmbient([parseInt(m[1], 16), parseInt(m[2], 16), parseInt(m[3], 16)], true);
+      })
+      .catch(() => {});
+  }
+
+  _paintAmbient([r, g, b], snap = false) {
+    // A straight frame average is muddy; push it away from grey a little
+    // so the halo reads as the scene's colour, not its brightness.
+    const grey = (r + g + b) / 3;
+    const boost = (x) => Math.max(0, Math.min(255, grey + (x - grey) * 1.45));
+    const target = [boost(r), boost(g), boost(b)];
+    if (!this._ambientRgb || snap || reduceMotionOn()) {
+      this._ambientRgb = target;
+    } else {
+      // Ease toward the new average: twice-a-second steps would flicker.
+      this._ambientRgb = this._ambientRgb.map((x, i) => x + (target[i] - x) * 0.4);
+    }
+    const [pr, pg, pb] = this._ambientRgb.map((x) => Math.round(x));
+    // The colour lives on the glow layer itself, not the root: a custom
+    // property on #player-root invalidates style for the whole player
+    // subtree on every sample, while the layer is its only consumer.
+    // Same rounded colour as last sample (a static scene) writes nothing.
+    const packed = (pr << 16) | (pg << 8) | pb;
+    if (packed === this._ambientPainted) return;
+    this._ambientPainted = packed;
+    this.ambientEl.style.setProperty("--ambient-rgb", `${pr} ${pg} ${pb}`);
+  }
+
+  /* ------------------ volume normalization (item 17) ------------------
+     A DynamicsCompressor on the element's audio path, so loud scenes
+     come down toward quiet ones instead of the viewer riding the volume
+     keys. video.volume stays the volume control (it acts upstream of
+     the graph); the graph only shapes dynamics.
+
+     The silence risk: createMediaElementSource on cross-origin media
+     without CORS outputs zeroes. What actually plays here:
+       - hls.js/MSE (the normal path, online and downloaded alike): the
+         element's source is a same-origin blob: MediaSource fed by
+         script, so the graph hears it. Allowed.
+       - Native HLS with a same-origin/blob:/data:/asset:/tauri: URL:
+         origin-clean. Allowed.
+       - Native HLS with a cross-origin http(s) URL (the loopback proxy
+         or a direct CDN URL, no crossorigin attribute): tainted, would
+         be silent. Refused with a toast; the toggle reverts.
+     The graph is built once, lazily, on first enable (or first gesture
+     when "on" was remembered) and never torn down — off is a bypass. */
+
+  _volNormAllowed() {
+    if (this._audio) return true; // already routed; bypass is always safe
+    if (this._usingMse) return true;
+    const url = this._playUrl || this.video.currentSrc || "";
+    if (!url) return false;
+    if (/^(blob:|data:|asset:|tauri:)/i.test(url)) return true;
+    try {
+      return new URL(url, location.href).origin === location.origin;
+    } catch {
+      return false;
+    }
+  }
+
+  _setVolNorm(on) {
+    if (on && !this._volNormAllowed()) {
+      this._toast("Volume normalization isn't available for this stream", 4200);
+      if (this.menuOpen) this._paintMenu();
+      return;
+    }
+    this.volNorm = !!on;
+    savePrefs({ volNorm: this.volNorm });
+    if (this.volNorm && !this._buildAudioGraph()) {
+      // No graph, no normalization: revert rather than leave a toggle
+      // claiming an effect that is not happening.
+      this.volNorm = false;
+      savePrefs({ volNorm: false });
+    } else if (!this.volNorm) {
+      this._routeAudio();
+    }
+    if (this.castActive) {
+      this._toast("Volume normalization applies to local playback", 3600);
+    }
+    if (this.menuOpen) this._paintMenu();
+  }
+
+  _buildAudioGraph() {
+    if (this._audio) {
+      this._routeAudio();
+      if (this._audio.ctx.state === "suspended") this._audio.ctx.resume().catch(() => {});
+      return true;
+    }
+    if (!this._volNormAllowed()) return false;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) {
+      this._toast("Volume normalization isn't available for this stream", 4200);
+      return false;
+    }
+    try {
+      const ctx = new AC();
+      const source = ctx.createMediaElementSource(this.video);
+      const comp = ctx.createDynamicsCompressor();
+      // Broadcast-style leveling: everything above -24dB is pulled down
+      // hard (12:1) with a soft knee, fast attack so a shout is caught,
+      // slower release so the level does not pump between words.
+      comp.threshold.value = -24;
+      comp.knee.value = 30;
+      comp.ratio.value = 12;
+      comp.attack.value = 0.003;
+      comp.release.value = 0.25;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 2048;
+      const makeup = ctx.createGain();
+      analyser.connect(makeup);
+      makeup.connect(ctx.destination);
+      this._audio = { ctx, source, comp, analyser, makeup };
+      ctx.addEventListener?.("statechange", () => {
+        // Parked by the OS (sleep, device switch): the next gesture
+        // resumes it (see _wire); nothing to do until then.
+      });
+      this._routeAudio();
+      if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      return true;
+    } catch {
+      this._audio = null;
+      return false;
+    }
+  }
+
+  /** On: source → compressor → analyser → makeup → destination.
+      Off: source → analyser → unity gain → destination (bypass). */
+  _routeAudio() {
+    const a = this._audio;
+    if (!a) return;
+    try { a.source.disconnect(); } catch { /* not connected yet */ }
+    try { a.comp.disconnect(); } catch { /* not connected yet */ }
+    if (this.volNorm) {
+      a.source.connect(a.comp);
+      a.comp.connect(a.analyser);
+      // +6dB of makeup: the compressor only turns loud parts down, so
+      // without this "normalized" would just mean "quieter".
+      a.makeup.gain.value = 2.0;
+    } else {
+      a.source.connect(a.analyser);
+      a.makeup.gain.value = 1.0;
     }
   }
 
@@ -672,13 +1265,28 @@ export class Player {
     const paused = this.castActive ? !!this.castPaused : this.video.paused;
     // Round 10: the centre big-play circle is gone — the paused frame is
     // just the picture, and the bottom play button is the control.
-    this.playBtn.innerHTML = icon(paused ? "play" : "pause", 17);
-    if (this.miniPlayBtn) this.miniPlayBtn.innerHTML = icon(paused ? "play" : "pause", 17);
+    // The icon only re-parses when it actually flips.
+    const name = paused ? "play" : "pause";
+    if (name !== this._playIcon) {
+      this._playIcon = name;
+      this.playBtn.innerHTML = icon(name, 17);
+      if (this.miniPlayBtn) this.miniPlayBtn.innerHTML = icon(name, 17);
+    }
     this._paintMute();
   }
 
   _paintTime() {
     const v = this.video;
+    // Windowed subtitle shifting: once the playhead has moved well away
+    // from the shifted window, shift the next stretch (see
+    // _applySubDelay). Checked here because timeupdate is the heartbeat.
+    if (
+      this._subDelayDirty &&
+      this._subDelayWindowT != null &&
+      Math.abs(v.currentTime - this._subDelayWindowT) > 90
+    ) {
+      this._applySubDelay();
+    }
     // A seek that is still in flight owns the bar: repainting from the stream's
     // own clock is what made the thumb snap back and then jump.
     if (this.pendingSeek != null) {
@@ -688,10 +1296,17 @@ export class Player {
     }
     if (this.scrubbing) return;
     const ratio = v.duration ? v.currentTime / v.duration : 0;
-    this.cur.textContent = fmt(v.currentTime);
-    this.seek.value = Math.round(ratio * 1000);
-    this.fill.style.width = ratio * 100 + "%";
-    this.thumb.style.left = ratio * 100 + "%";
+    // timeupdate fires ~4x/s; most of these values only change ~1x/s
+    // (the clock text, the 0-1000 slider step). Writing the same value
+    // again still costs a DOM mutation, so each write is guarded by
+    // the value already on the element.
+    const curText = fmt(v.currentTime);
+    if (this.cur.textContent !== curText) this.cur.textContent = curText;
+    const seekVal = String(Math.round(ratio * 1000));
+    if (this.seek.value !== seekVal) this.seek.value = seekVal;
+    const pct = ratio * 100 + "%";
+    if (this.fill.style.width !== pct) this.fill.style.width = pct;
+    if (this.thumb.style.left !== pct) this.thumb.style.left = pct;
     this._updateSkip();
     this._save(false);
   }
@@ -700,15 +1315,36 @@ export class Player {
     const v = this.video;
     if (!v.duration || !v.buffered.length) return;
     const end = v.buffered.end(v.buffered.length - 1) / v.duration;
-    this.buffer.style.width = Math.min(100, end * 100) + "%";
+    const pct = Math.min(100, end * 100) + "%";
+    if (this.buffer.style.width !== pct) this.buffer.style.width = pct;
   }
 
-  _paintTip(e) {
-    const r = this.trackEl.getBoundingClientRect();
-    const ratio = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+  /** Coalesce tip paints to one per frame, at the latest pointer x.
+      The track rect is cached on mouseenter (invalidated on resize,
+      fullscreen and open): reading it per mousemove forced a
+      synchronous layout, because the previous tip write had dirtied it. */
+  _queueTip(clientX) {
+    this._tipX = clientX;
+    if (this._tipRaf) return;
+    this._tipRaf = requestAnimationFrame(() => {
+      this._tipRaf = null;
+      this._paintTip(this._tipX);
+    });
+  }
+
+  _cancelTip() {
+    if (this._tipRaf) cancelAnimationFrame(this._tipRaf);
+    this._tipRaf = null;
+  }
+
+  _paintTip(clientX) {
+    const r = this._trackRect || (this._trackRect = this.trackEl.getBoundingClientRect());
+    const ratio = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
     const d = this.video.duration || 0;
-    this.tip.textContent = fmt(ratio * d);
-    this.tip.style.left = ratio * 100 + "%";
+    const text = fmt(ratio * d);
+    if (this.tip.textContent !== text) this.tip.textContent = text;
+    const pct = ratio * 100 + "%";
+    if (this.tip.style.left !== pct) this.tip.style.left = pct;
     this.tip.classList.add("on");
   }
 
@@ -720,24 +1356,45 @@ export class Player {
     this.scrubbing = true;
     this.pendingSeek = null;
     clearTimeout(this._seekGuard);
+    this._cancelTip();
     this.trackEl.classList.add("drag");
+  }
+
+  /** Coalesce scrub paints to one per frame at the latest position:
+      input events can outrun the frame rate, and only the last paint
+      before a frame is ever presented. _endScrub paints synchronously. */
+  _queueScrub(t) {
+    this._scrubT = t;
+    if (this._scrubRaf) return;
+    this._scrubRaf = requestAnimationFrame(() => {
+      this._scrubRaf = null;
+      if (this.scrubbing) this._scrubTo(this._scrubT);
+    });
+  }
+
+  _cancelScrubPaint() {
+    if (this._scrubRaf) cancelAnimationFrame(this._scrubRaf);
+    this._scrubRaf = null;
   }
 
   /** Paints the bar at the pointer, with no help from the video. */
   _scrubTo(t) {
     if (!this.video.duration) return;
     const ratio = Math.max(0, Math.min(1, t / this.video.duration));
-    this.fill.style.width = ratio * 100 + "%";
-    this.thumb.style.left = ratio * 100 + "%";
-    this.cur.textContent = fmt(t);
-    this.tip.textContent = fmt(t);
-    this.tip.style.left = ratio * 100 + "%";
+    const pct = ratio * 100 + "%";
+    if (this.fill.style.width !== pct) this.fill.style.width = pct;
+    if (this.thumb.style.left !== pct) this.thumb.style.left = pct;
+    const text = fmt(t);
+    if (this.cur.textContent !== text) this.cur.textContent = text;
+    if (this.tip.textContent !== text) this.tip.textContent = text;
+    if (this.tip.style.left !== pct) this.tip.style.left = pct;
     this.tip.classList.add("on");
   }
 
   _endScrub() {
     if (!this.scrubbing) return;
     this.scrubbing = false;
+    this._cancelScrubPaint();
     this.trackEl.classList.remove("drag");
     this.tip.classList.remove("on");
     if (!this.video.duration) return;
@@ -745,6 +1402,7 @@ export class Player {
     this.pendingSeek = t;
     this._scrubTo(t);
     this.video.currentTime = Math.max(0, Math.min(this.video.duration, t));
+    this._applySubDelay();
     // If the stream never reports the new position, stop holding the bar.
     clearTimeout(this._seekGuard);
     this._seekGuard = setTimeout(() => this._releaseSeek(), 5000);
@@ -758,6 +1416,7 @@ export class Player {
 
   nudge(delta) {
     this.video.currentTime = Math.max(0, Math.min(this.video.duration || 0, this.video.currentTime + delta));
+    this._applySubDelay();
     this._flash(delta > 0 ? "right" : "left", delta > 0 ? `+${delta}s` : `${delta}s`);
   }
 
@@ -781,7 +1440,12 @@ export class Player {
 
   _paintMute() {
     const v = this.video;
-    this.muteBtn.innerHTML = icon(v.muted || v.volume === 0 ? "volumeOff" : "volume", 18);
+    // Called on every volume-slider input and arrow-key repeat; the
+    // glyph only flips at mute/zero, so re-parse it only then.
+    const name = v.muted || v.volume === 0 ? "volumeOff" : "volume";
+    if (name === this._muteIcon) return;
+    this._muteIcon = name;
+    this.muteBtn.innerHTML = icon(name, 18);
   }
 
   _setSpeed(s) {
@@ -828,7 +1492,10 @@ export class Player {
   }
 
   _paintFullscreen() {
-    $("p-full").innerHTML = icon(document.fullscreenElement ? "exitFullscreen" : "fullscreen", 18);
+    const name = document.fullscreenElement ? "exitFullscreen" : "fullscreen";
+    if (name === this._fullIcon) return;
+    this._fullIcon = name;
+    $("p-full").innerHTML = icon(name, 18);
   }
 
   _paintPip(on) {
@@ -883,17 +1550,22 @@ export class Player {
     this.miniMode = true;
     this.root.classList.remove("idle", "clean");
     clearTimeout(this._idle);
+    this._idle = null;
+    this._trackRect = null;
     this._paintMiniTitle();
     this.miniBar.hidden = false;
     this.root.classList.add("mini");
+    this._ambientSync();
   }
 
   exitMini() {
     if (!this.miniMode) return;
     this.miniMode = false;
+    this._trackRect = null;
     this.root.classList.remove("mini");
     this.miniBar.hidden = true;
     this._wake();
+    this._ambientSync();
   }
 
   _paintMiniTitle() {
@@ -961,8 +1633,17 @@ export class Player {
     }
     this._gen++;
     const gen = this._gen;
+    // Start the hls.js fetch now so it overlaps the play-response round
+    // trip in _loadPlayback instead of starting after it.
+    loadHls().catch(() => {});
+    this._trackRect = null;
     this.ctx = { ...ctx };
     this.adjacent = { next: null, prev: null };
+    // A new episode answers any countdown still asking about the old one.
+    this._dismissCountdown();
+    // Subtitle delay is per anime (item 7): pick up this show's offset.
+    this.subDelayMs = storedSubDelay(ctx.animeId);
+    this._ambientPosterFor = null;
     this.root.hidden = false;
     this.root.classList.remove("clean");
     // The window may already be maximised (or become so later) — the
@@ -980,6 +1661,11 @@ export class Player {
     this._paintPlay();
     this._paintParty();
     this._renderTrackMenu();
+    // Round 22: media-session metadata follows the episode (item 13, via
+    // the shell's hook), and a tainted-canvas ambient fallback re-samples
+    // this episode's poster.
+    this.hooks.onOpen?.(this.ctx);
+    if (this.ambient && this._ambientTainted) this._ambientPoster();
     await this._loadPlayback(gen);
     if (gen !== this._gen) return; // closed (or re-opened) while loading
     this._wake();
@@ -1010,6 +1696,7 @@ export class Player {
     this._save(true);
     flushProgress();
     clearTimeout(this._prefetch);
+    this._dismissCountdown();
     this._stopParty();
     // Leaving the player hands playback back: stop the cast rather than
     // leaving the TV playing an episode the user has walked away from.
@@ -1023,7 +1710,14 @@ export class Player {
     this._clearSubtitleTracks();
     this.closeMenu();
     this.root.hidden = true;
+    this._ambientSync();
+    this._cancelTip();
+    this._cancelScrubPaint();
+    clearTimeout(this._seekGuard);
+    this.pendingSeek = null;
+    clearTimeout(this._maxTimer);
     clearTimeout(this._idle);
+    this._idle = null;
     this.root.classList.remove("idle");
     this.shell.classList.remove("switching");
     this.skipBtn.hidden = true;
@@ -1034,7 +1728,11 @@ export class Player {
 
   /* ------------------------------ playback ------------------------------ */
 
-  async _loadPlayback(gen) {
+  // gen defaults to the current generation: callers that are not open()
+  // (track reload, server switch) still get close/reopen protection,
+  // instead of comparing undefined against the counter and bailing out
+  // after the old stream was already torn down.
+  async _loadPlayback(gen = this._gen) {
     if (this.ctx.offline) {
       this.sources = [this.ctx.offline];
       this._renderTrackMenu();
@@ -1081,8 +1779,10 @@ export class Player {
     this._loadSource(this.sources[this.serverIndex], gen);
   }
 
-  async _loadSource(source, gen) {
+  async _loadSource(source, gen = this._gen) {
     if (this.hls) { this.hls.destroy(); this.hls = null; }
+    // Overlap the hls.js fetch with the proxy round trip below.
+    if (!window.Hls) loadHls().catch(() => {});
 
     // The CDN rejects requests without the Referer the API told us to send.
     const host = new URL(source.url).host;
@@ -1092,6 +1792,11 @@ export class Player {
     // they flow through the proxy automatically. Loopback (offline) URLs pass
     // through urlFor unchanged.
     const playUrl = (await window.__anifamProxy?.urlFor(source.url)) || source.url;
+    // What the element will actually be fed, for the volume-normalization
+    // safety check (item 17): MSE blob vs a direct URL are very different
+    // answers there.
+    this._playUrl = playUrl;
+    this._usingMse = false;
 
     this.skipMarkers = normalizeSkip(source.skip);
     this._skipShown = null;
@@ -1110,6 +1815,7 @@ export class Player {
         backBufferLength: 90,
       });
       this.hls = hls;
+      this._usingMse = true;
       hls.loadSource(playUrl);
       hls.attachMedia(v);
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
@@ -1134,7 +1840,7 @@ export class Player {
       return;
     }
 
-    this._loadSubtitles(source.subtitles || []);
+    this._loadSubtitles(source.subtitles || [], gen);
   }
 
   _autoplayBlocked() {
@@ -1150,8 +1856,8 @@ export class Player {
     this.ctx.track = track;
     this._renderTrackMenu();
     await this._loadPlayback();
-    const seekTo = () => { this.video.currentTime = t; this.video.removeEventListener("loadedmetadata", seekTo); };
-    this.video.addEventListener("loadedmetadata", seekTo);
+    const seekTo = () => { this.video.currentTime = t; };
+    this.video.addEventListener("loadedmetadata", seekTo, { once: true });
   }
 
   /* ------------------------------- download ------------------------------- */
@@ -1185,25 +1891,43 @@ export class Player {
     this.subIndex = -1;
   }
 
-  async _loadSubtitles(subs) {
+  async _loadSubtitles(subs, gen = this._gen) {
     this._clearSubtitleTracks();
-    for (const s of subs) {
-      try {
-        const res = await fetch((await window.__anifamProxy?.urlFor(s.url)) || s.url);
-        if (!res.ok) throw new Error(String(res.status));
-        const text = liftCues(await res.text());
-        const url = URL.createObjectURL(new Blob([text], { type: "text/vtt" }));
-        const el = document.createElement("track");
-        el.kind = "subtitles";
-        el.label = s.label || s.lang;
-        el.srclang = s.lang || "en";
-        el.src = url;
-        el.addEventListener("load", () => this._applySubModes());
-        this.video.appendChild(el);
-        this.subTracks.push({ el, url, def: !!s.default });
-      } catch {
-        /* skip unusable subtitle track */
-      }
+    // Fetched in parallel, kept in API order: a show can offer twenty
+    // languages, and fetching them one at a time made the last track
+    // wait for every round trip before it. The generation guard stops
+    // a slow load for the previous episode appending its tracks to
+    // this one (they accumulated across rapid episode switches).
+    const loaded = await Promise.all(
+      subs.map(async (s) => {
+        try {
+          const res = await fetch((await window.__anifamProxy?.urlFor(s.url)) || s.url);
+          if (!res.ok) throw new Error(String(res.status));
+          const text = liftCues(await res.text());
+          return { s, url: URL.createObjectURL(new Blob([text], { type: "text/vtt" })) };
+        } catch {
+          return null; /* skip unusable subtitle track */
+        }
+      })
+    );
+    if (gen !== this._gen) {
+      for (const item of loaded) if (item) URL.revokeObjectURL(item.url);
+      return;
+    }
+    for (const item of loaded) {
+      if (!item) continue;
+      const { s, url } = item;
+      const el = document.createElement("track");
+      el.kind = "subtitles";
+      el.label = s.label || s.lang;
+      el.srclang = s.lang || "en";
+      el.src = url;
+      el.addEventListener("load", () => this._applySubModes());
+      this.video.appendChild(el);
+      // originals: cue times as authored, captured before the first
+      // delay is applied (item 7) — every later offset is computed
+      // from these, never compounded onto an already-shifted cue.
+      this.subTracks.push({ el, url, def: !!s.default, originals: null });
     }
     // Pick up where the last episode left off, then fall back to the track the
     // API marks as default (usually off — subtitles are opt-in).
@@ -1282,6 +2006,107 @@ export class Player {
       tracks[i].mode = i === this.subIndex ? "showing" : "disabled";
     }
     this._paintSubs();
+    // A track that just became visible (selected, or finished loading)
+    // gets this anime's delay; disabled tracks expose no cues to shift,
+    // so they are shifted when they are next shown instead.
+    this._applySubDelay();
+  }
+
+  /* Subtitle delay (item 7): G/H in 50ms steps, ±30s cap, remembered
+     per anime. The toast is VLC's wording exactly. */
+  _setSubDelay(ms, toast = false) {
+    const next = Math.max(-SUB_DELAY_CAP, Math.min(SUB_DELAY_CAP, Math.round(ms)));
+    // At the cap, holding the key repeats the same value: the toast
+    // still answers, but nothing else needs rewriting.
+    if (next === this.subDelayMs) {
+      if (toast) this._toast(`Subtitle delay: ${this.subDelayMs} ms`);
+      return;
+    }
+    this.subDelayMs = next;
+    if (this.ctx?.animeId != null) {
+      try {
+        localStorage.setItem(subDelayKey(this.ctx.animeId), String(this.subDelayMs));
+      } catch {
+        /* the offset still applies for this session */
+      }
+    }
+    this._applySubDelay();
+    if (toast) this._toast(`Subtitle delay: ${this.subDelayMs} ms`);
+    if (this.menuOpen) this._paintDelayChip();
+  }
+
+  /** The delay stepper's readout is the only thing a delay change moves
+      in the sheet; repainting the whole menu per G/H press rebuilt
+      every chip. Falls back to a full paint if the row is not there. */
+  _paintDelayChip() {
+    const value = this.menu.querySelector(".pm-delay-value");
+    if (!value) {
+      this._paintMenu();
+      return;
+    }
+    value.textContent = `${this.subDelayMs} ms`;
+    const chips = this.menu.querySelectorAll(".pm-field-delay .pm-chip");
+    chips[chips.length - 1]?.classList.toggle("on", this.subDelayMs === 0);
+  }
+
+  /* Shifting every cue on every G/H press costs tens of milliseconds on
+     a full episode track (each cue-time write re-sorts the engine's cue
+     list), which made holding the key stutter playback. Only cues near
+     the playhead can be seen, so only those shift now; the rest owe the
+     offset and are shifted as the window reaches them — _paintTime
+     re-applies once the playhead moves 90s from the window centre,
+     and every seek route re-applies at the destination. The window is
+     widened by the offset itself, and cues are included by their end
+     time too, so a long sign cue that started minutes ago still moves.
+     Invariant: any cue that can become active before the next
+     maintenance point already carries the current offset. */
+  _applySubDelay() {
+    const offset = this.subDelayMs / 1000;
+    const t = this.video.currentTime || 0;
+    this._subDelayWindowT = t;
+    const lo = t - 60 - Math.abs(offset);
+    const hi = t + 180 + Math.abs(offset);
+    let dirty = false;
+    for (const trackEntry of this.subTracks) {
+      const track = trackEntry.el.track;
+      if (!track || track.mode === "disabled" || !track.cues?.length) continue;
+      if (!trackEntry.originals) {
+        // [cue, authoredStart, authoredEnd, appliedOffset]
+        trackEntry.originals = [...track.cues].map((cue) => [cue, cue.startTime, cue.endTime, 0]);
+      }
+      let batch = null;
+      for (const entry of trackEntry.originals) {
+        if (entry[3] === offset) continue;
+        if (entry[1] > hi || entry[2] < lo) {
+          dirty = true; // outside the window: shifted when it reaches it
+          continue;
+        }
+        (batch ??= []).push(entry);
+      }
+      if (!batch) continue;
+      // Disabled while writing: the engine defers its cue-list work to
+      // one recalculation on re-enable instead of one per cue. Same
+      // task, so nothing paints in between.
+      const mode = track.mode;
+      track.mode = "disabled";
+      for (const entry of batch) {
+        const [cue, start, end] = entry;
+        const nextStart = Math.max(0, start + offset);
+        const nextEnd = Math.max(nextStart + 0.001, end + offset);
+        // Move the far edge first, so a cue never passes through a
+        // start-after-end state on its way to the new times.
+        if (offset > 0) {
+          cue.endTime = nextEnd;
+          cue.startTime = nextStart;
+        } else {
+          cue.startTime = nextStart;
+          cue.endTime = nextEnd;
+        }
+        entry[3] = offset;
+      }
+      track.mode = mode;
+    }
+    this._subDelayDirty = dirty;
   }
 
   /* -------------------------------- menus -------------------------------- */
@@ -1541,6 +2366,23 @@ export class Player {
         : el("div", { class: "pm-empty" }, this.ctx?.epId ? "Loading subtitle tracks…" : "This episode has no subtitles.")
     );
 
+    // Round 22 item 17: below the Subtitles row, with its helper line.
+    const volNormRow = el(
+      "div",
+      { class: "pm-volnorm" },
+      this._field("Volume normalization", [
+        this._chip("Off", !this.volNorm, () => this._setVolNorm(false)),
+        this._chip("On", this.volNorm, () => this._setVolNorm(true)),
+      ]),
+      el("div", { class: "pm-helper" }, "Keeps loud and quiet scenes at the same level")
+    );
+    // Round 22 item 10: ambient glow toggle.
+    const ambientRow = this._field("Ambient glow", [
+      this._chip("Off", !this.ambient, () => this._setAmbient(false)),
+      this._chip("On", this.ambient, () => this._setAmbient(true)),
+    ]);
+    ambientRow.classList.add("pm-ambient-row");
+
     // `append()` would stringify the nulls away as "null", so the groups are
     // assembled as a list and filtered before they reach the DOM.
     const groups = [
@@ -1555,7 +2397,9 @@ export class Player {
         this.levels?.length ? this._field("Quality", qualityChips) : null,
         this.sources.length > 1 ? this._field("Server", serverChips) : null,
         this.subTracks.length || this.ctx?.epId ? this._field("Subtitles", subToggle, "subs") : null,
-        subsOn && hasSubs ? subList : null
+        subsOn && hasSubs ? subList : null,
+        volNormRow,
+        ambientRow
       ),
       hasSubs ? this._subStyleGroup() : null,
       this._showCastGroup() ? this._castGroup() : null,
@@ -1624,13 +2468,24 @@ export class Player {
       return row;
     };
 
+    // Round 22 item 7: delay stepper in the subtitle area — the same
+    // 50ms step G/H take, with the current offset as a readout chip.
+    const delayRow = this._field("Subtitle delay", [
+      this._chip("−", false, () => this._setSubDelay(this.subDelayMs - SUB_DELAY_STEP)),
+      el("span", { class: "pm-chip pm-delay-value", "aria-live": "polite" }, `${this.subDelayMs} ms`),
+      this._chip("+", false, () => this._setSubDelay(this.subDelayMs + SUB_DELAY_STEP)),
+      this._chip("Reset", this.subDelayMs === 0, () => this._setSubDelay(0)),
+    ]);
+    delayRow.classList.add("pm-field-delay");
+
     return this._group(
       "substyle",
       "Subtitle style",
       field("Size", SUB_SIZES, "size"),
       field("Colour", SUB_COLORS, "color"),
       field("Outline", SUB_EDGES, "edge"),
-      field("Backdrop", SUB_BGS, "bg")
+      field("Backdrop", SUB_BGS, "bg"),
+      delayRow
     );
   }
 
@@ -1682,7 +2537,10 @@ export class Player {
 
   _applySkip() {
     const to = Number(this.skipBtn.dataset.to);
-    if (isFinite(to)) this.video.currentTime = to;
+    if (isFinite(to)) {
+      this.video.currentTime = to;
+      this._applySubDelay();
+    }
     this.skipBtn.hidden = true;
   }
 
@@ -1690,6 +2548,12 @@ export class Player {
 
   _paintParty() {
     const party = this.ctx?.party;
+    // Stop the previous sync's poll timer and video listeners before
+    // replacing it (or when this episode has no party): each open()
+    // used to stack another live PartySync on the same video. stop()
+    // is local only — leaving the room stays close()'s job, so the
+    // reference is kept when there is no new party to replace it.
+    if (this.party) this.party.stop();
     if (!party) {
       this.partyBar.hidden = true;
       return;

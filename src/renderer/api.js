@@ -11,6 +11,7 @@ const TOKEN_KEY = "anifam.token";
 
 let base = localStorage.getItem("anifam.base") || null;
 let config = null;
+let genres = null;
 let onUnauthorized = null;
 
 /** Called when the server rejects our stored token. */
@@ -241,7 +242,14 @@ export async function getConfig(force = false) {
 export const getHome = () => request("home");
 export const getAnime = (id) => request(`anime/${id}`);
 export const getEpisodes = (id) => request(`anime/${id}/episodes`);
-export const getGenres = () => request("genres");
+// The genre list is catalogue furniture, like config: it does not change
+// while the app is open, so repeat visits to the Genres page should not
+// pay a network round trip (and a skeleton flash) for the same list.
+export async function getGenres() {
+  if (genres) return genres;
+  genres = await request("genres");
+  return genres;
+}
 
 export const search = (q, page = 1) => request("search", { query: { q, page } });
 export const suggest = (q) => request("search/suggest", { query: { q } });

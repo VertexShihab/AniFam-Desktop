@@ -596,8 +596,6 @@
   bottom: -5px;
 }
 .top-right-cluster .win-btn.close::after { right: -3px; }
-/* The old standalone separator is gone — the cluster replaces it. */
-.topbar-sep { display: none; }
 
 /* ------------------------------ page transitions ------------------------------
    Round 18: ytm-rs's two-layer page entry, at its measured values.

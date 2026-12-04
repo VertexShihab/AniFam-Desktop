@@ -3,6 +3,7 @@
 // popover carried Theme / Collapse sidebar / Reduce motion; everything now
 // lives here, in one place, and Profile is just the account again.
 
+import { getAccentMode, getCustomAccent, setAccentMode } from "./accent.js";
 import * as api from "./api.js";
 import * as auth from "./auth.js";
 import { clear, el, toast } from "./dom.js";
@@ -143,6 +144,21 @@ function settingsCard(user) {
   );
 }
 
+// A labelled switch row backed by localStorage (device preference, works
+// for guests) — used by the Appearance card.
+function switchRow(checked, onChange, label, hint) {
+  const input = el("input", { type: "checkbox" });
+  input.checked = checked;
+  input.onchange = () => onChange(input.checked);
+  return el(
+    "label",
+    { class: "pf-sw" },
+    input,
+    el("span", { class: "track" }),
+    el("span", { class: "pf-sw-text" }, el("b", {}, label), el("em", {}, hint))
+  );
+}
+
 /* ------------------------------- appearance ------------------------------- */
 
 const THEME_LABELS = [
@@ -161,19 +177,6 @@ function appearanceCard() {
     try {
       localStorage.setItem("anifam.reduce-motion", checked ? "1" : "0");
     } catch { /* ignore */ }
-  };
-
-  const switchRow = (checked, onChange, label, hint) => {
-    const input = el("input", { type: "checkbox" });
-    input.checked = checked;
-    input.onchange = () => onChange(input.checked);
-    return el(
-      "label",
-      { class: "pf-sw" },
-      input,
-      el("span", { class: "track" }),
-      el("span", { class: "pf-sw-text" }, el("b", {}, label), el("em", {}, hint))
-    );
   };
 
   const seg = el("div", { class: "pf-seg", role: "group", "aria-label": "Theme" });
@@ -197,6 +200,120 @@ function appearanceCard() {
   seg.append(...chips);
   mark();
 
+  /* Round 22 item 14: accent colour. Two mode chips (poster tint follows
+     the anime on screen; AniFam red is the long-standing default) plus a
+     swatch row — picking any swatch or the custom colour pins that colour
+     as the accent. Everything applies instantly via accent.js inline vars
+     and is kept in localStorage, so guests get it too. */
+  const PRESETS = [
+    ["#ff3048", "Red"],
+    ["#ff7a00", "Orange"],
+    ["#f5b301", "Amber"],
+    ["#2fbf71", "Green"],
+    ["#12b5a5", "Teal"],
+    ["#2f7bff", "Blue"],
+    ["#7b2ff7", "Violet"],
+    ["#ff4da6", "Pink"],
+  ];
+
+  const accentStatus = el("em", {});
+  const modeChips = [
+    ["poster", "Poster tint (auto)", "var(--tint, #ff3048)"],
+    ["red", "AniFam red", "#ff3048"],
+  ].map(([mode, label, dot]) => {
+    const chip = el(
+      "button",
+      { class: "ac-chip", type: "button", onclick: () => pickAccent(mode) },
+      el("span", { class: "ac-dot", style: `background:${dot}` }),
+      el("span", {}, label)
+    );
+    chip.dataset.mode = mode;
+    return chip;
+  });
+
+  const swatches = PRESETS.map(([colour, label]) => {
+    const sw = el(
+      "button",
+      {
+        class: "ac-sw",
+        type: "button",
+        title: `${label} ${colour}`,
+        "aria-label": `Accent colour ${label}`,
+        style: `--sw:${colour}`,
+        onclick: () => pickAccent("custom", colour),
+      },
+      el("span", { class: "ac-sw-ok", html: icon("check", 13) })
+    );
+    sw.dataset.colour = colour;
+    return sw;
+  });
+
+  const customInput = el("input", {
+    type: "color",
+    class: "ac-custom-input",
+    "aria-label": "Custom accent colour",
+  });
+  customInput.value = getCustomAccent();
+  customInput.oninput = () => pickAccent("custom", customInput.value);
+  const customSwatch = el(
+    "label",
+    { class: "ac-sw ac-custom", title: "Custom colour" },
+    customInput,
+    el("span", { class: "ac-sw-ok", html: icon("check", 13) }),
+    el("span", { class: "ac-custom-ico", html: icon("droplet", 14) })
+  );
+
+  function markAccent() {
+    const mode = getAccentMode();
+    const custom = getCustomAccent();
+    for (const chip of modeChips) {
+      const on = chip.dataset.mode === mode;
+      chip.classList.toggle("on", on);
+      chip.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    let presetHit = false;
+    for (const sw of swatches) {
+      const on = mode === "custom" && sw.dataset.colour === custom;
+      presetHit ||= on;
+      sw.classList.toggle("on", on);
+      sw.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+    customSwatch.classList.toggle("on", mode === "custom" && !presetHit);
+    customSwatch.style.setProperty("--sw", custom);
+    if (customInput.value !== custom) customInput.value = custom;
+    accentStatus.textContent =
+      mode === "poster"
+        ? "Following the poster of the anime you're viewing."
+        : mode === "custom"
+          ? `Pinned to ${custom}.`
+          : "The classic AniFam red, everywhere.";
+  }
+
+  function pickAccent(mode, colour) {
+    setAccentMode(mode, colour);
+    markAccent();
+  }
+
+  markAccent();
+
+  const accentRow = el(
+    "div",
+    { class: "ac-row" },
+    el(
+      "span",
+      { class: "pf-sw-text" },
+      el("b", {}, "Accent colour"),
+      accentStatus
+    ),
+    el("div", { class: "ac-modes", role: "group", "aria-label": "Accent mode" }, ...modeChips),
+    el(
+      "div",
+      { class: "ac-swatches", role: "group", "aria-label": "Accent colour presets" },
+      ...swatches,
+      customSwatch
+    )
+  );
+
   // Only the chosen option is stored; the page repaints itself from the palette
   // the theme module already put on <html>, so nothing here has to re-render.
   return card(
@@ -208,6 +325,7 @@ function appearanceCard() {
       el("span", { class: "pf-sw-text" }, el("b", {}, "Theme"), el("em", {}, "Auto follows your Windows setting.")),
       seg
     ),
+    accentRow,
     switchRow(
       document.body.classList.contains("reduce-motion"),
       motionToggle,

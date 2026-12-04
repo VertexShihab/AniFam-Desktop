@@ -9,8 +9,46 @@ function read(key, fallback) {
   }
 }
 
+/* Parsed snapshots for the hot paths. Every poster card asks
+   animeProgress(), every episode row asks getProgress(), and the player
+   saves progress every few seconds; all of them used to re-parse the
+   whole progress JSON (100+ KB once a few hundred episodes are saved)
+   on every call — a home shelf of cards cost more in parsing than in
+   building the cards, and each playback save hitched on parse +
+   stringify + write of the full DB. The snapshot is keyed by the raw
+   stored string, so any write — through write() below or straight to
+   localStorage — is picked up on the next read; nothing can go stale.
+   Writers copy the top level before changing it, so a failed write
+   (quota) never leaves the snapshot holding unpersisted state, and
+   read() stays a fresh parse for callers that mutate what they get
+   (backup import). */
+const snapshots = new Map();
+const animeIndex = new WeakMap();
+
 function write(key, value) {
-  localStorage.setItem(key, JSON.stringify(value));
+  const raw = JSON.stringify(value);
+  localStorage.setItem(key, raw);
+  snapshots.set(key, { raw, value });
+  if (key === PKEY) animeIndex.delete(value);
+}
+
+function snapshot(key, fallback) {
+  let raw = null;
+  try {
+    raw = localStorage.getItem(key);
+  } catch {
+    return fallback;
+  }
+  const hit = snapshots.get(key);
+  if (hit && hit.raw === raw) return hit.value;
+  let value;
+  try {
+    value = JSON.parse(raw) ?? fallback;
+  } catch {
+    value = fallback;
+  }
+  snapshots.set(key, { raw, value });
+  return value;
 }
 
 /* ------------------------------- progress ------------------------------- */
@@ -20,48 +58,69 @@ export function allProgress() {
 }
 
 export function getProgress(episodeId) {
-  return allProgress()[String(episodeId)] || null;
+  return snapshot(PKEY, {})[String(episodeId)] || null;
 }
 
 export function saveProgress(episodeId, patch) {
-  const db = allProgress();
+  const db = snapshot(PKEY, {});
   const prev = db[String(episodeId)] || {};
-  db[String(episodeId)] = { ...prev, ...patch, ts: Date.now() };
-  write(PKEY, db);
+  // Shallow copy: the snapshot object itself is never mutated, so the
+  // per-anime index keyed by its identity stays valid until write()
+  // swaps the snapshot for the new object.
+  write(PKEY, { ...db, [String(episodeId)]: { ...prev, ...patch, ts: Date.now() } });
 }
 
 export function clearProgress(episodeId) {
-  const db = allProgress();
+  const db = { ...snapshot(PKEY, {}) };
   delete db[String(episodeId)];
   write(PKEY, db);
 }
 
 /** Drops every episode of one anime — what "remove from Continue Watching" means. */
 export function clearAnimeProgress(animeId) {
-  const db = allProgress();
-  let touched = false;
+  const db = snapshot(PKEY, {});
+  let next = null;
   for (const [id, v] of Object.entries(db)) {
     if (v.animeId !== animeId) continue;
-    delete db[id];
-    touched = true;
+    if (!next) next = { ...db };
+    delete next[id];
   }
-  if (touched) write(PKEY, db);
+  if (next) write(PKEY, next);
 }
 
 /** Most recently watched entries, newest first. Pass 0 for the whole list. */
 export function continueWatching(limit = 20) {
-  const rows = Object.entries(allProgress())
+  const rows = Object.entries(snapshot(PKEY, {}))
     .map(([id, v]) => ({ episodeId: Number(id), ...v }))
     .filter((e) => e.duration > 0 && e.time > 5 && e.time < e.duration - 15)
     .sort((a, b) => b.ts - a.ts);
   return limit > 0 ? rows.slice(0, limit) : rows;
 }
 
-/** Fraction watched for an anime = furthest episode watched. */
+/** Fraction watched for an anime = furthest episode watched. The
+   per-anime index is built once per progress snapshot (keyed by the
+   snapshot object's identity, so a write rebuilds it) instead of
+   scanning every saved episode for every card on the page. */
+
 export function animeProgress(animeId) {
-  const entries = Object.values(allProgress()).filter((e) => e.animeId === animeId);
-  if (!entries.length) return null;
-  return entries.sort((a, b) => b.ts - a.ts)[0];
+  const db = snapshot(PKEY, {});
+  let index = animeIndex.get(db);
+  if (!index) {
+    index = new Map();
+    for (const [id, e] of Object.entries(db)) {
+      if (!e) continue;
+      const prev = index.get(e.animeId);
+      // Newest saved wins, matching the old sort-by-ts-then-first. The
+      // episode id lives only in the storage key — the saved entry itself
+      // never carries it — so it is folded back in here, the same way
+      // continueWatching() above does. Without it, callers that need to
+      // know WHICH episode the progress belongs to (the details page's
+      // Play button) silently got undefined and fell back to episode 1.
+      if (!prev || (e.ts || 0) > (prev.ts || 0)) index.set(e.animeId, { ...e, episodeId: Number(id) });
+    }
+    animeIndex.set(db, index);
+  }
+  return index.get(animeId) || null;
 }
 
 /* ------------------------------- my list -------------------------------- */
@@ -71,13 +130,13 @@ export function getList() {
 }
 
 export function inList(animeId) {
-  return getList().some((x) => x.id === animeId);
+  return snapshot(LKEY, []).some((x) => x.id === animeId);
 }
 
 export function addToList(anime) {
-  const list = getList();
+  const list = snapshot(LKEY, []);
   if (list.some((x) => x.id === anime.id)) return false;
-  list.unshift({
+  const next = [{
     id: anime.id,
     slug: anime.slug,
     title: anime.title,
@@ -88,32 +147,29 @@ export function addToList(anime) {
     // New saves start as "watching" — the same default library.listStatus()
     // reports for guests — until the save menu picks another status.
     status: "watching",
-  });
-  write(LKEY, list);
+  }, ...list];
+  write(LKEY, next);
   return true;
 }
 
 /** The status a local list item was saved with, or null when not listed. */
 export function getListStatus(animeId) {
-  return getList().find((x) => x.id === animeId)?.status || null;
+  return snapshot(LKEY, []).find((x) => x.id === animeId)?.status || null;
 }
 
 /** Persist a new status for a local list item (guest path; no-op if absent). */
 export function setListStatus(animeId, status) {
-  const list = getList();
-  const item = list.find((x) => x.id === animeId);
-  if (!item) return false;
-  item.status = status;
-  write(LKEY, list);
+  const list = snapshot(LKEY, []);
+  if (!list.some((x) => x.id === animeId)) return false;
+  write(LKEY, list.map((x) => (x.id === animeId ? { ...x, status } : x)));
   return true;
 }
 
 export function removeFromList(animeId) {
-  const list = getList();
-  const i = list.findIndex((x) => x.id === animeId);
-  if (i < 0) return false;
-  list.splice(i, 1);
-  write(LKEY, list);
+  const list = snapshot(LKEY, []);
+  const next = list.filter((x) => x.id !== animeId);
+  if (next.length === list.length) return false;
+  write(LKEY, next);
   return true;
 }
 
@@ -140,14 +196,14 @@ export function getSeenCounts() {
 }
 
 export function markEpisodesSeen(animeId, counts) {
-  const db = getSeenCounts();
-  db[String(animeId)] = { ...counts, seenAt: Date.now() };
-  write(EKEY, db);
+  const db = snapshot(EKEY, {});
+  write(EKEY, { ...db, [String(animeId)]: { ...counts, seenAt: Date.now() } });
 }
 
 export function clearSeenCounts() {
   try {
     localStorage.removeItem(EKEY);
+    snapshots.delete(EKEY);
   } catch {
     /* ignore */
   }
@@ -161,7 +217,7 @@ const RKEY = "anifam.recent-searches";
 const RECENT_MAX = 8;
 
 export function getRecentSearches() {
-  const rows = read(RKEY, []);
+  const rows = snapshot(RKEY, []);
   return Array.isArray(rows) ? rows.filter((q) => typeof q === "string") : [];
 }
 
@@ -177,6 +233,7 @@ export function addRecentSearch(query) {
 export function clearRecentSearches() {
   try {
     localStorage.removeItem(RKEY);
+    snapshots.delete(RKEY);
   } catch {
     /* ignore */
   }

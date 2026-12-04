@@ -35,8 +35,18 @@
 //   asked on 2026-11-28 for light to be judged and fixed the same way.
 
 import { assetUrl } from "./api.js";
+import { onThemeChange, resolvedTheme } from "./theme.js";
 
 const KEY = "anifam.accent";
+
+// Round 22 item 14: the accent proper (--accent & friends in styles.css)
+// can follow the poster tint, stay AniFam red, or be a colour the user
+// picked. `currentTint` mirrors the last setTint() so poster mode can
+// re-derive the accent the moment a new poster lands.
+const MODE_KEY = "anifam.accent-mode";
+const CUSTOM_KEY = "anifam.accent-custom";
+const ACCENT_MODES = ["poster", "red", "custom"];
+let currentTint = null;
 
 // Default page tint (no anime open): the static base #0c0a0e (round 4,
 // the real app's nothing-playing colour). At 24% it mixes back to the
@@ -260,10 +270,12 @@ export function clearBackdrop() {
  *  which mixes --tint into --bg/--card at different strengths per theme). */
 export function setTint(colour) {
   const root = document.documentElement;
+  currentTint = colour || null;
   if (!colour) {
     root.style.removeProperty("--tint");
     root.style.removeProperty("--tint-rgb");
     root.removeAttribute("data-tinted");
+    applyAccent();
     return;
   }
   root.style.setProperty("--tint", colour);
@@ -280,10 +292,14 @@ export function setTint(colour) {
   } catch {
     /* private mode — tint just won't survive a restart */
   }
+  // Poster mode: the accent follows the tint, so a new poster recolours
+  // buttons/chips/focus rings along with the wash.
+  applyAccent();
 }
 
 export function clearTint() {
   const root = document.documentElement;
+  currentTint = null;
   root.style.removeProperty("--tint");
   root.style.removeProperty("--tint-rgb");
   root.removeAttribute("data-tinted");
@@ -292,6 +308,7 @@ export function clearTint() {
   } catch {
     /* ignore */
   }
+  applyAccent();
 }
 
 /** The default page tint: Home, My List and every page with no anime open. */
@@ -335,3 +352,148 @@ export function reapplyStoredTint() {
   }
   return false;
 }
+
+/* --------------------- Round 22: accent colour modes --------------------- */
+// The accent vars live in styles.css (dark --accent #ff3048, light deepened
+// to #d92b31 because the bright red is only ~3.3:1 on white). They are
+// overridden here as inline custom properties on <html>, which win over
+// the stylesheet; removing the inline values restores the exact defaults,
+// so "red" mode (and every existing user who never picks anything) sees
+// zero visual change. Modes:
+//   "red"    AniFam default, today's behaviour.
+//   "poster" accent derived from the current poster tint; the default
+//            near-black tint (Home, no anime open) falls back to red
+//            rather than painting a black accent.
+//   "custom" a colour the user picked in Settings.
+// Derivation mirrors the stylesheet's own light-theme deepening: in the
+// light theme the colour is darkened until it clears ~4.5:1 on white
+// (accent-soft is used as text), in the dark theme it is lightened until
+// it clears ~4:1 on the near-black page.
+
+const ACCENT_VARS = ["--accent", "--accent-soft", "--accent-dim", "--accent-edge"];
+const DEFAULT_CUSTOM = "#ff3048";
+
+function store(key, value) {
+  try {
+    if (value == null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    /* private mode — the choice just won't survive a restart */
+  }
+}
+
+function stored(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** "poster" | "red" | "custom" — "red" until the user picks otherwise. */
+export function getAccentMode() {
+  const mode = stored(MODE_KEY);
+  return ACCENT_MODES.includes(mode) ? mode : "red";
+}
+
+/** The user's picked colour as #rrggbb (AniFam red until they pick one). */
+export function getCustomAccent() {
+  const colour = stored(CUSTOM_KEY);
+  return /^#[0-9a-f]{6}$/i.test(colour || "") ? colour.toLowerCase() : DEFAULT_CUSTOM;
+}
+
+/** Pick a mode; pass `colour` (#rrggbb) when the pick is a swatch/custom. */
+export function setAccentMode(mode, colour) {
+  if (!ACCENT_MODES.includes(mode)) return;
+  if (/^#[0-9a-f]{6}$/i.test(colour || "")) store(CUSTOM_KEY, colour.toLowerCase());
+  store(MODE_KEY, mode);
+  applyAccent();
+}
+
+function luminance([r, g, b]) {
+  const f = (v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+}
+
+function contrast(a, b) {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+const mix = (rgb, target, t) => rgb.map((v, i) => v + (target[i] - v) * t);
+const rgba = ([r, g, b], a) =>
+  `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${a})`;
+
+// A tint can drive the accent only when it actually carries a hue: the
+// default near-black, a near-white poster, or a grey (Death Note's
+// fallback) would paint a dead accent, so those fall back to red.
+function usableAccentSource(colour) {
+  if (!colour || colour.toLowerCase() === DEFAULT_TINT) return null;
+  const rgb = parseColour(colour);
+  if (!rgb) return null;
+  const max = Math.max(...rgb);
+  const min = Math.min(...rgb);
+  if (max < 56 || min > 232 || max - min < 24) return null;
+  return rgb;
+}
+
+function deriveAccentVars(rgb, theme) {
+  let accent = rgb;
+  if (theme === "light") {
+    // Darken toward black until text-ish uses clear 4.5:1 on white —
+    // the same move the stylesheet makes from #ff3048 to #d92b31.
+    for (let i = 0; i < 40 && contrast(accent, [255, 255, 255]) < 4.5; i++) {
+      accent = mix(accent, [0, 0, 0], 0.07);
+    }
+    const soft = mix(accent, [0, 0, 0], 0.12);
+    return {
+      "--accent": rgbToHex(...accent),
+      "--accent-soft": rgbToHex(...soft),
+      "--accent-dim": rgba(accent, 0.1),
+      "--accent-edge": rgba(accent, 0.45),
+    };
+  }
+  // Dark: lift colours that would sink into the near-black page
+  // (a deep violet poster, say) until they read at ~4:1.
+  for (let i = 0; i < 40 && contrast(accent, [12, 10, 14]) < 4; i++) {
+    accent = mix(accent, [255, 255, 255], 0.07);
+  }
+  const hex = rgbToHex(...accent);
+  return {
+    "--accent": hex,
+    "--accent-soft": hex,
+    // Muted selection wash: the colour sunk into the dark base, like the
+    // stylesheet's grey-mauve --accent-dim but carrying the hue.
+    "--accent-dim": `color-mix(in srgb, ${hex} 24%, #141014)`,
+    "--accent-edge": rgba(accent, 0.35),
+  };
+}
+
+/** Paint (or clear) the inline accent vars for the current mode/theme. */
+export function applyAccent() {
+  const root = document.documentElement;
+  const mode = getAccentMode();
+  let source = null;
+  if (mode === "custom") source = usableAccentSource(getCustomAccent()) || parseColour(getCustomAccent());
+  else if (mode === "poster") source = usableAccentSource(currentTint || stored(KEY));
+  if (!source) {
+    // Red mode, or poster mode with no usable tint: no inline vars, so
+    // the stylesheet defaults stand exactly as before this round.
+    for (const name of ACCENT_VARS) root.style.removeProperty(name);
+    root.removeAttribute("data-accent-mode");
+    return;
+  }
+  const vars = deriveAccentVars(source, resolvedTheme());
+  for (const [name, value] of Object.entries(vars)) root.style.setProperty(name, value);
+  root.setAttribute("data-accent-mode", mode);
+}
+
+// theme.js imports nothing, so listening here cannot cycle. The accent is
+// theme-derived (light deepens, dark lifts), so a flip re-derives it.
+// This module loads in <head> before app.js, so applying once here also
+// means a returning custom/poster user never flashes AniFam red.
+onThemeChange(() => applyAccent());
+applyAccent();

@@ -28,7 +28,7 @@ export function card(item) {
         }
       },
     },
-    el("div", { class: "art" }, el("img", { src: api.assetUrl(item.poster), loading: "lazy", alt: "" })),
+    el("div", { class: "art" }, el("img", { src: api.assetUrl(item.poster), loading: "lazy", decoding: "async", alt: "" })),
     el("div", { class: "t" }, item.title),
     el("div", { class: "s" }, metaLine),
     pct > 2 ? el("div", { class: "progress" }, el("i", { style: `width:${pct}%` })) : null

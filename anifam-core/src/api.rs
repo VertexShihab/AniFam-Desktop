@@ -117,20 +117,20 @@ fn http_client() -> &'static reqwest::blocking::Client {
 /// Stringify one query value the way `URLSearchParams` does: strings
 /// as-is, numbers/booleans via `String(v)`, `null` dropped by the caller.
 /// Objects/arrays become `"[object Object]"`, matching JS coercion.
-fn query_value_to_string(v: &serde_json::Value) -> Option<String> {
+fn query_value_to_string<'a>(v: &'a serde_json::Value) -> Option<std::borrow::Cow<'a, str>> {
     match v {
         serde_json::Value::Null => None,
         serde_json::Value::String(s) => {
             if s.is_empty() {
                 None
             } else {
-                Some(s.clone())
+                Some(std::borrow::Cow::Borrowed(s))
             }
         }
-        serde_json::Value::Bool(b) => Some(b.to_string()),
-        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(std::borrow::Cow::Owned(b.to_string())),
+        serde_json::Value::Number(n) => Some(std::borrow::Cow::Owned(n.to_string())),
         serde_json::Value::Array(_) | serde_json::Value::Object(_) => {
-            Some("[object Object]".to_string())
+            Some(std::borrow::Cow::Borrowed("[object Object]"))
         }
     }
 }
@@ -162,14 +162,21 @@ fn build_form(form: &ApiForm) -> Result<reqwest::blocking::multipart::Form, Stri
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(&file.data_base64)
             .map_err(|e| format!("avatar file is not valid base64: {e}"))?;
-        // `mime_str` consumes the part, so keep a copy of the bytes to
-        // rebuild it when the MIME string is junk rather than failing the
-        // whole upload.
-        let bytes_copy = bytes.clone();
+        // `mime_str` consumes the part, and junk MIME must not fail the
+        // whole upload. Probe the MIME string on a throwaway empty part
+        // first instead of cloning the whole avatar to rebuild with.
+        let mime_ok = reqwest::blocking::multipart::Part::bytes(Vec::new())
+            .mime_str(&file.mime)
+            .is_ok();
         let part = reqwest::blocking::multipart::Part::bytes(bytes).file_name(file.name.clone());
-        let part = part.mime_str(&file.mime).unwrap_or_else(|_| {
-            reqwest::blocking::multipart::Part::bytes(bytes_copy).file_name(file.name.clone())
-        });
+        let part = if mime_ok {
+            // The probe just proved this parses.
+            part.mime_str(&file.mime).unwrap_or_else(|_| {
+                reqwest::blocking::multipart::Part::bytes(Vec::new()).file_name(file.name.clone())
+            })
+        } else {
+            part
+        };
         out = out.part("avatar", part);
     }
     Ok(out)

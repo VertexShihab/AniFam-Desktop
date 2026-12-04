@@ -4,3 +4,9 @@ resolver = "2"
 
 [profile.release]
 lto = true
+# Strip symbols from the shipped binary. Measured on the pre-existing
+# Linux release artifact (17,804,288 B): stripping a copy removed
+# 2,908,912 B raw / 410,433 B gzip-9 (the .symtab/.strtab the linker
+# left in). No runtime behaviour change; crash backtraces lose symbol
+# names, which is the trade-off.
+strip = true

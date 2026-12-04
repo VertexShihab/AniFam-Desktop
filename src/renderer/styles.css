@@ -193,7 +193,7 @@
 /* Nothing in this app is a document, so a stray drag across a poster row should
    not smear a blue selection over the UI. Fields the user types into keep theirs. */
 * { user-select: none; }
-input, textarea, [contenteditable="true"], .selectable { user-select: text; }
+input, textarea, [contenteditable="true"] { user-select: text; }
 
 /* Flex/inline-block rules below would otherwise beat the UA's [hidden] rule. */
 [hidden] { display: none !important; }
@@ -552,6 +552,13 @@ button, input, select { font: inherit; color: inherit; }
 .cw-back:hover, .fw-back:hover { color: var(--text-strong); background: var(--raised); border-color: var(--line-2); }
 .cw-list { display: flex; flex-direction: column; gap: 10px; }
 .cw-row {
+  /* History renders every episode ever watched in one list; offscreen
+     rows skip layout/paint until scrolled near. Height is uniform
+     (82px poster drives the content box; contain-intrinsic-size is a
+     content-box size, padding/borders add on top), so the estimate is
+     exact and the scrollbar never jumps. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 82px;
   display: flex; align-items: center; gap: 16px; padding: 12px;
   background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--r);
   cursor: pointer; outline: none;
@@ -663,13 +670,9 @@ button, input, select { font: inherit; color: inherit; }
 .detail-hero .alt { color: var(--muted); margin-bottom: 12px; }
 .detail-hero .syn { color: var(--text-2); margin: 16px 0; }
 .detail-hero .syn.clamp { display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
-.readmore { color: var(--accent-soft); cursor: pointer; font-weight: 600; }
 .kv { color: var(--muted); font-size: 13px; margin: 4px 0; }
 .kv b { color: var(--text); font-weight: 600; }
 
-.ep-toolbar { display: flex; gap: 10px; align-items: center; padding: 16px var(--gutter) 8px; flex-wrap: wrap; }
-.ep-toolbar .grow { flex: 1; }
-.ep-range { padding: 8px 12px; border-radius: var(--r-sm); background: var(--bg-2); border: 1px solid var(--line); }
 
 .eps { display: grid; grid-template-columns: repeat(auto-fill, minmax(228px, 1fr)); gap: 12px; padding: 12px var(--gutter) 48px; }
 .ep {
@@ -879,6 +882,10 @@ button, input, select { font: inherit; color: inherit; }
   .an-eps { grid-template-columns: 1fr; }
 }
 .eprow {
+  /* Same skip for the 99-row episode range (48px thumb content box,
+     74px with padding/borders). */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
   position: relative;
   display: flex;
   align-items: center;

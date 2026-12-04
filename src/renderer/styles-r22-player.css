@@ -1,0 +1,140 @@
+/* Round 22 — player features (auto-next countdown, subtitle delay,
+   ambient mode, media keys). Loaded last so it can layer over the
+   established sheets without editing them. */
+
+/* ------------------------- ambient glow (item 10) -------------------------
+   The layer sits above the picture (the video element's own black
+   background paints the letterbox bars, so a glow behind it would never
+   show) and below every control. The centre stays transparent; the
+   sampled frame colour washes in from the edges and over the bars.
+   `screen` blending means it can only lighten — dark scenes gain a halo,
+   bright scenes are barely touched. The colour itself arrives as
+   --ambient-rgb on the layer itself (player.js), so a new sample only
+   invalidates this element's style, not the whole player subtree. */
+.p-ambient {
+  position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  opacity: 0; transition: opacity 700ms var(--ease);
+  mix-blend-mode: screen;
+  background:
+    radial-gradient(ellipse 90% 90% at center,
+      transparent 52%,
+      rgb(var(--ambient-rgb, 0 0 0) / 0.55) 88%,
+      rgb(var(--ambient-rgb, 0 0 0) / 0.85) 100%);
+  box-shadow: inset 0 0 140px 30px rgb(var(--ambient-rgb, 0 0 0) / 0.45);
+}
+#player-root.ambient-on .p-ambient { opacity: 1; }
+/* The mini card is 360x202 of picture; a halo inside it is just a wash,
+   and sampling pauses there anyway (player.js). */
+#player-root.mini .p-ambient { display: none; }
+
+/* ---------------------- auto-next countdown (item 3) ----------------------
+   Bottom-right, above the control bar — the same corner the Skip button
+   uses, because the moment an episode ends is exactly when nobody has
+   moved the mouse for a while. It is the one piece of chrome idle-hide
+   and clean mode must never take away: it is a question with a deadline,
+   so it stays up (and clickable, cursor included) until answered. */
+.p-next-card {
+  position: absolute; right: 20px; bottom: 100px; z-index: 8;
+  width: 320px; max-width: calc(100% - 40px);
+  padding: 16px; border-radius: 14px;
+  color: #fff;
+  background: rgba(12, 10, 14, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(16px) saturate(1.2);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+  animation: p-next-in 240ms var(--ease);
+}
+.p-next-card[hidden] { display: none; }
+@keyframes p-next-in { from { opacity: 0; transform: translateY(10px); } }
+#player-root.idle .p-next-card,
+#player-root.clean .p-next-card { opacity: 1; pointer-events: auto; }
+#player-root.countdown { cursor: auto; }
+
+.p-next-kicker {
+  font-size: 11px; font-weight: 700; letter-spacing: 0.14em;
+  text-transform: uppercase; color: rgba(255, 255, 255, 0.62);
+}
+.p-next-title {
+  margin-top: 4px; font-size: 16px; font-weight: 700; letter-spacing: -0.2px;
+  line-height: 1.3; overflow: hidden; text-overflow: ellipsis;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.p-next-count {
+  margin-top: 6px; font-size: 13px; font-weight: 600;
+  color: rgba(255, 255, 255, 0.78); font-variant-numeric: tabular-nums;
+}
+.p-next-bar {
+  margin-top: 10px; height: 3px; border-radius: var(--pill);
+  background: rgba(255, 255, 255, 0.18); overflow: hidden;
+}
+.p-next-bar i {
+  display: block; height: 100%; width: 100%; border-radius: var(--pill);
+  background: #fff; transform-origin: left center;
+}
+.p-next-bar i.run { animation: p-next-drain 5s linear forwards; }
+@keyframes p-next-drain { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+
+.p-next-btns { display: flex; gap: 8px; margin-top: 14px; }
+.p-next-btn {
+  flex: 1; padding: 10px 14px; border-radius: var(--pill); cursor: pointer;
+  font-size: 13px; font-weight: 700; letter-spacing: 0.1px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(255, 255, 255, 0.08); color: #fff;
+  transition: background var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+.p-next-btn:hover { background: rgba(255, 255, 255, 0.18); }
+.p-next-btn:active { transform: scale(0.97); }
+.p-next-btn.primary { background: #fff; border-color: #fff; color: #141116; }
+.p-next-btn.primary:hover { background: rgba(255, 255, 255, 0.88); }
+.p-next-btn:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+
+/* Mini: the same card, compact enough for the 360x202 floating player —
+   it docks above the mini bar instead of covering the whole card. */
+#player-root.mini .p-next-card {
+  left: 8px; right: 8px; bottom: 56px; width: auto; max-width: none;
+  padding: 10px 12px; border-radius: 10px;
+}
+#player-root.mini .p-next-kicker { font-size: 9.5px; }
+#player-root.mini .p-next-title {
+  font-size: 12.5px; margin-top: 2px;
+  -webkit-line-clamp: 1;
+}
+#player-root.mini .p-next-count { font-size: 11.5px; margin-top: 2px; }
+#player-root.mini .p-next-bar { margin-top: 6px; }
+#player-root.mini .p-next-btns { margin-top: 8px; }
+#player-root.mini .p-next-btn { padding: 6px 10px; font-size: 12px; }
+
+/* ----------------------- subtitle delay (item 7) ----------------------- */
+/* The delay row's label is longer than the sheet's 66px label column;
+   widen just this row so "Subtitle delay" stays on one line. The value
+   chip is a readout, not a choice, so it never takes the picked fill. */
+.pm-field-delay .pm-field-label { flex-basis: 92px; }
+.pm-chip.pm-delay-value {
+  cursor: default; font-variant-numeric: tabular-nums;
+  color: var(--text-strong);
+}
+.pm-chip.pm-delay-value:hover { background: transparent; }
+
+/* ------------------- volume normalization (item 17) -------------------
+   The label is a full phrase, so it takes the row and the Off/On track
+   keeps a fixed width; the helper line sits under both, muted. */
+.pm-volnorm { margin-top: 8px; }
+.pm-volnorm .pm-field { margin-bottom: 2px; }
+.pm-volnorm .pm-field-label,
+.pm-ambient-row .pm-field-label { flex: 1 1 auto; }
+.pm-volnorm .pm-field .pm-chips,
+.pm-ambient-row .pm-chips { flex: 0 0 128px; }
+.pm-helper { font-size: 11px; font-weight: 500; color: var(--muted); line-height: 1.35; }
+.pm-ambient-row { margin-top: 8px; }
+
+/* Reduce motion: no entrance, no draining bar, no glow fade. The
+   countdown number itself still ticks — that is information, not motion. */
+@media (prefers-reduced-motion: reduce) {
+  .p-next-card { animation: none; }
+  .p-next-bar i.run { animation: none; }
+  .p-ambient { transition: none; }
+}
+body.reduce-motion .p-next-card { animation: none; }
+body.reduce-motion .p-next-bar i.run { animation: none; }
+body.reduce-motion .p-ambient { transition: none; }

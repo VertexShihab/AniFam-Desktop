@@ -59,8 +59,15 @@ export function toast(msg, ms = 3400) {
   setTimeout(() => node.remove(), ms);
 }
 
-export function img(src, alt = "", cls = "") {
-  const node = el("img", { src, loading: "lazy", alt, class: cls });
+export function img(src, alt = "", cls = "", opts = {}) {
+  const node = el("img", {
+    src,
+    loading: opts.loading || "lazy",
+    decoding: "async",
+    fetchpriority: opts.fetchpriority,
+    alt,
+    class: cls,
+  });
   // A dead image URL should leave the shaped box behind, not a broken glyph.
   node.addEventListener("error", () => node.classList.add("img-broken"), { once: true });
   return node;

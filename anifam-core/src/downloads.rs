@@ -40,18 +40,22 @@ use url::Url;
 
 /// MIME map from `downloads.js:10-17`.
 fn mime_for(path: &Path) -> &'static str {
-    match path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(str::to_lowercase)
-        .as_deref()
-    {
-        Some("m3u8") => "application/vnd.apple.mpegurl",
-        Some("ts") => "video/mp2t",
-        Some("m4s") | Some("mp4") => "video/mp4",
-        Some("vtt") => "text/vtt",
-        Some("json") => "application/json",
-        _ => "application/octet-stream",
+    // Case-insensitive compare on the borrowed extension — the old
+    // `to_lowercase()` allocated a String per file served. (Extensions
+    // here are ASCII; no non-ASCII char lowercases into these names.)
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if ext.eq_ignore_ascii_case("m3u8") {
+        "application/vnd.apple.mpegurl"
+    } else if ext.eq_ignore_ascii_case("ts") {
+        "video/mp2t"
+    } else if ext.eq_ignore_ascii_case("m4s") || ext.eq_ignore_ascii_case("mp4") {
+        "video/mp4"
+    } else if ext.eq_ignore_ascii_case("vtt") {
+        "text/vtt"
+    } else if ext.eq_ignore_ascii_case("json") {
+        "application/json"
+    } else {
+        "application/octet-stream"
     }
 }
 
@@ -152,6 +156,134 @@ impl PauseControl {
 /// Download concurrency (`downloads.js` `CONCURRENCY`).
 pub const CONCURRENCY: usize = 4;
 
+/// How many grabs may run at once (round 22, item 6-engine). The
+/// renderer's batch picker already starts at most 3, but single starts
+/// and overlapping batches were unbounded at engine level — each grab
+/// runs [`CONCURRENCY`] segment workers, so a handful of extra grabs
+/// meant dozens of parallel CDN connections. The gate caps that; extra
+/// grabs wait in a FIFO queue with a `"queued"` progress state.
+pub const MAX_CONCURRENT_GRABS: usize = 3;
+
+/// Counting-semaphore gate over whole grabs, with a FIFO wait queue.
+///
+/// Lives here rather than in `main.rs` so it is unit-testable in
+/// `anifam-core` (`main.rs` is the Tauri binary crate); `main.rs` owns
+/// one `Arc<DownloadGate>` in its downloads state and every `dl_start`
+/// thread acquires a permit before `run_grab`.
+pub struct DownloadGate {
+    max: usize,
+    state: Mutex<GateState>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    /// Permits currently held.
+    active: usize,
+    /// FIFO tickets of waiting grabs. A new arrival may take a permit
+    /// immediately only when nobody is queued — otherwise it lines up
+    /// behind, so a queued grab is never starved by later starts
+    /// barging into a freed slot.
+    queue: std::collections::VecDeque<u64>,
+    next_ticket: u64,
+}
+
+/// RAII permit: dropping it frees the slot and wakes the queue. Hold it
+/// for exactly the duration of the grab (done / error / cancel alike).
+pub struct GatePermit<'a> {
+    gate: &'a DownloadGate,
+}
+
+impl Drop for GatePermit<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.gate.state.lock() {
+            state.active = state.active.saturating_sub(1);
+        }
+        self.gate.changed.notify_all();
+    }
+}
+
+impl DownloadGate {
+    pub fn new(max: usize) -> Self {
+        DownloadGate {
+            max: max.max(1),
+            state: Mutex::new(GateState::default()),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// Permits currently held (diagnostics/tests).
+    pub fn active(&self) -> usize {
+        self.state.lock().map(|s| s.active).unwrap_or(0)
+    }
+
+    /// Wake every waiter so it re-checks its cancel flag now instead of
+    /// at the next timed wait. `dl_remove` calls this after inserting
+    /// the id into the cancelled set.
+    pub fn wake(&self) {
+        self.changed.notify_all();
+    }
+
+    /// Take a permit, waiting in the FIFO queue while `max` grabs are
+    /// already running. `on_queued` fires exactly once, only if the
+    /// grab actually has to wait (the caller emits the `"queued"`
+    /// progress event there); it is called without the gate lock held.
+    ///
+    /// Returns `None` when `id` is in `cancelled` — checked before
+    /// queueing and throughout the wait (timed waits, so even a missed
+    /// [`DownloadGate::wake`] cannot strand a cancelled grab) — meaning
+    /// the grab must abort without running. Pausing while queued needs
+    /// no gate support: the id stays in the caller's running set, the
+    /// pause flag is keyed by id, and `run_grab`'s workers honour it
+    /// the moment the permit lands.
+    pub fn acquire(
+        &self,
+        id: &str,
+        cancelled: &Arc<Mutex<HashSet<String>>>,
+        on_queued: impl FnOnce(),
+    ) -> Option<GatePermit<'_>> {
+        let is_cancelled = || {
+            cancelled
+                .lock()
+                .map(|set| set.contains(id))
+                .unwrap_or(false)
+        };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if is_cancelled() {
+            return None;
+        }
+        if state.queue.is_empty() && state.active < self.max {
+            state.active += 1;
+            return Some(GatePermit { gate: self });
+        }
+        let ticket = state.next_ticket;
+        state.next_ticket += 1;
+        state.queue.push_back(ticket);
+        drop(state);
+        on_queued();
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if is_cancelled() {
+                state.queue.retain(|&t| t != ticket);
+                self.changed.notify_all();
+                return None;
+            }
+            if state.queue.front() == Some(&ticket) && state.active < self.max {
+                state.queue.pop_front();
+                state.active += 1;
+                // Another slot may still be free (several permits
+                // dropped at once): let the next head re-check.
+                self.changed.notify_all();
+                return Some(GatePermit { gate: self });
+            }
+            state = match self.changed.wait_timeout(state, Duration::from_millis(250)) {
+                Ok((guard, _)) => guard,
+                Err(e) => e.into_inner().0,
+            };
+        }
+    }
+}
+
 /// Extension of a URI's path part (query/fragment stripped), lowercased
 /// with the dot — JS `extOf`, `/\.([a-z0-9]{1,5})$/i`. `""` when there is
 /// no such extension.
@@ -213,11 +345,12 @@ fn parse_attrs(line: &str) -> HashMap<String, String> {
     out
 }
 
-fn resolve_url(uri: &str, base: &str) -> Option<String> {
-    Url::parse(base)
-        .and_then(|b| b.join(uri))
-        .ok()
-        .map(|u| u.to_string())
+/// Resolve `uri` against an already-parsed base. Callers parse the
+/// playlist URL once instead of once per segment line (the old shape
+/// re-parsed the same base for every URI in the playlist). A base that
+/// did not parse resolves nothing, exactly as before.
+fn resolve_url(uri: &str, base: Option<&Url>) -> Option<String> {
+    base.and_then(|b| b.join(uri).ok()).map(|u| u.to_string())
 }
 
 /// JS `Number(x)` for a resolution height: decimal floats parse, anything
@@ -234,6 +367,7 @@ fn js_number(s: &str) -> f64 {
 /// Returns the resolved variant URL, or `None` when the master lists no
 /// usable variant.
 pub fn pick_variant(master: &str, base_url: &str, quality: u32) -> Option<String> {
+    let base = Url::parse(base_url).ok();
     let lines: Vec<&str> = master.split('\n').collect();
     let mut variants: Vec<(String, f64)> = Vec::new();
     for (i, raw) in lines.iter().enumerate() {
@@ -254,7 +388,7 @@ pub fn pick_variant(master: &str, base_url: &str, quality: u32) -> Option<String
         if uri.is_empty() {
             continue;
         }
-        let Some(url) = resolve_url(uri, base_url) else {
+        let Some(url) = resolve_url(uri, base.as_ref()) else {
             continue;
         };
         let height = attrs
@@ -298,20 +432,25 @@ pub fn pick_variant(master: &str, base_url: &str, quality: u32) -> Option<String
 /// returned jobs carry the absolute URLs. Lines are split on `\r?\n` and
 /// rejoined with `\n`, exactly like the JS.
 pub fn relink(text: &str, media_url: &str) -> (String, Vec<DownloadJob>) {
+    let base = Url::parse(media_url).ok();
     let mut jobs: Vec<DownloadJob> = Vec::new();
     let mut segs = 0usize;
     let mut keys = 0usize;
-    let mut out_lines: Vec<String> = Vec::new();
-    for raw_line in text.split('\n') {
+    // One output string instead of a Vec of per-line Strings + join;
+    // '\n' between pieces reproduces split/join byte for byte.
+    let mut out = String::with_capacity(text.len());
+    for (i, raw_line) in text.split('\n').enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
         let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         let trimmed = line.trim();
         if trimmed.is_empty() {
-            out_lines.push(line.to_string());
+            out.push_str(line);
             continue;
         }
         if trimmed.starts_with('#') {
             // Replace every URI="..." (JS global regex /URI="([^"]+)"/g).
-            let mut out = String::with_capacity(line.len());
             let mut rest = line;
             while let Some(start) = rest.find("URI=\"") {
                 let after = &rest[start + 5..];
@@ -328,39 +467,36 @@ pub fn relink(text: &str, media_url: &str) -> (String, Vec<DownloadJob>) {
                         let ext = if ext.is_empty() { ".bin" } else { ext.as_str() };
                         let name = format!("key_{keys}{ext}");
                         keys += 1;
-                        if let Some(url) = resolve_url(uri, media_url) {
-                            jobs.push(DownloadJob {
-                                url,
-                                name: name.clone(),
-                            });
-                            out.push_str(&rest[..start]);
-                            out.push_str(&format!("URI=\"{name}\""));
+                        out.push_str(&rest[..start]);
+                        out.push_str("URI=\"");
+                        if let Some(url) = resolve_url(uri, base.as_ref()) {
+                            out.push_str(&name);
+                            jobs.push(DownloadJob { url, name });
                         } else {
-                            out.push_str(&rest[..start]);
-                            out.push_str(&format!("URI=\"{uri}\""));
+                            out.push_str(uri);
                         }
+                        out.push('"');
                         rest = &after[end + 1..];
                     }
                     None => break,
                 }
             }
             out.push_str(rest);
-            out_lines.push(out);
             continue;
         }
         let ext = ext_of(trimmed);
         let ext = if ext.is_empty() { ".ts" } else { ext.as_str() };
         let name = format!("seg_{segs:05}{ext}", segs = segs);
         segs += 1;
-        if let Some(url) = resolve_url(trimmed, media_url) {
+        if let Some(url) = resolve_url(trimmed, base.as_ref()) {
             jobs.push(DownloadJob {
                 url,
                 name: name.clone(),
             });
         }
-        out_lines.push(name);
+        out.push_str(&name);
     }
-    (out_lines.join("\n"), jobs)
+    (out, jobs)
 }
 
 fn download_client() -> &'static reqwest::blocking::Client {
@@ -386,8 +522,10 @@ fn fetch_bytes(url: &str, headers: &HashMap<String, String>) -> Result<Vec<u8>, 
             .unwrap_or_else(|_| url.to_string());
         return Err(format!("HTTP {} for {pathname}", res.status().as_u16()));
     }
+    // Vec::from(Bytes) reclaims the buffer; to_vec() copied every
+    // segment a second time.
     res.bytes()
-        .map(|b| b.to_vec())
+        .map(Vec::from)
         .map_err(|e| format!("read failed for {url}: {e}"))
 }
 
@@ -793,7 +931,9 @@ pub fn list_local(root: &Path) -> Vec<serde_json::Value> {
         }
         out.push(value);
     }
-    out.sort_by_key(|a| std::cmp::Reverse(js_string(a.get("downloadedAt"))));
+    // Cached key: sort_by_key re-ran js_string (an allocation) on
+    // every comparison.
+    out.sort_by_cached_key(|a| std::cmp::Reverse(js_string(a.get("downloadedAt"))));
     out
 }
 
@@ -888,24 +1028,6 @@ pub fn downloads_root(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("downloads")
 }
 
-fn write_http_response(
-    stream: &mut TcpStream,
-    status: u16,
-    reason: &str,
-    headers: &[(String, String)],
-    body: &[u8],
-) {
-    let mut out = format!("HTTP/1.1 {status} {reason}\r\n");
-    for (k, v) in headers {
-        out.push_str(&format!("{k}: {v}\r\n"));
-    }
-    out.push_str(&format!("Content-Length: {}\r\n", body.len()));
-    out.push_str("Connection: close\r\n\r\n");
-    let _ = stream.write_all(out.as_bytes());
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
-}
-
 fn handle_file_connection(mut stream: TcpStream, base: PathBuf) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
@@ -917,9 +1039,10 @@ fn handle_file_connection(mut stream: TcpStream, base: PathBuf) {
     if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
         return;
     }
-    // Consume the remaining request headers.
+    // Consume the remaining request headers (one reused line buffer).
+    let mut line = String::new();
     loop {
-        let mut line = String::new();
+        line.clear();
         match reader.read_line(&mut line) {
             Ok(0) | Err(_) => return,
             Ok(_) => {}
@@ -929,33 +1052,57 @@ fn handle_file_connection(mut stream: TcpStream, base: PathBuf) {
         }
     }
     drop(reader);
-    let parts: Vec<&str> = request_line.split_whitespace().collect();
-    if parts.len() < 2 {
-        write_http_response(&mut stream, 400, "Bad Request", &[], b"");
+    let mut parts = request_line.split_whitespace();
+    let (Some(_method), Some(target)) = (parts.next(), parts.next()) else {
+        crate::proxy::write_response_head(&mut stream, 400, "Bad Request", &[], 0);
+        let _ = stream.flush();
         return;
-    }
+    };
     // JS: decodeURIComponent(new URL(req.url, "http://127.0.0.1").pathname).
-    let Some(rel) = raw_path_decode(parts[1]) else {
-        write_http_response(&mut stream, 400, "Bad Request", &[], b"");
+    let Some(rel) = raw_path_decode(target) else {
+        crate::proxy::write_response_head(&mut stream, 400, "Bad Request", &[], 0);
+        let _ = stream.flush();
         return;
     };
     let full = resolve_lexical(&base.join(rel.trim_start_matches('/')));
     let base_prefix = format!("{}{}", base.display(), std::path::MAIN_SEPARATOR);
     if full != base && !full.to_string_lossy().starts_with(&base_prefix) {
-        write_http_response(&mut stream, 403, "Forbidden", &[], b"");
+        crate::proxy::write_response_head(&mut stream, 403, "Forbidden", &[], 0);
+        let _ = stream.flush();
         return;
     }
-    match fs::read(&full) {
-        Ok(buf) => {
-            let headers = vec![
-                ("Content-Type".to_string(), mime_for(&full).to_string()),
-                ("Cache-Control".to_string(), "no-store".to_string()),
-                ("Access-Control-Allow-Origin".to_string(), "*".to_string()),
+    // Stream the file instead of fs::read-ing the whole segment into
+    // memory per request (offline playback fetches segment after
+    // segment through here). Same status/headers/Content-Length as
+    // before; anything that is not a readable regular file is the same
+    // 404 fs::read's error produced (missing, directory, unreadable).
+    let opened = fs::File::open(&full).and_then(|file| {
+        let len = file.metadata().and_then(|md| {
+            if md.is_file() {
+                Ok(md.len())
+            } else {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "not a regular file",
+                ))
+            }
+        })?;
+        Ok((file, len))
+    });
+    match opened {
+        Ok((mut file, len)) => {
+            let headers = [
+                ("Content-Type", mime_for(&full)),
+                ("Cache-Control", "no-store"),
+                ("Access-Control-Allow-Origin", "*"),
             ];
-            write_http_response(&mut stream, 200, "OK", &headers, &buf);
+            crate::proxy::write_response_head(&mut stream, 200, "OK", &headers, len);
+            let _ = std::io::copy(&mut file, &mut stream);
+            let _ = stream.flush();
         }
         Err(_) => {
-            write_http_response(&mut stream, 404, "Not Found", &[], b"");
+            crate::proxy::write_response_head(&mut stream, 404, "Not Found", &[], 0);
+            let _ = stream.flush();
         }
     }
 }
@@ -1596,5 +1743,150 @@ mod tests {
             .unwrap();
         assert_eq!(res.status().as_u16(), 403);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /* ------------------- download gate (round 22, item 6) ------------------ */
+
+    fn no_cancels() -> Arc<Mutex<HashSet<String>>> {
+        Arc::new(Mutex::new(HashSet::new()))
+    }
+
+    #[test]
+    fn gate_allows_max_then_blocks_until_release() {
+        let gate = Arc::new(DownloadGate::new(MAX_CONCURRENT_GRABS));
+        let cancelled = no_cancels();
+        let mut permits = Vec::new();
+        for i in 0..MAX_CONCURRENT_GRABS {
+            let permit = gate
+                .acquire(&format!("dl-{i}"), &cancelled, || {
+                    panic!("first {MAX_CONCURRENT_GRABS} grabs must not queue")
+                })
+                .expect("permit within the cap");
+            permits.push(permit);
+        }
+        assert_eq!(gate.active(), MAX_CONCURRENT_GRABS);
+
+        // The next grab queues: on_queued fires, and no permit arrives
+        // while the cap is held.
+        let (queued_tx, queued_rx) = std::sync::mpsc::channel::<()>();
+        let (acquired_tx, acquired_rx) = std::sync::mpsc::channel::<()>();
+        let waiter_gate = Arc::clone(&gate);
+        let waiter_cancelled = Arc::clone(&cancelled);
+        let waiter = std::thread::spawn(move || {
+            let permit = waiter_gate
+                .acquire("dl-queued", &waiter_cancelled, || {
+                    let _ = queued_tx.send(());
+                })
+                .expect("queued grab eventually runs");
+            let _ = acquired_tx.send(());
+            drop(permit);
+        });
+        queued_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("queued grab reports itself queued");
+        assert!(
+            acquired_rx
+                .recv_timeout(Duration::from_millis(300))
+                .is_err(),
+            "4th grab must wait while 3 permits are held"
+        );
+        assert_eq!(gate.active(), MAX_CONCURRENT_GRABS);
+
+        // Releasing one permit lets the queued grab in.
+        permits.pop();
+        acquired_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("queued grab acquires after a release");
+        waiter.join().unwrap();
+        drop(permits);
+        assert_eq!(gate.active(), 0);
+    }
+
+    #[test]
+    fn gate_cancel_wakes_queued_waiter() {
+        let gate = Arc::new(DownloadGate::new(1));
+        let cancelled = no_cancels();
+        let held = gate
+            .acquire("dl-1", &cancelled, || {})
+            .expect("first permit");
+
+        let (queued_tx, queued_rx) = std::sync::mpsc::channel::<()>();
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<bool>();
+        let waiter_gate = Arc::clone(&gate);
+        let waiter_cancelled = Arc::clone(&cancelled);
+        let waiter = std::thread::spawn(move || {
+            let permit = waiter_gate.acquire("dl-2", &waiter_cancelled, || {
+                let _ = queued_tx.send(());
+            });
+            let _ = done_tx.send(permit.is_some());
+        });
+        queued_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("second grab queues");
+
+        // dl_remove's exact sequence: mark cancelled, then wake the gate.
+        cancelled.lock().unwrap().insert("dl-2".to_string());
+        gate.wake();
+        let acquired = done_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("cancelled waiter wakes promptly");
+        assert!(!acquired, "cancelled queued grab must not run");
+        waiter.join().unwrap();
+        assert_eq!(gate.active(), 1, "the held permit is untouched");
+        drop(held);
+        assert_eq!(gate.active(), 0);
+    }
+
+    #[test]
+    fn gate_queue_is_fifo() {
+        let gate = Arc::new(DownloadGate::new(1));
+        let cancelled = no_cancels();
+        let held = gate
+            .acquire("dl-0", &cancelled, || {})
+            .expect("first permit");
+        let (order_tx, order_rx) = std::sync::mpsc::channel::<&'static str>();
+
+        // Queue A, wait until it is definitely queued, then queue B.
+        let mut waiters = Vec::new();
+        for id in ["dl-a", "dl-b"] {
+            let (queued_tx, queued_rx) = std::sync::mpsc::channel::<()>();
+            let waiter_gate = Arc::clone(&gate);
+            let waiter_cancelled = Arc::clone(&cancelled);
+            let order_tx = order_tx.clone();
+            waiters.push(std::thread::spawn(move || {
+                let permit = waiter_gate
+                    .acquire(id, &waiter_cancelled, || {
+                        let _ = queued_tx.send(());
+                    })
+                    .expect("queued grab runs");
+                let _ = order_tx.send(id);
+                drop(permit);
+            }));
+            queued_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("grab queues in order");
+        }
+        drop(held);
+        assert_eq!(
+            order_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "dl-a"
+        );
+        assert_eq!(
+            order_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "dl-b"
+        );
+        for waiter in waiters {
+            waiter.join().unwrap();
+        }
+        assert_eq!(gate.active(), 0);
+    }
+
+    #[test]
+    fn gate_acquire_when_already_cancelled_returns_none() {
+        let gate = DownloadGate::new(MAX_CONCURRENT_GRABS);
+        let cancelled = no_cancels();
+        cancelled.lock().unwrap().insert("dl-x".to_string());
+        assert!(gate.acquire("dl-x", &cancelled, || {}).is_none());
+        assert_eq!(gate.active(), 0, "no permit leaked for a cancelled grab");
     }
 }
