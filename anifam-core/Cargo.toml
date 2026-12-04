@@ -13,9 +13,18 @@ license = "MIT"
 base64 = "0.22"
 percent-encoding = "2"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "rustls-tls-native-roots", "multipart"] }
+# Round 27: the update installer download runs on the async reqwest
+# client (read/connect timeouts + cancellation) instead of the blocking
+# one, so a stalled network can neither freeze the window nor hang the
+# download. tokio is already in the tree via reqwest/Tauri; this only
+# names it directly.
+tokio = { version = "1", features = ["fs", "rt", "time"] }
 mdns-sd = "0.14"
 rust_cast = { version = "0.21", features = ["thread_safe"] }
 image = "0.25"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time"] }

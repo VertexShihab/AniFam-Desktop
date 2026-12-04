@@ -138,3 +138,123 @@
 body.reduce-motion .p-next-card { animation: none; }
 body.reduce-motion .p-next-bar i.run { animation: none; }
 body.reduce-motion .p-ambient { transition: none; }
+
+/* ------------------- Round 26: settings sheet size -------------------
+   The sheet was a fixed 356px wide with 808px of content at every window
+   size: nearly 40% of a 900px window, capped and scrolling at 1280x800,
+   and just as wide in fullscreen. It is now smaller everywhere and
+   scales with the player instead of the other way round.
+
+   One scale unit drives the inside: --pm-u follows the smaller player
+   dimension (cqmin against .player-shell, already a size container for
+   the aspect override), clamped so a small window gets a compact sheet
+   and fullscreen stops growing instead of ballooning. Width follows
+   the player width the same way, with its own floor and cap. Font
+   sizes clamp separately so text never drops below a readable floor
+   even when the spacing around it shrinks. Container units are already
+   load-bearing in this app (the aspect override's cqw/cqh), so this
+   adds no new platform requirement; the plain width/max-height lines
+   before the container ones are the parse-time fallback. */
+.p-menu {
+  --pm-u: clamp(5px, 0.8cqmin, 7.2px);
+  width: 300px;
+  width: clamp(248px, 23.5cqw, 318px);
+  max-width: calc(100cqw - 24px);
+  right: clamp(12px, 1.4cqw, 18px);
+  /* Top stays just under the top-right cluster (row 2 ends at 94px
+     windowed, 54px fullscreen); the height cap reserves the bottom
+     bar's 80px as well, so the sheet never covers the seek row or the
+     controls and scrolls inside itself instead. */
+  top: 90px;
+  max-height: calc(100% - 170px);
+  max-height: calc(100cqh - 170px);
+  padding: 0 calc(var(--pm-u) * 2) calc(var(--pm-u) * 2);
+  scrollbar-width: thin;
+}
+.p-menu::-webkit-scrollbar { width: 8px; }
+.p-menu::-webkit-scrollbar-thumb { border-width: 2px; }
+#player-root:fullscreen .p-menu,
+#player-root.win-max .p-menu {
+  top: 52px;
+  max-height: calc(100% - 132px);
+  max-height: calc(100cqh - 132px);
+}
+
+.pm-head {
+  padding: calc(var(--pm-u) * 1.55) 0;
+  font-size: clamp(12px, calc(var(--pm-u) * 2.02), 13.5px);
+  line-height: 1.3;
+}
+.pm-close { width: clamp(26px, calc(var(--pm-u) * 4.2), 30px); height: clamp(26px, calc(var(--pm-u) * 4.2), 30px); }
+
+.pm-group { padding-bottom: calc(var(--pm-u) * 1.6); }
+.pm-group + .pm-group { padding-top: calc(var(--pm-u) * 1.3); }
+.pm-label {
+  font-size: clamp(10px, calc(var(--pm-u) * 1.65), 11px);
+  line-height: 1.3;
+  margin-bottom: calc(var(--pm-u) * 1);
+}
+
+/* The chips inherited the body's 1.5 line-height, which padded every
+   row from inside the text box; 1.2 keeps the glyphs and drops the
+   empty space. Padding floors keep the hit target honest at the small
+   end of the scale. */
+.pm-chips { padding: calc(var(--pm-u) * 0.42); }
+.pm-chip {
+  padding: max(5.5px, calc(var(--pm-u) * 0.85)) calc(var(--pm-u) * 1.7);
+  font-size: clamp(11px, calc(var(--pm-u) * 1.85), 12.5px);
+  line-height: 1.2;
+}
+.pm-empty { font-size: clamp(11px, calc(var(--pm-u) * 1.8), 12px); line-height: 1.3; }
+
+.pm-field { gap: calc(var(--pm-u) * 1); margin-bottom: calc(var(--pm-u) * 0.42); }
+.pm-field-label {
+  flex-basis: clamp(54px, calc(var(--pm-u) * 9.3), 64px);
+  font-size: clamp(10.5px, calc(var(--pm-u) * 1.75), 11.5px);
+  line-height: 1.25;
+}
+.pm-field .pm-chip {
+  padding: max(5.5px, calc(var(--pm-u) * 0.85)) 2px;
+  font-size: clamp(9.5px, calc(var(--pm-u) * 1.68), 11px);
+}
+.pm-chip.pm-swatch {
+  flex-basis: clamp(24px, calc(var(--pm-u) * 3.9), 28px);
+  height: clamp(21px, calc(var(--pm-u) * 3.4), 24px);
+}
+.pm-dot { width: clamp(10px, calc(var(--pm-u) * 1.75), 12px); height: clamp(10px, calc(var(--pm-u) * 1.75), 12px); }
+
+.pm-list {
+  margin-top: calc(var(--pm-u) * 1);
+  max-height: calc(var(--pm-u) * 15.5);
+  padding: calc(var(--pm-u) * 0.55);
+}
+.pm-row {
+  padding: calc(var(--pm-u) * 0.8) calc(var(--pm-u) * 1.6);
+  font-size: clamp(11px, calc(var(--pm-u) * 1.85), 12.5px);
+  line-height: 1.3;
+}
+
+.pm-more { font-size: clamp(10.5px, calc(var(--pm-u) * 1.75), 11.5px); line-height: 1.3; }
+.pm-keys {
+  margin-top: calc(var(--pm-u) * 1.5);
+  column-gap: calc(var(--pm-u) * 1.7);
+  row-gap: calc(var(--pm-u) * 0.5);
+}
+.pm-keys kbd {
+  padding: calc(var(--pm-u) * 0.5) calc(var(--pm-u) * 1.1);
+  font-size: clamp(9.5px, calc(var(--pm-u) * 1.58), 10.5px);
+  line-height: 1.3;
+}
+.pm-keys span { font-size: clamp(10.5px, calc(var(--pm-u) * 1.75), 11.5px); line-height: 1.3; }
+
+/* Round 22 rows, rescaled with the rest: the delay label column and the
+   Off/On tracks shrink in step instead of holding their old widths. The
+   delay readout takes a wider share of its track and never wraps —
+   at the small end "50 ms" otherwise broke over two lines. */
+.pm-field-delay .pm-chip.pm-delay-value { flex: 1.45 1 0; white-space: nowrap; }
+.pm-field-delay .pm-field-label { flex-basis: clamp(76px, calc(var(--pm-u) * 12.6), 90px); }
+.pm-volnorm { margin-top: calc(var(--pm-u) * 1); }
+.pm-ambient-row { margin-top: calc(var(--pm-u) * 1); }
+.pm-volnorm .pm-field .pm-chips,
+.pm-ambient-row .pm-chips { flex-basis: clamp(102px, calc(var(--pm-u) * 17), 124px); }
+.pm-helper { font-size: clamp(10px, calc(var(--pm-u) * 1.62), 11px); }

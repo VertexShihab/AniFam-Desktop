@@ -32,6 +32,10 @@ export async function paintAppVersion() {
 
 let autoChecked = false;
 
+/** Watches for the update dialog being closed mid-download (round 27);
+ *  replaced each time a dialog opens so observers never stack. */
+let activeDialogObserver = null;
+
 /** One background check per launch, a few seconds in so launch stays
  *  fast. A failed check (offline) or an up-to-date build shows nothing;
  *  a newer release opens the update dialog — unless a dialog is already
@@ -98,18 +102,45 @@ export function showUpdateDialog(res) {
   const prog = el("p", { class: "upd-status", hidden: true });
   const err = el("p", { class: "form-error", hidden: true });
 
+  // Round 27: the download runs async in Rust, so this dialog stays
+  // alive during it — "Later" becomes "Cancel" while downloading, a
+  // failure lands in a clear error state with "Retry", and closing the
+  // dialog (Esc / backdrop) cancels the download instead of letting it
+  // finish in the background and suddenly launch the installer.
+  let downloading = false;
+
   const laterBtn = el(
     "button",
     {
       class: "btn",
       type: "button",
       onclick: () => {
+        if (downloading) {
+          window.desktop?.cancelUpdateDownload?.();
+          return;
+        }
         dismissForSession(latest);
         closeModal();
       },
     },
     "Later"
   );
+
+  // Closing the dialog mid-download (Esc / backdrop click, handled by
+  // modal.js) cancels the download: the modal root going hidden while
+  // `downloading` is the signal. One observer at a time — a fresh
+  // dialog replaces the previous one.
+  activeDialogObserver?.disconnect();
+  const modalRoot = document.getElementById("modal-root");
+  activeDialogObserver = new MutationObserver(() => {
+    if (downloading && modalRoot.hidden) {
+      window.desktop?.cancelUpdateDownload?.();
+    }
+  });
+  activeDialogObserver.observe(modalRoot, {
+    attributes: true,
+    attributeFilter: ["hidden"],
+  });
 
   let updateBtn = null;
   if (isWindows && res.download_url) {
@@ -119,10 +150,15 @@ export function showUpdateDialog(res) {
         class: "btn primary",
         type: "button",
         onclick: async () => {
+          if (downloading) return;
+          downloading = true;
           updateBtn.disabled = true;
-          laterBtn.disabled = true;
+          updateBtn.textContent = "Update now";
+          laterBtn.disabled = false;
+          laterBtn.textContent = "Cancel";
           err.hidden = true;
           bar.hidden = false;
+          bar.firstChild.style.width = "0%";
           prog.hidden = false;
           prog.textContent = "Downloading installer…";
           const unlisten = window.desktop?.onUpdateProgress?.((p) => {
@@ -141,13 +177,29 @@ export function showUpdateDialog(res) {
             // here means the launch already happened.
             prog.textContent = "Launching installer…";
           } catch (e) {
-            unlisten?.();
             bar.hidden = true;
-            prog.hidden = true;
-            err.textContent = e?.message || "The download failed. Please try again.";
-            err.hidden = false;
+            // A Rust Err(String) rejects the invoke promise with the
+            // string itself, not an Error object.
+            const message = typeof e === "string" ? e : e?.message;
+            if (message === "cancelled") {
+              err.hidden = true;
+              prog.hidden = false;
+              prog.textContent = "Download cancelled.";
+              updateBtn.textContent = "Update now";
+            } else {
+              prog.hidden = true;
+              console.warn("update download failed:", e);
+              err.textContent =
+                "The download failed. Check your connection and try again.";
+              err.hidden = false;
+              updateBtn.textContent = "Retry";
+            }
             updateBtn.disabled = false;
             laterBtn.disabled = false;
+            laterBtn.textContent = "Later";
+          } finally {
+            downloading = false;
+            unlisten?.();
           }
         },
       },

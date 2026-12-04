@@ -39,6 +39,8 @@
       appVersion: fail,
       checkUpdate: fail,
       downloadUpdate: fail,
+      // Round 27: cancelling outside Tauri is a harmless no-op.
+      cancelUpdateDownload: function () { return Promise.resolve(); },
       onUpdateProgress: function () { return function () {}; },
       downloadList: fail,
       downloadStart: fail,
@@ -136,8 +138,13 @@
     },
     // Round 10: download the Windows installer into Downloads, launch it,
     // and close the app. Progress arrives as `update:progress` events.
+    // Round 27: async in Rust — the window stays responsive, and
+    // cancelUpdateDownload stops an in-flight download.
     downloadUpdate: function (url, filename) {
       return invoke('download_update', { url: url, filename: filename });
+    },
+    cancelUpdateDownload: function () {
+      return invoke('cancel_update_download', {});
     },
     onUpdateProgress: function (fn) { return onEvent('update:progress', fn); },
     // Offline downloads live in the Rust backend; the renderer only sees

@@ -31,6 +31,7 @@ use anifam_core::relay::CastRelay;
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter, Manager, State, Window};
@@ -75,6 +76,26 @@ struct SharedHeaders(Arc<MediaHeaders>);
 /// async command awaiting on Tauri's async runtime; the deep-link and
 /// single-instance callbacks settle it from ordinary (non-async) code.
 struct PendingAuth(Mutex<Option<oneshot::Sender<AuthOutcome>>>);
+
+/// Update-installer download state (round 27): `cancel` is the flag the
+/// download loop polls (set by `cancel_update_download`); `busy` makes
+/// the download single-flight, so a Retry can never race an attempt
+/// that is still winding down.
+#[derive(Default)]
+struct UpdateDownloadState {
+    cancel: Arc<AtomicBool>,
+    busy: Arc<AtomicBool>,
+}
+
+/// Resets the update-download `busy` flag on drop, whichever way the
+/// command returns.
+struct UpdateBusyReset(Arc<AtomicBool>);
+
+impl Drop for UpdateBusyReset {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
 
 /// Offline-download state, created in `setup` once the app-data dir is
 /// known. The download file server is started lazily by the first
@@ -859,14 +880,33 @@ async fn check_update() -> UpdateCheckResult {
 /// then launch it and close the app so the installer can replace the
 /// running files (round 10). The URL must be a release asset for this
 /// repo, and the filename is kept inside the Downloads folder.
+///
+/// Round 27: async, like `check_update`. This used to be a sync command
+/// driving a blocking download, so it ran on the main thread and the
+/// window froze ("Not Responding") for the whole transfer — up to the
+/// old 300 s total timeout when the network died mid-download. Now the
+/// transfer runs on the async runtime with connect/read timeouts and a
+/// cancel flag (`cancel_update_download`); the window stays responsive,
+/// a dead network fails within the read timeout, and a partial file is
+/// never launched (see `anifam_core::update::download_asset`).
 #[tauri::command]
-fn download_update(app: AppHandle, url: String, filename: String) -> Result<String, String> {
+async fn download_update(
+    app: AppHandle,
+    state: State<'_, UpdateDownloadState>,
+    url: String,
+    filename: String,
+) -> Result<String, String> {
     if !cfg!(windows) {
         return Err("updates install from the Windows setup.exe".to_string());
     }
     if !url.starts_with("https://github.com/VertexShihab/AniFam-Desktop/releases/download/") {
         return Err("unexpected download url".to_string());
     }
+    if state.busy.swap(true, Ordering::SeqCst) {
+        return Err("an update download is already in progress".to_string());
+    }
+    let _busy = UpdateBusyReset(state.busy.clone());
+    state.cancel.store(false, Ordering::SeqCst);
     let dir = app
         .path()
         .download_dir()
@@ -878,12 +918,15 @@ fn download_update(app: AppHandle, url: String, filename: String) -> Result<Stri
     let dest = dir.join(file);
     let dest_str = dest.to_string_lossy().into_owned();
     let dest_emit = dest_str.clone();
-    anifam_core::update::download_asset(&url, &dest, &mut |done, total| {
-        let _ = app.emit(
+    let app_emit = app.clone();
+    anifam_core::update::download_asset(&url, &dest, &state.cancel, |done, total| {
+        let _ = app_emit.emit(
             "update:progress",
             serde_json::json!({ "downloaded": done, "total": total, "path": dest_emit }),
         );
-    })?;
+    })
+    .await
+    .map_err(|e| e.to_string())?;
     // Launch the installer detached, then close the app — the NSIS
     // installer runs per-user, so no elevation prompt is expected.
     std::process::Command::new(&dest)
@@ -892,9 +935,17 @@ fn download_update(app: AppHandle, url: String, filename: String) -> Result<Stri
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|e| format!("could not launch installer: {e}"))?;
-    std::thread::sleep(Duration::from_millis(500));
+    tokio::time::sleep(Duration::from_millis(500)).await;
     app.exit(0);
     Ok(dest_str)
+}
+
+/// Cancel an in-flight update download (round 27): the download loop
+/// polls this flag and stops promptly, removing its partial file. A
+/// no-op when nothing is downloading.
+#[tauri::command]
+fn cancel_update_download(state: State<'_, UpdateDownloadState>) {
+    state.cancel.store(true, Ordering::SeqCst);
 }
 
 /* ---------------------------- social login -------------------------------- */
@@ -993,6 +1044,7 @@ fn main() {
         .manage(SharedHeaders(headers))
         .manage(CastState::default())
         .manage(PendingAuth(Mutex::new(None)))
+        .manage(UpdateDownloadState::default())
         .setup(|app| {
             // Downloads root: on Windows an existing
             // `%APPDATA%\AniFam\downloads` wins, so Electron downloads
@@ -1062,6 +1114,7 @@ fn main() {
             app_version,
             check_update,
             download_update,
+            cancel_update_download,
             social_login,
             social_cancel,
             open_external
