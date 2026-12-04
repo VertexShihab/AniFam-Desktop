@@ -1153,17 +1153,19 @@ button, input, select { font: inherit; color: inherit; }
 
 /* Round 16 item 2: the top-right cluster — CC toggle, Cast, settings gear —
    at the right end of row 2, over the video where the source watermark
-   sits, so the bottom bar stops growing. One glass pill in the back chip's
-   language; the buttons keep their .pbtn glyphs, shrunk to the row. The
-   row itself takes no pointer events, so the pill opts back in. */
+   sits, so the bottom bar stops growing. The buttons keep their .pbtn
+   glyphs, shrunk to the row. The row itself takes no pointer events, so
+   the cluster opts back in.
+   Round 17: no pill — fully transparent like the bottom bar (no black,
+   no glass): the glyphs sit directly on the video with only their
+   drop-shadow, and hover is the same .pbtn wash as the bottom bar.
+   Padding is 3px (was 2px + the pill's 1px border) so the glyphs keep
+   their exact position and the row keeps its height. */
 .player-top-actions {
   display: flex; align-items: center; gap: 2px; flex: 0 0 auto;
-  margin-left: 4px; padding: 2px; border-radius: var(--pill);
+  margin-left: 4px; padding: 3px;
   color: #fff;
-  background: rgba(12, 10, 14, 0.52);
-  border: 1px solid var(--ov-3);
-  backdrop-filter: blur(12px) saturate(1.15);
-  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  background: transparent;
   pointer-events: auto;
   transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease);
 }
