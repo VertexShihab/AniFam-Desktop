@@ -23,7 +23,7 @@ import {
   skeletonHome,
   toast,
 } from "./dom.js";
-import { icon } from "./icons.js";
+import { icon, winGlyph } from "./icons.js";
 import { listView } from "./list.js";
 import { openSignIn, requireSignIn } from "./modal.js";
 import { Player } from "./player.js";
@@ -106,6 +106,311 @@ function startOfflineRetry(gen) {
 
 const paged = (resp) => (Array.isArray(resp) ? resp : resp?.data || resp?.items || []);
 const pagedMeta = (resp) => (Array.isArray(resp) ? {} : resp?.meta || resp || {});
+
+/* --------------------------- page-enter (round 18) ---------------------------
+   ytm-rs's page entry, two layers (the CSS lives in styles-glass.css):
+   the whole page fades/rises over 320ms while its cards, rows and
+   headers cascade in staggered by index. No crossfade — the old page
+   is already gone when this runs.
+
+   The engine arms on every route() and watches #view. Views paint in
+   stages (shell, skeleton, then content, sometimes header first and
+   cards after a fetch), so the animation starts when real content is
+   painted, not at the click: skeleton-only states never trigger it,
+   and a container that is still skeleton/empty when the page triggers
+   cascades its items when they land. Grouping follows ytm-rs: each
+   shelf/grid/list container is its own group, its header is index 0
+   and its items 1,2,3… left to right (capped at 14); standalone
+   blocks (hero, page header, profile cards' wrapper…) form a loose
+   sequence of their own. A group below the fold does not start until
+   it first scrolls into view — ytm-rs's arrive groups behave the
+   same ("what's laid out off screen isn't seen arriving").
+
+   In-place re-renders must not replay it: a repaint that replaces the
+   page's top-level blocks (profile/settings refresh, history and
+   continue-watching paint) stands the engine down, a container that
+   already cascaded never cascades its replacement items (My List
+   filter chips, episode search/range, list filters, Community tab
+   switches, downloads progress re-renders), and the observer disarms
+   a few seconds after the page lands. After the first scan only
+   pending containers and groups inside a newly landed top-level
+   block may still join. */
+
+const ARRIVE_CARD_CONTAINERS = ".row-items, .rank-row, .grid, .fw-grid, .genre-grid, .an-chars, .pf-cols";
+const ARRIVE_ROW_CONTAINERS = ".cw-list, .posts, .an-eps, .dl-list, .ml-chip-row, .tabs, .menu";
+const ARRIVE_CONTAINERS = `${ARRIVE_CARD_CONTAINERS}, ${ARRIVE_ROW_CONTAINERS}`;
+const ARRIVE_HEADERS = ".sec-head, .an-sec-head, .an-tabbar, .cw-head, .fw-head, .head-row, .filters, .section > h2";
+// What counts as real content rather than a skeleton-only state.
+const PAGE_REAL =
+  ".sec-head, .head-row, .hero:not(.sk), .an-hero, .pf, .tabs, .ml-chip-row, .fw-head, .cw-head, " +
+  ".filters, .state, .empty, .guest-card, .genre-grid, .section > h2, h1";
+// How long after the page lands late parts (a fetch filling a pending
+// container, home's shelves after Continue Watching) may still join.
+const PAGE_ENTER_WINDOW_MS = 3000;
+
+let pageEnter = null;
+
+function reduceMotionOn() {
+  return (
+    document.body.classList.contains("reduce-motion") ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
+function armPageEnter() {
+  disarmPageEnter();
+  // Reduce motion: no transition, no cascade — content is simply there.
+  // (The CSS also forces animation:none, for a mid-flight toggle.)
+  if (reduceMotionOn()) return;
+  const st = {
+    triggered: false,
+    pageTagged: new WeakSet(),
+    arriveTagged: new WeakSet(),
+    doneContainers: new WeakSet(),
+    pendingContainers: new Set(),
+    claimedHeaders: new WeakSet(),
+    headerByContainer: new WeakMap(),
+    topChildren: new Set(),
+    deferred: new Map(),
+    cleanupAt: new WeakMap(),
+    scanQueued: false,
+    addedTop: [],
+    timer: null,
+    observer: null,
+    io: null,
+  };
+  st.observer = new MutationObserver((records) => {
+    for (const r of records) {
+      if (r.target !== view) continue;
+      // A repaint replacing the landed page (profile refresh, history
+      // paint…) is not a navigation: stand down without animating it.
+      if (st.triggered && [...r.removedNodes].some((n) => st.topChildren.has(n))) {
+        disarmPageEnter();
+        return;
+      }
+      for (const n of r.addedNodes) if (n instanceof Element) st.addedTop.push(n);
+    }
+    queuePageEnterScan(st);
+  });
+  st.observer.observe(view, { childList: true, subtree: true });
+  st.io = new IntersectionObserver(
+    (entries) => {
+      for (const e of entries) {
+        if (!e.isIntersecting) continue;
+        st.io.unobserve(e.target);
+        const items = st.deferred.get(e.target);
+        st.deferred.delete(e.target);
+        if (items && pageEnter === st && e.target.isConnected) tagArriveItems(st, items);
+      }
+    },
+    { root: view, threshold: 0 }
+  );
+  pageEnter = st;
+  queuePageEnterScan(st);
+}
+
+function disarmPageEnter() {
+  if (!pageEnter) return;
+  pageEnter.observer.disconnect();
+  pageEnter.io.disconnect();
+  clearTimeout(pageEnter.timer);
+  pageEnter = null;
+}
+
+function queuePageEnterScan(st) {
+  if (st.scanQueued) return;
+  st.scanQueued = true;
+  requestAnimationFrame(() => {
+    st.scanQueued = false;
+    if (pageEnter === st) scanPageEnter(st);
+  });
+}
+
+/* Remove the animation classes once both layers have finished, so no
+   element keeps a transform that could break fixed positioning, menus
+   or the card hover lift. One deadline per element, extended if the
+   second layer is tagged after the first — removing a class early
+   would restart the surviving animation. */
+function scheduleEnterCleanup(st, node, ms) {
+  const at = Date.now() + ms;
+  if ((st.cleanupAt.get(node) || 0) >= at) return;
+  st.cleanupAt.set(node, at);
+  setTimeout(() => {
+    if (st.cleanupAt.get(node) > Date.now()) return;
+    node.classList.remove("page-enter", "arrive", "arrive-row");
+    node.style.removeProperty("--arrive-i");
+  }, ms + 80);
+}
+
+function tagPageLayer(st, node) {
+  if (st.pageTagged.has(node)) return;
+  st.pageTagged.add(node);
+  node.classList.add("page-enter");
+  scheduleEnterCleanup(st, node, 320);
+}
+
+function tagArriveItems(st, items) {
+  if (reduceMotionOn()) return;
+  for (const { node, kind, index } of items) {
+    if (!node.isConnected || node.classList.contains("arrive")) continue;
+    const i = Math.min(index, 14);
+    node.style.setProperty("--arrive-i", String(i));
+    node.classList.add("arrive");
+    if (kind === "row") node.classList.add("arrive-row");
+    scheduleEnterCleanup(st, node, i * 45.5 + 559);
+  }
+}
+
+/* The header that belongs to a container: the nearest preceding
+   sibling (of the container, then of each ancestor up to #view's
+   child) that is a header or wraps one — a shelf's .sec-head, the
+   section above a search grid, the head wrap above the downloads
+   list. Claimed once, so two groups never share a header. */
+function arriveHeaderFor(st, container) {
+  // Remembered per container: a pending container's header is claimed
+  // on the first scan, and its items must keep their index offset
+  // when they land on a later scan.
+  if (st.headerByContainer.has(container)) return st.headerByContainer.get(container);
+  let found = null;
+  let node = container;
+  while (node && node !== view && !found) {
+    let sib = node.previousElementSibling;
+    while (sib && !found) {
+      if (!sib.matches(ARRIVE_CONTAINERS)) {
+        const head = sib.matches(ARRIVE_HEADERS) ? sib : sib.querySelector(":scope > .head-row, :scope > h2");
+        if (head && !st.claimedHeaders.has(head) && !head.closest(".sk")) {
+          st.claimedHeaders.add(head);
+          found = head;
+        }
+      }
+      sib = sib.previousElementSibling;
+    }
+    node = node.parentElement;
+  }
+  st.headerByContainer.set(container, found);
+  return found;
+}
+
+/* Collect the cascade groups currently in #view: one per container
+   (header index 0, items after it), plus the loose standalone blocks
+   in document order. A container still holding skeleton/loader
+   children (or nothing) is pending: its header cascades now, its
+   items when they land. */
+function collectArriveGroups(st) {
+  const groups = [];
+  const containers = [...view.querySelectorAll(ARRIVE_CONTAINERS)].filter((c) => !c.closest(".sk"));
+  for (const container of containers) {
+    const kind = container.matches(ARRIVE_CARD_CONTAINERS) ? "card" : "row";
+    const header = arriveHeaderFor(st, container);
+    const kids = [...container.children].filter(
+      (k) => !k.classList.contains("sk") && !k.classList.contains("loader") && !k.querySelector(".sk")
+    );
+    const pending = kids.length === 0 || kids.length < container.children.length;
+    const items = [];
+    if (header) items.push({ node: header, kind: "row", index: 0 });
+    kids.forEach((node, i) => items.push({ node, kind, index: i + (header ? 1 : 0) }));
+    groups.push({ anchor: header || container, container, items, pending, hasItems: kids.length > 0 });
+  }
+  // Loose blocks: walk the page's structure; wrappers that contain a
+  // group or a claimed header are recursed into, everything else that
+  // is a real block cascades as one item of the loose sequence.
+  const loose = [];
+  const claimed = new Set(groups.flatMap((g) => g.items.map((i) => i.node)));
+  const walk = (parent) => {
+    for (const child of parent.children) {
+      if (child.classList.contains("page-shell") || child.classList.contains("sk")) continue;
+      // Pagers and bare buttons (Load more) are furniture, not blocks.
+      if (child.matches(".pager, button")) continue;
+      if (child.matches(ARRIVE_CONTAINERS) || claimed.has(child)) continue;
+      if (child.querySelector(ARRIVE_CONTAINERS) || child.querySelector(ARRIVE_HEADERS)) {
+        walk(child);
+        continue;
+      }
+      if (child.children.length || child.textContent.trim()) loose.push(child);
+    }
+  };
+  walk(view);
+  loose.forEach((node, i) =>
+    groups.push({ anchor: node, container: null, items: [{ node, kind: "row", index: i }], pending: false, hasItems: true })
+  );
+  return groups;
+}
+
+function scanPageEnter(st) {
+  if (reduceMotionOn()) return disarmPageEnter();
+  const addedTop = st.addedTop.splice(0);
+  const firstScan = !st.triggered;
+  if (firstScan) {
+    // Wait for real content: the router's shell and skeleton-only
+    // states do not count, so the animation plays when the new page
+    // is painted, not while it is still loading.
+    const ready = [...view.children].some(
+      (child) =>
+        !child.classList.contains("page-shell") &&
+        (child.children.length || child.textContent.trim()) &&
+        !(child.querySelector(".sk, .loader") && !child.querySelector(PAGE_REAL))
+    );
+    if (!ready) return;
+    st.triggered = true;
+    st.topChildren = new Set(view.children);
+    for (const child of view.children) {
+      if (!child.classList.contains("page-shell")) tagPageLayer(st, child);
+    }
+    st.timer = setTimeout(() => {
+      // The observer stands down; below-fold groups already deferred
+      // to the IntersectionObserver still cascade when scrolled to.
+      st.observer.disconnect();
+    }, PAGE_ENTER_WINDOW_MS);
+  } else {
+    // Late top-level blocks (home's shelves landing after Continue
+    // Watching) join the page layer; replacements never reach here —
+    // the observer stands down on those first.
+    for (const node of addedTop) {
+      if (node.isConnected && node.parentElement === view && !node.classList.contains("page-shell")) {
+        st.topChildren.add(node);
+        tagPageLayer(st, node);
+      }
+    }
+  }
+
+  const viewBottom = view.getBoundingClientRect().bottom;
+  for (const group of collectArriveGroups(st)) {
+    const { container } = group;
+    if (container && st.doneContainers.has(container)) continue;
+    if (!firstScan) {
+      // After the page has landed, only a pending container filling
+      // in or a group inside a newly landed top-level block may still
+      // join. Anything else first seen now is an in-place re-render
+      // (a filter chip, a tab switch, a progress repaint) and is
+      // left exactly as it painted.
+      const joinsLate =
+        (container && st.pendingContainers.has(container)) ||
+        addedTop.some((top) => top === group.anchor || top.contains(group.anchor));
+      if (!joinsLate) continue;
+    }
+    if (container) {
+      if (group.pending) st.pendingContainers.add(container);
+      else if (group.hasItems) {
+        st.pendingContainers.delete(container);
+        st.doneContainers.add(container);
+      }
+    }
+    const fresh = group.items.filter((i) => !st.arriveTagged.has(i.node));
+    if (!fresh.length) continue;
+    for (const i of fresh) st.arriveTagged.add(i.node);
+    // Below the fold: hold the group until it first shows, like
+    // ytm-rs. The anchor is the header when there is one.
+    if (group.anchor.getBoundingClientRect().top > viewBottom + 40) {
+      // Merge with anything already deferred for this anchor (a
+      // pending container below the fold whose items land before it
+      // is scrolled to: header first, cards after).
+      st.deferred.set(group.anchor, [...(st.deferred.get(group.anchor) || []), ...fresh]);
+      st.io.observe(group.anchor);
+    } else {
+      tagArriveItems(st, fresh);
+    }
+  }
+}
 
 /* ------------------------------ cards ------------------------------ */
 
@@ -863,6 +1168,9 @@ const ROUTE_TITLES = {
 };
 
 function route() {
+  // Round 18: every navigation arms the page-enter animation; it plays
+  // when the new page's content is painted (see armPageEnter above).
+  armPageEnter();
   runRoute(nextNav());
 }
 
@@ -898,7 +1206,11 @@ async function runRoute(gen) {
   // the click lands, online or offline. The view replaces the shell with
   // its own content (or an offline state with a retry button) when ready.
   clear(view);
-  view.append(pageLoading(ROUTE_TITLES[parts[0]] ?? "Home"));
+  const shell = pageLoading(ROUTE_TITLES[parts[0]] ?? "Home");
+  // The shell is a loading state, not the page: the page-enter engine
+  // ignores it and animates the real content when the view paints it.
+  shell.classList.add("page-shell");
+  view.append(shell);
 
   try {
     if (!parts.length) return await homeView();
@@ -1236,10 +1548,45 @@ try {
   if (localStorage.getItem("anifam.reduce-motion") === "1") document.body.classList.add("reduce-motion");
 } catch { /* ignore */ }
 
-// Custom window controls (frameless window, main.js).
+// Custom window controls (frameless window, main.js). Round 18: these
+// are the notch buttons, with ytm-rs's 1px / 10px glyphs (winGlyph in
+// icons.js) and a maximize/restore swap. The glyph follows the real
+// window state: the toggle's own answer first, then a re-query on
+// resize, so double-click maximise, drag-snap and Win+arrow all land
+// on the right glyph too. The player's slim title bar keeps its own
+// buttons and glyphs, untouched.
+const winMaxBtn = document.getElementById("win-max");
+function paintWinMax(maximized) {
+  if (!winMaxBtn || typeof maximized !== "boolean") return;
+  winMaxBtn.innerHTML = winGlyph(maximized ? "restore" : "maximize");
+  winMaxBtn.title = maximized ? "Restore" : "Maximise";
+  winMaxBtn.setAttribute("aria-label", maximized ? "Restore" : "Maximise");
+}
+function syncWinMax() {
+  window.desktop?.windowIsMaximized?.().then(paintWinMax).catch(() => {});
+}
+/* The window manager's maximized flag lags the resize itself (seen on
+   the VM: the first query after maximising still answered false), so
+   a state change re-queries a few times over the next second instead
+   of trusting one answer. */
+function syncWinMaxSoon() {
+  syncWinMax();
+  setTimeout(syncWinMax, 200);
+  setTimeout(syncWinMax, 600);
+}
 document.getElementById("win-min")?.addEventListener("click", () => window.desktop?.windowMinimize?.());
-document.getElementById("win-max")?.addEventListener("click", () => window.desktop?.windowMaximize?.());
+winMaxBtn?.addEventListener("click", async () => {
+  const maximized = await window.desktop?.windowMaximize?.().catch(() => undefined);
+  if (typeof maximized === "boolean") paintWinMax(maximized);
+  syncWinMaxSoon();
+});
 document.getElementById("win-close")?.addEventListener("click", () => window.desktop?.windowClose?.());
+let winMaxSyncTimer = null;
+window.addEventListener("resize", () => {
+  clearTimeout(winMaxSyncTimer);
+  winMaxSyncTimer = setTimeout(syncWinMaxSoon, 120);
+});
+syncWinMax();
 // Round 14: NO top-bar dblclick handler here — the top bar is a
 // data-tauri-drag-region, and Tauri's injected drag script already
 // maximises on double-click. A handler here as well would toggle maximise
@@ -1291,10 +1638,12 @@ setIco("nav-back", "chevronLeft");
 setIco("nav-fwd", "chevronRight");
 setIco("nav-reload", "refresh");
 setIco("settings-ico", "gear", 20);
-// Window controls: thin-line SVGs (icons.js), not typed glyphs.
-setIco("win-min", "winMin", 12);
-setIco("win-max", "winMax", 11);
-setIco("win-close", "close", 12);
+// Notch window controls: ytm-rs's 1px / 10px glyphs (winGlyph in
+// icons.js), not typed glyphs. The maximize glyph is repainted by
+// paintWinMax above whenever the window state changes.
+document.getElementById("win-min").innerHTML = winGlyph("minimize");
+document.getElementById("win-max").innerHTML = winGlyph("maximize");
+document.getElementById("win-close").innerHTML = winGlyph("close");
 
 // Sidefix: the sidebar version badge is gone with the expanded sidebar —
 // paintAppVersion now only paints Settings → About — but the update check

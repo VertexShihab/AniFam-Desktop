@@ -28,6 +28,33 @@ export function icon(name, size = 16) {
   return wrap(BODIES[name] || "", size);
 }
 
+/* Round 18: the main top bar's notch window glyphs, at ytm-rs's exact
+   geometry (titlebar.rs paint_button): 1px stroke, ten points across,
+   centred. They cannot ride the 24px / 1.75-stroke set above — at the
+   size they render, that stroke and grid would not land on 1px/10px —
+   so they are drawn on a 12-unit grid (the glyph occupies the middle
+   10, leaving room for the stroke's outer half) and rendered at 12px.
+   Minimize is a 10px dash; maximize a 10x10 square, radius 2; restore
+   an 8x8 front square offset (-1,+1), radius 1.5, with the rear
+   window's top and right edges offset (+1,-1); close an X of two
+   10x10 diagonals. The player's slim title bar keeps winMin / winMax /
+   close from the set below — these are the main notch's alone. */
+const WIN_GLYPHS = {
+  minimize: `<path d="M1 6h10" />`,
+  maximize: `<rect x="1" y="1" width="10" height="10" rx="2" />`,
+  restore:
+    `<rect x="1" y="3" width="8" height="8" rx="1.5" />` +
+    `<path d="M5 1h6M11 1v6" />`,
+  close: `<path d="M1 1l10 10M11 1L1 11" />`,
+};
+
+export function winGlyph(kind) {
+  return (
+    `<svg viewBox="0 0 12 12" width="12" height="12" fill="none" stroke="currentColor" ` +
+    `stroke-width="1" aria-hidden="true">${WIN_GLYPHS[kind] || ""}</svg>`
+  );
+}
+
 const BODIES = {
   home: `<path d="M4 11.5 12 4l8 7.5" /><path d="M6 10.5V20h12v-9.5" /><path d="M10 20v-5.5h4V20" />`,
   compass: `<circle cx="12" cy="12" r="8.4" />` + solid("m15.5 8.5-2 5-5 2 2-5z"),
