@@ -36,3 +36,9 @@ cargo tauri build
 
 Windows installers are built by GitHub Actions (`.github/workflows/build.yml`)
 on `v*` tags; Linux .deb / AppImage are built locally.
+
+Before any release, run `bash scripts/verify-version.sh [vX.Y.Z]` — it fails
+unless `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `Cargo.lock`
+all carry the same version (and the tag, when given). The app's displayed
+version comes from `CARGO_PKG_VERSION`, so a stale `Cargo.toml` ships a
+binary that reports the old version and asks to update forever (v2.3.8).
