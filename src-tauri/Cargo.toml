@@ -1,6 +1,6 @@
 [package]
 name = "anifam-tauri"
-version = "2.3.15"
+version = "2.3.16"
 edition = "2021"
 description = "AniFam for Windows — Tauri v2 port of the Electron app. Renderer unchanged; Rust backend (anifam-core) replaces the Electron main process."
 license = "MIT"

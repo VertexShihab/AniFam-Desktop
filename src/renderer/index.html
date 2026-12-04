@@ -56,7 +56,12 @@
             <button id="search-toggle" class="icon-btn search-toggle" type="button" title="Search (Ctrl+K)" aria-label="Search"></button>
             <input id="searchbox" type="search" placeholder="Search anime…" aria-label="Search anime" />
             <button id="search-close" class="search-close" type="button" title="Close search (Esc)" aria-label="Close search"></button>
-            <div id="suggest" hidden></div>
+            <!-- data-tauri-drag-region="false": the top bar is a "deep"
+                 drag region and suggestion rows are plain divs, so without
+                 this opt-out Tauri's drag script treats a mousedown on a
+                 suggestion as a window drag and the click never fires
+                 (round 28). Same opt-out as .p-tb-brand in the player. -->
+            <div id="suggest" hidden data-tauri-drag-region="false"></div>
           </form>
           <span class="topbar-flex" aria-hidden="true"></span>
           <span id="net" class="net" hidden>Offline</span>

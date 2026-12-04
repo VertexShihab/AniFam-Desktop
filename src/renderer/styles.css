@@ -345,6 +345,11 @@ button, input, select { font: inherit; color: inherit; }
   position: absolute; top: 48px; left: 0; right: 0; max-height: 384px; overflow: auto;
   background: var(--bg-2); border: 1px solid var(--line-2); border-radius: var(--r);
   box-shadow: var(--shadow-lg); z-index: 40;
+  /* Round 28: the dropdown hangs below the pill, outside the form's own
+     no-drag box — opt the whole dropdown out of the top bar's drag
+     region explicitly (WebView2 side; the Tauri-script side is the
+     data-tauri-drag-region="false" in index.html). */
+  -webkit-app-region: no-drag;
 }
 /* Belt and braces with the fetch guard in app.js: the dropdown can never
    render while the bar is collapsed, not even mid-animation, where it
