@@ -326,10 +326,13 @@
 #topbar {
   height: var(--topbar-h);
   flex: 0 0 auto;
-  /* Round 18: the right padding reserves the notch's 142px plus a 6px
-     gap, so the theme toggle (the last in-flow item) sits immediately
-     left of the notch and nothing ever slides under it. */
-  padding: 0 148px 0 16px;
+  /* Round 18: the right padding reserves the notch's 142px plus a gap,
+     so the theme toggle (the last in-flow item) sits immediately left
+     of the notch and nothing ever slides under it. Round 19: the gap
+     is 12px, so the toggle's hover tile also clears the notch's 8px
+     concave flare (which reaches 8px left of the notch box at the top
+     edge) by 4px instead of sliding under it. */
+  padding: 0 154px 0 16px;
   gap: 10px;
   /* Glass, like the sidebar — the bar floats above scrolling content. */
   background: var(--glass-fill);
@@ -379,6 +382,30 @@
 .icon-btn:disabled { opacity: 0.35; cursor: default; }
 .icon-btn svg { width: 18px; height: 18px; }
 
+/* Round 19: the theme toggle rides the notch's axis, not the top bar's.
+   As a plain .icon-btn it was 34x34 centred in the 56px bar (centre
+   28px from the top, bottom edge 13px below the notch), which read as
+   oversized and dropped next to the 32px notch whose buttons centre
+   15px from the top. Now it is a 30x30 tile flush with the top edge —
+   centre exactly on the notch buttons' 15px line, bottom edge 2px
+   above the notch's — with a 16px glyph, so it sits in the same row
+   as the 22px avatar and the 30x24 window buttons without joining the
+   notch. Rest colour, hover/pressed fills and timing match the notch
+   buttons (--text-2, --ov-2 / --ov-3, 65ms ease-out); no press scale,
+   like them. The 12px gap to the notch box comes from #topbar's right
+   padding above. */
+#theme-btn {
+  width: 30px;
+  height: 30px;
+  align-self: flex-start;
+  border-radius: 8px;
+  color: var(--text-2);
+  transition: background 65ms ease-out, color 65ms ease-out;
+}
+#theme-btn:hover { background: var(--ov-2); color: var(--text); }
+#theme-btn:active { background: var(--ov-3); transform: none; }
+#theme-btn svg { width: 16px; height: 16px; }
+
 .nav-arrows { display: flex; gap: 2px; align-items: center; }
 
 /* Search glass (dark): 0.08 fill, thin border, subtle backdrop blur —
@@ -402,8 +429,9 @@
    from the window top, above the bar's own centre line, exactly like
    ytm-rs. Width is the sum of its parts: 8 pad + 30 avatar + 7 sep
    zone + 94 window buttons (3x30 + 2x2 gaps) + 3 edge pad = 142px.
-   Fill is ytm-rs's notch_fill: black 42% in dark, white 55% in light,
-   no border. Bottom-left corner radius 14px; the top-left meets the
+   Fill is ytm-rs's notch_fill in dark (black 42%); in light it departs
+   from ytm-rs's white 55% (round 20, below). No border either way.
+   Bottom-left corner radius 14px; the top-left meets the
    window's top edge with an 8px concave flare (the ::before below);
    top-right and bottom-right are square against the window corner.
    The theme toggle has no ytm-rs equivalent in the notch, so it stays
@@ -434,7 +462,20 @@
   -webkit-app-region: drag;
   transition: background var(--slow) var(--ease);
 }
-[data-theme="light"] .top-right-cluster { --notch-fill: rgba(255, 255, 255, 0.55); }
+/* Round 20: light fill departs from ytm-rs's white 55%. In ytm-rs that
+   white reads against a transparent/different backdrop; here the notch
+   sits on AniFam's white-glass top bar (white 72% over the white-83%
+   scrim, so ~#fff untinted and still ~#f3f3f3–#fff3f3 under a strong
+   poster tint), and white-on-white made the notch nearly invisible —
+   only the glyphs showed. Black 12% instead: the same translucent-
+   black family as the light overlays (--ov-2/--ov-3, the separator),
+   so the poster tint still shows through it, landing at ~#e0e0e0
+   untinted and ~#d6d6d6 tinted — a soft light grey that clearly reads
+   as a surface against the bar in both states without going heavy.
+   Glyphs need no change: --text-2 (#56525e) still contrasts ~5.8:1
+   on it, hover/pressed (--ov-2/--ov-3) composite a clear step darker,
+   the separator (black 18%) stays visible, and close-red is untouched. */
+[data-theme="light"] .top-right-cluster { --notch-fill: rgba(0, 0, 0, 0.12); }
 /* The 8px concave flare where the notch's left side meets the top edge:
    ytm-rs paints the corner square less a quarter circle of radius 8
    centred on the square's bottom-left. A radial gradient centred on

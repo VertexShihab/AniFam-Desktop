@@ -701,7 +701,15 @@ button, input, select { font: inherit; color: inherit; }
 }
 
 /* ---------- anime detail ---------- */
-.an-page { padding-bottom: 40px; animation: fadein .25s ease-out; }
+/* No entry animation of its own (round 21): the old `fadein .25s` here
+   predated round 18's page-enter, which overrides it while the
+   .page-enter class is on — and the moment the engine's cleanup removed
+   that class (320ms + 80ms), the computed animation reverted to fadein
+   and the whole detail page faded in a second time (the flicker in the
+   user's v2.3.12 video, reset exactly 400ms after entry). Round 18's
+   page-enter + cascade is the detail page's entry, like every other
+   page; with reduce motion the content is simply there. */
+.an-page { padding-bottom: 40px; }
 
 .an-hero { position: relative; }
 .an-banner { height: 330px; background-size: cover; background-position: center 28%; }

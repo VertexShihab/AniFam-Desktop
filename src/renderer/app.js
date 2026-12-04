@@ -1505,7 +1505,7 @@ const themeBtn = document.getElementById("theme-btn");
 function paintThemeBtn() {
   const resolved = resolvedTheme();
   if (themeBtn) {
-    themeBtn.innerHTML = icon(resolved === "dark" ? "sun" : "moon", 18);
+    themeBtn.innerHTML = icon(resolved === "dark" ? "sun" : "moon", 16);
     themeBtn.title = `Theme: ${resolved} (click for ${resolved === "dark" ? "light" : "dark"})`;
   }
   // Tint survives a theme flip in both themes now (light = soft pastel

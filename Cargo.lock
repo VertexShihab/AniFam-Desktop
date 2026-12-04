@@ -76,7 +76,7 @@ dependencies = [
 
 [[package]]
 name = "anifam-tauri"
-version = "2.3.12"
+version = "2.3.13"
 dependencies = [
  "anifam-core",
  "serde",
