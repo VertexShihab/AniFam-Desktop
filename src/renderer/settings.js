@@ -152,6 +152,30 @@ const THEME_LABELS = [
 ];
 
 function appearanceCard() {
+  // The motion switch lives here now (Round 16), not in its own "App" card
+  // — one option didn't need its own box. It flips the same body class and
+  // localStorage key app.js reads on startup, so the change applies at once
+  // and survives a restart.
+  const motionToggle = (checked) => {
+    document.body.classList.toggle("reduce-motion", checked);
+    try {
+      localStorage.setItem("anifam.reduce-motion", checked ? "1" : "0");
+    } catch { /* ignore */ }
+  };
+
+  const switchRow = (checked, onChange, label, hint) => {
+    const input = el("input", { type: "checkbox" });
+    input.checked = checked;
+    input.onchange = () => onChange(input.checked);
+    return el(
+      "label",
+      { class: "pf-sw" },
+      input,
+      el("span", { class: "track" }),
+      el("span", { class: "pf-sw-text" }, el("b", {}, label), el("em", {}, hint))
+    );
+  };
+
   const seg = el("div", { class: "pf-seg", role: "group", "aria-label": "Theme" });
   const chips = THEME_LABELS.map(([value, label]) =>
     el("button", { class: "pf-seg-btn", type: "button", onclick: () => pick(value) }, label)
@@ -184,46 +208,13 @@ function appearanceCard() {
       el("span", { class: "pf-sw-text" }, el("b", {}, "Theme"), el("em", {}, "Auto follows your Windows setting.")),
       seg
     ),
-    el("p", { class: "pf-note" }, "Kept on this computer and applied the moment you pick it.")
-  );
-}
-
-/* ---------------------------------- app ---------------------------------- */
-
-// The motion switch lives here now, not in the old sidebar popover. It
-// flips the same body class and localStorage key app.js reads on startup,
-// so the change applies at once and survives a restart. (Round 14: the
-// "Collapse sidebar" switch is gone with the collapse behaviour itself.)
-function appCard() {
-  const motionToggle = (checked) => {
-    document.body.classList.toggle("reduce-motion", checked);
-    try {
-      localStorage.setItem("anifam.reduce-motion", checked ? "1" : "0");
-    } catch { /* ignore */ }
-  };
-
-  const switchRow = (checked, onChange, label, hint) => {
-    const input = el("input", { type: "checkbox" });
-    input.checked = checked;
-    input.onchange = () => onChange(input.checked);
-    return el(
-      "label",
-      { class: "pf-sw" },
-      input,
-      el("span", { class: "track" }),
-      el("span", { class: "pf-sw-text" }, el("b", {}, label), el("em", {}, hint))
-    );
-  };
-
-  return card(
-    "App",
-    null,
     switchRow(
       document.body.classList.contains("reduce-motion"),
       motionToggle,
       "Reduce motion",
       "Calmer transitions and no decorative movement."
-    )
+    ),
+    el("p", { class: "pf-note" }, "Kept on this computer and applied the moment you pick it.")
   );
 }
 
@@ -356,7 +347,6 @@ export async function settingsView(view) {
                 el("button", { class: "btn primary", onclick: () => openSignIn() }, "Sign in")
               ),
           appearanceCard(),
-          appCard(),
           backupCard(),
           aboutCard()
         )

@@ -637,6 +637,13 @@
   transform: none;
   pointer-events: auto;
 }
+/* Round 16 item 2: the top-right cluster fades with the title on idle —
+   only the back chip stays. */
+#player-root.idle .player-sub .player-top-actions {
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+}
 /* Nothing may ever paint over the way out: the back chip sits above the
    video, the vignette and the spinner, so a click on it always lands on it. */
 #player-root .p-back {
@@ -667,6 +674,11 @@
 #player-root.win-max .player-top { display: none; }
 #player-root:fullscreen .player-sub,
 #player-root.win-max .player-sub { top: 0; }
+
+/* Round 16 item 2: the sheet hangs under the cluster, so in fullscreen /
+   maximised — where row 2 slides to the top edge — its top follows. */
+#player-root:fullscreen .p-menu,
+#player-root.win-max .p-menu { top: 56px; }
 
 /* Fullscreen idle hides ALL chrome: row 1 is already gone above; row 2
    (back chip + title) and the bottom bar fade out as well, and so does the

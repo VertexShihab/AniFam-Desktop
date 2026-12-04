@@ -790,6 +790,14 @@
 .dl-actions { display: flex; gap: 8px; align-items: center; flex: 0 0 auto; }
 .btn.small { padding: 6px 12px; font-size: 12.5px; border-radius: var(--r-sm); }
 
+/* Round 16, item 3: the global .btn:hover lift (styles-glass.css,
+   translateY(-1px)) moved the Pause/Resume/Cancel buttons 1px up on hover
+   — a bump on a row whose whole point is steady progress. Inside
+   .dl-actions hover changes colour only, and every button keeps one fixed
+   width, so Pause <-> Resume never shoves Cancel sideways either. */
+.dl-actions .btn { width: 96px; }
+.dl-actions .btn:hover { transform: none; }
+
 .dl-thumb.placeholder {
   display: flex; align-items: center; justify-content: center;
   color: var(--muted); font-size: 20px; border: 1px dashed var(--line-2);

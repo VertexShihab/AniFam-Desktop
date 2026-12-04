@@ -1151,6 +1151,32 @@ button, input, select { font: inherit; color: inherit; }
   opacity: 0; transform: translateY(-8px); pointer-events: none;
 }
 
+/* Round 16 item 2: the top-right cluster — CC toggle, Cast, settings gear —
+   at the right end of row 2, over the video where the source watermark
+   sits, so the bottom bar stops growing. One glass pill in the back chip's
+   language; the buttons keep their .pbtn glyphs, shrunk to the row. The
+   row itself takes no pointer events, so the pill opts back in. */
+.player-top-actions {
+  display: flex; align-items: center; gap: 2px; flex: 0 0 auto;
+  margin-left: 4px; padding: 2px; border-radius: var(--pill);
+  color: #fff;
+  background: rgba(12, 10, 14, 0.52);
+  border: 1px solid var(--ov-3);
+  backdrop-filter: blur(12px) saturate(1.15);
+  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  pointer-events: auto;
+  transition: opacity var(--slow) var(--ease), transform var(--slow) var(--ease);
+}
+.player-top-actions .pbtn { width: 32px; height: 32px; }
+/* The bar is transparent, so the glyphs carry their own shadow — same as
+   the bottom bar's buttons — to stay readable on bright video. */
+.player-top-actions .pbtn svg { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.55)); }
+/* Idle fades the cluster with the title, like the rest of row 2: only the
+   back chip stays (see styles-glass.css, "always a way out"). */
+#player-root.idle .player-sub .player-top-actions {
+  opacity: 0; transform: translateY(-8px); pointer-events: none;
+}
+
 /* Brand mark inside the slim bar: always the dark logo (the player pins
    its own dark vars, so no light-theme swap here). Non-interactive, like
    AniStation's player-mode brand — Back is the way out. */
@@ -1365,7 +1391,9 @@ button, input, select { font: inherit; color: inherit; }
    whatever is selected. Selection used to be a red wash on black, which read as
    a warning rather than a setting. */
 .p-menu {
-  position: absolute; right: 22px; bottom: 84px; width: 356px; max-height: 90%; overflow-y: auto; z-index: 7;
+  /* Round 16 item 2: anchored under the top-right cluster now that the
+     gear lives there, not above the bottom bar. */
+  position: absolute; right: 22px; top: 96px; width: 356px; max-height: calc(100% - 112px); overflow-y: auto; z-index: 7;
   background: var(--card); border: 1px solid var(--line); border-radius: var(--r);
   padding: 0 16px 16px;
   box-shadow: var(--shadow-lg); animation: menupop var(--slow) var(--ease);

@@ -234,6 +234,7 @@ export class Player {
     document.head.append(this._cueStyle);
 
     this._wire();
+    this._paintSubs();
     this._paintSubStyle();
     this._paintAspect();
   }
@@ -286,6 +287,13 @@ export class Player {
     this.miniBar.hidden = true;
     this.shell.append(this.miniBar);
     $("p-cast").innerHTML = icon("cast", 18);
+    // Round 16 item 2: the settings gear, Cast and the CC toggle move out
+    // of the crowded bottom bar into a top-right cluster in row 2, over the
+    // video where the source watermark sits. The nodes move, so their
+    // listeners (wired below) move with them; index.html is untouched.
+    this.topActions = el("div", { id: "p-top-actions", class: "player-top-actions" });
+    this.topActions.append($("p-subs"), $("p-cast"), $("p-settings"));
+    $("p-party").after(this.topActions);
     this.skipBtn.replaceChildren(el("span", { html: icon("next", 16) }), this.skipLabel);
 
     // The way out must answer on the FIRST press, not the first click.
@@ -337,7 +345,9 @@ export class Player {
     this._paintMute();
 
     $("p-settings").onclick = () => this.toggleMenu("speed");
-    $("p-subs").onclick = () => this.toggleMenu("subs");
+    // Round 16 item 2: CC is a direct toggle now, not a sheet opener — the
+    // sheet keeps the track list for choosing a language.
+    $("p-subs").onclick = () => this._toggleSubtitles();
     $("p-cast").onclick = () => this._onCastButton();
     $("p-dl").onclick = () => this._downloadCurrent();
     this.pipBtn.onclick = () => this._togglePip();
@@ -1215,6 +1225,27 @@ export class Player {
     this._toast(index >= 0 ? `Subtitles: ${this.subTracks[index]?.el.label || "on"}` : "Subtitles off");
   }
 
+  /** CC toggle (round 16): the top-right CC button flips subtitles on and
+   *  off directly — the same toggle KeyC runs — instead of opening the
+   *  sheet. Track choice stays in the settings sheet. */
+  _toggleSubtitles() {
+    if (!this.subTracks.length) {
+      this._toast("No subtitles for this episode");
+      return;
+    }
+    this._selectSubtitle(this.subIndex >= 0 ? -1 : this.subOnIndex);
+  }
+
+  /** The CC button shows its state: lit while a track is showing. */
+  _paintSubs() {
+    const btn = $("p-subs");
+    if (!btn) return;
+    const on = this.subIndex >= 0;
+    btn.classList.toggle("on", on);
+    btn.setAttribute("aria-pressed", String(on));
+    btn.title = on ? "Subtitles on (C)" : "Subtitles (C)";
+  }
+
   // Chromium re-enables a subtitle track once its cues finish loading, so the
   // chosen mode has to be re-asserted on every track load as well.
   _paintSubStyle() {
@@ -1250,6 +1281,7 @@ export class Player {
     for (let i = 0; i < tracks.length; i++) {
       tracks[i].mode = i === this.subIndex ? "showing" : "disabled";
     }
+    this._paintSubs();
   }
 
   /* -------------------------------- menus -------------------------------- */
