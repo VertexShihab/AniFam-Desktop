@@ -14,13 +14,13 @@ installer is only about 4 MB.
 | --- | --- |
 | ![Home — dark theme](docs/screenshots/home-dark.jpg) | ![Home — light theme](docs/screenshots/home-light.jpg) |
 
-| Player | Community (dark) |
+| Details (dark) | Player |
 | --- | --- |
-| ![Player with playback settings](docs/screenshots/player.png) | ![Community — dark theme](docs/screenshots/community-dark.png) |
+| ![Anime details — dark theme](docs/screenshots/details-dark.jpg) | ![Player with playback settings](docs/screenshots/player.jpg) |
 
-| Settings (dark) |
-| --- |
-| ![Settings — dark theme](docs/screenshots/settings-dark.png) |
+| Settings (light) | Community (light) |
+| --- | --- |
+| ![Settings — light theme](docs/screenshots/settings-light.png) | ![Community — light theme](docs/screenshots/community-light.png) |
 
 ## Credits
 
