@@ -729,14 +729,26 @@ button, input, select { font: inherit; color: inherit; }
 }
 /* Light theme: the title is dark ink, so the scrim behind it must be light —
    the dark washes above turn the banner into a dark backdrop the dark title
-   disappears into (Bleach movie hero). The bottom wash stays solid page
-   background through the title band, so title, alt title and meta chips sit
-   on var(--bg); the banner still shows at the top. Dark theme keeps the dark
-   scrim above — its light title needs it. */
+   disappears into (Bleach movie hero). But the scrim only has to cover the
+   text, which overlaps just the banner's lower-left (title, alt title, meta
+   and genre chips sit in the bottom ~160px, left of centre; the synopsis
+   starts below the banner). Round 29: the old light fade was solid
+   var(--bg) up to 58% of the banner plus a solid left wash, which blanketed
+   most of the artwork in white — the banner read as washed out next to dark
+   theme, with a hard rectangle edge where the solid fade met the tinted
+   page. Now it mirrors the dark fade's structure in the light page colour:
+   a translucent bottom fade (solid only at the very bottom edge, so it
+   melts into the page with no seam) that is clear over the top quarter,
+   plus a radial scrim anchored to the bottom-left corner where the text
+   actually is, so the top and right of the art stay fully visible. The two
+   layers combine to roughly 80% page colour behind the alt title and meta
+   and 60-70% behind the title, which keeps the dark ink legible even over
+   near-black artwork. Dark theme keeps the dark scrim above — its light
+   title needs it, and it is unchanged. */
 [data-theme="light"] .an-banner-fade {
   background:
-    linear-gradient(0deg, var(--bg) 0%, var(--bg) 58%, transparent 100%),
-    linear-gradient(90deg, var(--bg), transparent 62%);
+    linear-gradient(0deg, var(--bg) 0%, color-mix(in srgb, var(--bg) 86%, transparent) 14%, color-mix(in srgb, var(--bg) 72%, transparent) 30%, color-mix(in srgb, var(--bg) 48%, transparent) 46%, color-mix(in srgb, var(--bg) 18%, transparent) 62%, transparent 76%),
+    radial-gradient(85% 120% at 0% 100%, color-mix(in srgb, var(--bg) 80%, transparent) 0%, transparent 75%);
 }
 .an-hero-body { position: relative; display: flex; gap: 28px; padding: 0 var(--gutter); margin-top: -160px; align-items: flex-end; }
 .an-poster-wrap { flex: 0 0 auto; }
@@ -749,9 +761,13 @@ button, input, select { font: inherit; color: inherit; }
 .an-title { margin: 0; font-size: 32px; line-height: 1.12; letter-spacing: -0.5px; }
 .an-alt { color: var(--muted); margin-top: 5px; font-size: 13px; }
 /* Light theme: the alt title is 13px muted text; on the tinted wash it only
-   reaches ~3.8:1, under AA. One step darker (--text-2) clears 6:1. Dark
-   theme keeps --muted — its alt title already measures ~8:1. */
-[data-theme="light"] .an-alt { color: var(--text-2); }
+   reaches ~3.8:1, under AA. Round 29: since the banner fade is translucent
+   now, a long alt title can sit over dark artwork at ~77% wash, where
+   --text-2 measures only ~4.0:1 in the worst case (pure-black art). One
+   more step down, halfway to --text, clears 4.5:1 even there and still
+   reads as secondary next to the 32px title. Dark theme keeps --muted —
+   its alt title already measures ~8:1. */
+[data-theme="light"] .an-alt { color: #403d47; }
 .an-meta { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 16px 0 12px; }
 .an-score { display: inline-flex; align-items: center; gap: 4px; font-weight: 800; font-size: 15px; }
 .an-score .star { color: var(--warn); display: inline-flex; }
