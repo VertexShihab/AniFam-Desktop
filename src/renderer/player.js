@@ -158,6 +158,33 @@ function storedSubDelay(animeId) {
 /* Auto-next countdown (item 3): five seconds to change your mind. */
 const NEXT_COUNTDOWN_MS = 5000;
 
+/* Round 31: seekbar thumbnail preview. A second, muted, paused clone of
+   the exact stream the main player is fed (_playUrl — proxy loopback
+   normally, raw direct fallback, offline loopback unchanged) lives inside
+   the seek tip and is seeked to the hover/drag position. There is no
+   storyboard anywhere in AniFam's data, so the frame has to come from the
+   stream itself; the safeguards below are what keep that cheap:
+   - hover intent + seek throttle: the clone is only built / seeked after
+     the pointer settles, and at most once per SEEK_PREVIEW_THROTTLE_MS;
+   - the clone's own hls.js is pinned to the lowest-bitrate rendition
+     (chosen by bitrate after the manifest, never assumed to be level 0),
+     with a 6s/12s buffer window, zero back-buffer and a hard byte cap;
+   - autoStartLoad is off and loading starts at the hover time, so the
+     clone never fetches from 0:00 just to show a frame at 12:00;
+   - one seek in flight at a time, latest target wins, tiny moves are
+     skipped, loading stops on mouseleave / hidden tab, and the clone is
+     destroyed on source/episode switch, close, mini, PiP and cast.
+   Any clone failure falls back silently to the time-only pill, sticky
+   for that source generation so a broken route is not retried per hover. */
+const SEEK_PREVIEW_INTENT_MS = 150;
+const SEEK_PREVIEW_THROTTLE_MS = 150;
+const SEEK_PREVIEW_MIN_MOVE_S = 0.75;
+const SEEK_PREVIEW_IDLE_DESTROY_MS = 20000;
+const SEEK_PREVIEW_SEEK_WATCHDOG_MS = 8000;
+/* Must match .seek-tip-frame's width in styles.css: the tip is clamped
+   anticipating the frame, so it does not jump sideways when it appears. */
+const SEEK_PREVIEW_FRAME_W = 160;
+
 /* The play response is what both the prefetch and the Next button need, and it
    is one signed URL with a short life, so a single entry is all that is kept.
    Prefetching the episode after this one turns Next from a round trip into a
@@ -278,6 +305,21 @@ export class Player {
     this._audio = null; // { ctx, source, comp, analyser, makeup }
     this._playUrl = null;
     this._usingMse = false;
+    // Round 31: seekbar thumbnail preview (see the constants up top).
+    // Default on, like the ambient pattern but opt-out: prefs.seekPreview
+    // is only ever written as an explicit boolean by the settings toggle.
+    this.seekPreview = prefs().seekPreview !== false;
+    this._sp = null; // live clone session, or null
+    this._spGen = 0; // bumped whenever the source identity changes
+    this._spFailKey = null; // `${gen}:${url}` that failed; never retried
+    this._spTimer = null; // intent/throttle timer
+    this._spIdleTimer = null; // destroy-the-warm-clone timer
+    this._spTarget = null; // latest hover/drag time, seconds
+    this._spRatio = 0; // latest tip position, for re-clamping
+    this._spHover = false;
+    // Counters so verification can prove create/destroy/stop behaviour
+    // without guessing from the outside.
+    this._spStats = { created: 0, destroyed: 0, seeks: 0, frames: 0, failures: 0, stopLoads: 0 };
 
     this.root = $("player-root");
     this.shell = this.root.querySelector(".player-shell");
@@ -291,6 +333,22 @@ export class Player {
     this.buffer = $("p-buffer");
     this.thumb = $("p-thumb");
     this.tip = $("p-tip");
+    // Round 31: the tip holds a thumbnail frame + a time span. Paints must
+    // write the span, never tip.textContent (that would wipe the clone).
+    // Built here if the markup predates the frame, so the two never drift.
+    this.tipFrame = this.tip.querySelector(".seek-tip-frame");
+    this.tipVideo = this.tip.querySelector(".seek-tip-video");
+    this.tipTime = this.tip.querySelector(".seek-tip-time");
+    if (!this.tipTime || !this.tipFrame || !this.tipVideo) {
+      this.tipVideo = el("video", {
+        class: "seek-tip-video", muted: true, playsinline: true,
+        preload: "none", tabindex: "-1",
+      });
+      this.tipVideo.muted = true;
+      this.tipFrame = el("span", { class: "seek-tip-frame", hidden: true }, this.tipVideo);
+      this.tipTime = el("span", { class: "seek-tip-time" }, "0:00");
+      this.tip.replaceChildren(this.tipFrame, this.tipTime);
+    }
     this.cur = $("p-cur");
     this.dur = $("p-dur");
     this.playBtn = $("p-play");
@@ -595,13 +653,23 @@ export class Player {
     // synchronous layout through getBoundingClientRect.
     this.trackEl.addEventListener("mouseenter", () => {
       this._trackRect = this.trackEl.getBoundingClientRect();
+      this._spHover = true;
+      // Back over the bar: the warm clone (if any) earns a reprieve.
+      clearTimeout(this._spIdleTimer);
+      this._spIdleTimer = null;
     }, { passive: true });
     this.trackEl.addEventListener("mousemove", (e) => {
       if (!this.scrubbing) this._queueTip(e.clientX);
     }, { passive: true });
     this.trackEl.addEventListener("mouseleave", () => {
       this._cancelTip();
-      if (!this.scrubbing) this.tip.classList.remove("on");
+      this._spHover = false;
+      if (!this.scrubbing) {
+        this.tip.classList.remove("on");
+        // Stop fetching preview segments the moment the pointer leaves;
+        // the clone stays warm briefly for a quick return, then goes.
+        this._spHoverEnd();
+      }
     }, { passive: true });
     this.seek.addEventListener("pointerdown", () => this._beginScrub(), { passive: true });
     this.seek.addEventListener("input", () => this._queueScrub(this._seekValue()));
@@ -614,7 +682,11 @@ export class Player {
       // shifting, see _applySubDelay).
       this._applySubDelay();
     });
-    document.addEventListener("visibilitychange", () => this._ambientSync());
+    document.addEventListener("visibilitychange", () => {
+      this._ambientSync();
+      // A hidden tab previews nothing: stop the clone loading too.
+      if (document.hidden) this._spHoverEnd();
+    });
 
     // Idle cursor / control hiding. The pointer resting on the chrome itself
     // keeps it up — hiding the bar out from under the button being aimed at is
@@ -689,6 +761,7 @@ export class Player {
     document.addEventListener("keydown", audioGesture, true);
     document.addEventListener("fullscreenchange", () => {
       this._trackRect = null;
+      this._spReclamp();
       this._paintFullscreen();
       this._onFullscreenChange();
       // Leaving fullscreen can land on a maximised window — re-read the
@@ -703,6 +776,7 @@ export class Player {
     // state, debounced, while the player is open.
     window.addEventListener("resize", () => {
       this._trackRect = null;
+      this._spReclamp();
       if (this.root.hidden) return;
       clearTimeout(this._maxTimer);
       this._maxTimer = setTimeout(() => this._syncMaximized(), 150);
@@ -1341,11 +1415,47 @@ export class Player {
     const r = this._trackRect || (this._trackRect = this.trackEl.getBoundingClientRect());
     const ratio = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
     const d = this.video.duration || 0;
-    const text = fmt(ratio * d);
-    if (this.tip.textContent !== text) this.tip.textContent = text;
-    const pct = ratio * 100 + "%";
-    if (this.tip.style.left !== pct) this.tip.style.left = pct;
+    const t = ratio * d;
+    const text = fmt(t);
+    // The time span, never tip.textContent — the tip also holds the
+    // thumbnail clone, and a textContent write would delete it.
+    if (this.tipTime.textContent !== text) this.tipTime.textContent = text;
+    this._spRatio = ratio;
+    this.tip.style.left = this._spClampedLeft(ratio, r);
     this.tip.classList.add("on");
+    this._spRequest(t);
+  }
+
+  /** Tip `left` in px, clamped so the whole card (frame included, once it
+      appears) stays inside the track instead of spilling past its ends. */
+  _spClampedLeft(ratio, rect) {
+    const r = rect || this._trackRect || (this._trackRect = this.trackEl.getBoundingClientRect());
+    if (!r.width) return ratio * 100 + "%";
+    let w = this.tip.offsetWidth || 0;
+    // Anticipate the frame while a preview is plausible, so the card does
+    // not jump sideways the moment the first frame lands. A failed route,
+    // the toggle being off, or reduce-motion means time-only: no reserve.
+    if (
+      this.seekPreview &&
+      !reduceMotionOn() &&
+      this._playUrl &&
+      this._spFailKey !== `${this._spGen}:${this._playUrl}`
+    ) {
+      w = Math.max(w, SEEK_PREVIEW_FRAME_W);
+    }
+    const half = w / 2;
+    const x = ratio * r.width;
+    const clamped =
+      r.width <= w + 4 ? r.width / 2 : Math.max(half + 2, Math.min(r.width - half - 2, x));
+    return clamped + "px";
+  }
+
+  /** Re-clamp at the last tip position (frame appeared, fullscreen or
+      window size changed under a visible tip). */
+  _spReclamp() {
+    if (!this.tip.classList.contains("on") && !this.scrubbing) return;
+    this._trackRect = null;
+    this.tip.style.left = this._spClampedLeft(this._spRatio || 0);
   }
 
   _seekValue() {
@@ -1386,9 +1496,13 @@ export class Player {
     if (this.thumb.style.left !== pct) this.thumb.style.left = pct;
     const text = fmt(t);
     if (this.cur.textContent !== text) this.cur.textContent = text;
-    if (this.tip.textContent !== text) this.tip.textContent = text;
-    if (this.tip.style.left !== pct) this.tip.style.left = pct;
+    if (this.tipTime.textContent !== text) this.tipTime.textContent = text;
+    this._spRatio = ratio;
+    this.tip.style.left = this._spClampedLeft(ratio);
     this.tip.classList.add("on");
+    // Dragging previews too; the synchronous paint _endScrub makes after
+    // scrubbing flips off must not re-request a frame nobody is looking at.
+    if (this.scrubbing) this._spRequest(t);
   }
 
   _endScrub() {
@@ -1397,10 +1511,16 @@ export class Player {
     this._cancelScrubPaint();
     this.trackEl.classList.remove("drag");
     this.tip.classList.remove("on");
+    // Drag over: stop preview loading, keep the clone warm for the next
+    // hover (mouseleave's idle timer is what eventually destroys it).
+    this._spHoverEnd();
     if (!this.video.duration) return;
     const t = this._seekValue();
     this.pendingSeek = t;
     this._scrubTo(t);
+    // _scrubTo re-adds the tip's `on`; it only stays up if the pointer is
+    // still over the bar (a drag released outside must not strand it).
+    if (!this._spHover) this.tip.classList.remove("on");
     this.video.currentTime = Math.max(0, Math.min(this.video.duration, t));
     this._applySubDelay();
     // If the stream never reports the new position, stop holding the bar.
@@ -1412,6 +1532,383 @@ export class Player {
     clearTimeout(this._seekGuard);
     this.pendingSeek = null;
     this._paintTime();
+  }
+
+  /* ----------------- seekbar thumbnail preview (round 31) -----------------
+     See the SEEK_PREVIEW_* constants for the contract. In short: the time
+     label always paints instantly; the frame is best-effort on top, from a
+     muted paused clone of _playUrl, and every failure is a silent,
+     sticky-per-source fall back to the time-only pill. */
+
+  _setSeekPreview(on) {
+    this.seekPreview = !!on;
+    savePrefs({ seekPreview: this.seekPreview });
+    // Off means off now, not at the next hover.
+    if (!this.seekPreview) this._destroySeekPreview();
+    if (this.menuOpen) this._paintMenu();
+  }
+
+  /** Every gate in one place. Reduce-motion gets the time-only pill;
+      mini/PiP/cast have no seekbar worth previewing on; a stale _playUrl
+      is cleared at open()/_loadSource entry so it cannot pass here. */
+  _spAllowed() {
+    return (
+      this.seekPreview &&
+      !reduceMotionOn() &&
+      !this.root.hidden &&
+      !this.miniMode &&
+      !this.castActive &&
+      !this.pipOn &&
+      !document.hidden &&
+      !!this._playUrl &&
+      isFinite(this.video.duration) &&
+      this.video.duration > 0
+    );
+  }
+
+  /** Hover/drag target update. Cheap: records the latest time and arms
+      the intent/throttle timer; the clone is built and seeked in _spPump. */
+  _spRequest(t) {
+    if (!this._spAllowed()) {
+      // The toggle or reduce-motion flipped under a live clone: drop it
+      // rather than leave a frame showing against the setting.
+      if (this._sp && (!this.seekPreview || reduceMotionOn())) this._destroySeekPreview();
+      return;
+    }
+    this._spTarget = Math.max(0, Math.min(this.video.duration, t));
+    clearTimeout(this._spIdleTimer);
+    this._spIdleTimer = null;
+    const sp = this._sp;
+    // Already showing (nearly) this frame: nothing to fetch.
+    if (sp && !sp.seeking && sp.shownT != null && Math.abs(this._spTarget - sp.shownT) < SEEK_PREVIEW_MIN_MOVE_S) return;
+    if (this._spTimer) return; // the armed timer reads the latest target
+    let wait = SEEK_PREVIEW_INTENT_MS;
+    if (sp && sp.ready && sp.lastSeekAt) {
+      wait = Math.max(0, SEEK_PREVIEW_THROTTLE_MS - (performance.now() - sp.lastSeekAt));
+    }
+    this._spTimer = setTimeout(() => {
+      this._spTimer = null;
+      this._spPump();
+    }, wait);
+  }
+
+  /** Build the clone session for the current source, or reuse the warm
+      one. Returns null when this source generation already failed. */
+  _spEnsure() {
+    if (this._sp && this._sp.url === this._playUrl && this._sp.gen === this._spGen) return this._sp;
+    // keepTarget: the hover target that triggered this build must survive
+    // tearing down the previous (or absent) clone, or the manifest-ready
+    // pump would find nothing to seek to.
+    this._destroySeekPreview(true);
+    const key = `${this._spGen}:${this._playUrl}`;
+    if (this._spFailKey === key) return null;
+    const v = this.tipVideo;
+    const sp = {
+      url: this._playUrl,
+      gen: this._spGen,
+      key,
+      hls: null,
+      native: !this._usingMse,
+      ready: false, // manifest/metadata in: seeking is meaningful
+      started: false, // fragment loading started (hls.js route)
+      seeking: false,
+      seekTarget: null,
+      shownT: null, // time of the frame currently revealed, if any
+      lastSeekAt: 0,
+      level: -1,
+      watchdog: null,
+      revealTimer: null,
+      onSeeked: null,
+      onError: null,
+      onMeta: null,
+    };
+    this._sp = sp;
+    this._spStats.created++;
+    // Never audible, never a PiP candidate, nothing fetched until asked.
+    v.muted = true;
+    v.volume = 0;
+    v.playsInline = true;
+    v.preload = "none";
+    try { v.disablePictureInPicture = true; } catch { /* older WebKit */ }
+    sp.onSeeked = () => this._spOnSeeked(sp);
+    sp.onError = () => this._spFail(sp);
+    v.addEventListener("seeked", sp.onSeeked);
+    v.addEventListener("error", sp.onError);
+
+    if (this._usingMse) {
+      // The main player is on hls.js/MSE, so the clone is too — including
+      // the proxy route, whose playlist URL carries no .m3u8 suffix to
+      // sniff. window.Hls is necessarily loaded already on this route.
+      if (!window.Hls || !window.Hls.isSupported()) {
+        this._spFail(sp);
+        return null;
+      }
+      let hls;
+      try {
+        hls = new window.Hls({
+          enableWorker: true,
+          lowLatencyMode: false,
+          // Nothing loads until startLoad(hoverTime): no fetching from
+          // 0:00, and the level is pinned before the first segment.
+          autoStartLoad: false,
+          startFragPrefetch: false,
+          capLevelToPlayerSize: false,
+          maxBufferLength: 6,
+          maxMaxBufferLength: 12,
+          maxBufferSize: 10 * 1000 * 1000,
+          backBufferLength: 0,
+          manifestLoadingMaxRetry: 1,
+          levelLoadingMaxRetry: 2,
+          fragLoadingMaxRetry: 2,
+        });
+      } catch {
+        this._spFail(sp);
+        return null;
+      }
+      sp.hls = hls;
+      hls.on(window.Hls.Events.MANIFEST_PARSED, (_e, data) => {
+        if (this._sp !== sp) return;
+        // Lowest rendition by bitrate — level order in a manifest is not
+        // a promise, so level 0 is never assumed. Audio-only levels (no
+        // height) cannot show a frame and are skipped when a video level
+        // exists.
+        const levels = data?.levels?.length ? data.levels : hls.levels || [];
+        let best = -1;
+        let bestRate = Infinity;
+        levels.forEach((l, i) => {
+          if (levels.some((x) => x.height > 0) && !(l.height > 0)) return;
+          const rate = l.bitrate || l.averageBitrate || (l.height ? l.height * 1000 : Infinity);
+          if (rate < bestRate) {
+            bestRate = rate;
+            best = i;
+          }
+        });
+        if (best < 0) {
+          this._spFail(sp);
+          return;
+        }
+        sp.level = best;
+        try {
+          hls.currentLevel = best; // pins ABR off at the lowest rendition
+        } catch {
+          this._spFail(sp);
+          return;
+        }
+        sp.ready = true;
+        this._spPump();
+      });
+      hls.on(window.Hls.Events.ERROR, (_e, data) => {
+        // Non-fatal errors are hls.js recovering (retries are capped
+        // above); a fatal one ends previews for this source, silently.
+        if (data?.fatal) this._spFail(sp);
+      });
+      try {
+        hls.loadSource(sp.url);
+        hls.attachMedia(v);
+      } catch {
+        this._spFail(sp);
+        return null;
+      }
+    } else {
+      // Native route: the main player is fed the URL directly (native HLS
+      // where MSE is unavailable, or a direct/offline file), so the clone
+      // is too. Range requests keep a file clone to the hovered bytes.
+      sp.onMeta = () => {
+        if (this._sp !== sp) return;
+        sp.ready = true;
+        this._spPump();
+      };
+      v.addEventListener("loadedmetadata", sp.onMeta);
+      v.preload = "metadata";
+      try {
+        v.src = sp.url;
+      } catch {
+        this._spFail(sp);
+        return null;
+      }
+    }
+    return sp;
+  }
+
+  /** Seek the clone to the latest target, honouring the in-flight guard
+      and the throttle. Latest target always wins. */
+  _spPump() {
+    if (!this._spAllowed() || this._spTarget == null) return;
+    const sp = this._spEnsure();
+    if (!sp || !sp.ready) return; // manifest/metadata callback re-pumps
+    const t = this._spTarget;
+    if (sp.seeking) return; // _spOnSeeked re-pumps at the latest target
+    if (sp.shownT != null && Math.abs(t - sp.shownT) < SEEK_PREVIEW_MIN_MOVE_S) return;
+    const now = performance.now();
+    if (sp.lastSeekAt && now - sp.lastSeekAt < SEEK_PREVIEW_THROTTLE_MS) {
+      if (!this._spTimer) {
+        this._spTimer = setTimeout(() => {
+          this._spTimer = null;
+          this._spPump();
+        }, SEEK_PREVIEW_THROTTLE_MS - (now - sp.lastSeekAt));
+      }
+      return;
+    }
+    sp.seeking = true;
+    sp.seekTarget = t;
+    sp.lastSeekAt = now;
+    this._spStats.seeks++;
+    clearTimeout(sp.watchdog);
+    sp.watchdog = setTimeout(() => {
+      if (this._sp !== sp || !sp.seeking) return;
+      sp.seeking = false;
+      // A seek that never lands with no frame ever shown is a broken
+      // route: sticky-fail it. With a frame already up, keep it and let
+      // the next hover try again.
+      if (sp.shownT == null && this._spTarget != null) this._spFail(sp);
+      else this._spPump();
+    }, SEEK_PREVIEW_SEEK_WATCHDOG_MS);
+    try {
+      // Start fragment loading at the hover time first, so hls.js fetches
+      // the segments around the target instead of around 0:00; then seek
+      // the paused clone there. The frame is revealed in _spOnSeeked.
+      if (sp.hls && !sp.started) {
+        sp.started = true;
+        sp.hls.startLoad(t);
+      }
+      this.tipVideo.currentTime = t;
+    } catch {
+      this._spFail(sp);
+    }
+  }
+
+  _spOnSeeked(sp) {
+    if (this._sp !== sp) return;
+    sp.seeking = false;
+    clearTimeout(sp.watchdog);
+    sp.watchdog = null;
+    const v = this.tipVideo;
+    const target = sp.seekTarget;
+    // Reveal only a frame that actually landed near the target — never a
+    // stale first frame dressed up as the hovered moment. While a newer
+    // seek is in flight the last good frame simply stays up.
+    const landed =
+      target != null && v.readyState >= 2 && Math.abs(v.currentTime - target) <= 2;
+    if (landed) {
+      // Record the landed time now, not at reveal: the chase below and
+      // the min-move skip must not re-seek the frame that just arrived
+      // while its reveal is still waiting on a presented-frame callback.
+      sp.shownT = v.currentTime;
+      const reveal = () => {
+        if (this._sp !== sp) return;
+        this._spStats.frames++;
+        this.tipFrame.hidden = false;
+        this.tip.classList.add("has-frame");
+        this._spReclamp();
+      };
+      // Prefer a presented-frame callback when the engine offers one, so
+      // the revealed frame is the seeked frame and not the previous one;
+      // fall back on a short timer where a paused seek presents without
+      // (or before) that callback.
+      if (typeof v.requestVideoFrameCallback === "function") {
+        let done = false;
+        const once = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(sp.revealTimer);
+          reveal();
+        };
+        sp.revealTimer = setTimeout(once, 700);
+        try {
+          v.requestVideoFrameCallback(once);
+        } catch {
+          once();
+        }
+      } else {
+        reveal();
+      }
+    }
+    // The pointer moved on while this seek was in flight: chase the
+    // latest target (throttled inside _spPump). Otherwise the frame is
+    // up and the pointer is settled — stop loading instead of letting
+    // the clone buffer ahead of a still hover; the next move restarts
+    // loading at its target.
+    if (
+      this._spTarget != null &&
+      (sp.shownT == null || Math.abs(this._spTarget - sp.shownT) >= SEEK_PREVIEW_MIN_MOVE_S) &&
+      (this._spHover || this.scrubbing)
+    ) {
+      this._spPump();
+    } else if (landed) {
+      this._spStopLoad();
+    }
+  }
+
+  /** Pointer left / drag ended / tab hidden: stop loading, keep warm. */
+  _spHoverEnd() {
+    clearTimeout(this._spTimer);
+    this._spTimer = null;
+    this._spTarget = null;
+    this._spStopLoad();
+    clearTimeout(this._spIdleTimer);
+    this._spIdleTimer = setTimeout(() => {
+      this._spIdleTimer = null;
+      this._destroySeekPreview();
+    }, SEEK_PREVIEW_IDLE_DESTROY_MS);
+  }
+
+  _spStopLoad() {
+    const sp = this._sp;
+    if (!sp) return;
+    if (sp.hls && sp.started) {
+      try { sp.hls.stopLoad(); } catch { /* already gone */ }
+      sp.started = false;
+      this._spStats.stopLoads++;
+    }
+    try { this.tipVideo.pause(); } catch { /* nothing to pause */ }
+  }
+
+  /** Silent, sticky-per-source failure: time-only from here on. */
+  _spFail(sp) {
+    if (this._sp !== sp) return;
+    this._spFailKey = sp.key;
+    this._spStats.failures++;
+    this._destroySeekPreview();
+  }
+
+  /** Source identity changed: any clone (and any sticky failure) belongs
+      to the old source and must not leak into the new one. */
+  _spInvalidate() {
+    this._spGen++;
+    this._spFailKey = null;
+    this._destroySeekPreview();
+  }
+
+  _destroySeekPreview(keepTarget = false) {
+    clearTimeout(this._spTimer);
+    this._spTimer = null;
+    clearTimeout(this._spIdleTimer);
+    this._spIdleTimer = null;
+    if (!keepTarget) this._spTarget = null;
+    const sp = this._sp;
+    this._sp = null;
+    this.tip.classList.remove("has-frame");
+    if (this.tipFrame) this.tipFrame.hidden = true;
+    if (sp) {
+      clearTimeout(sp.watchdog);
+      clearTimeout(sp.revealTimer);
+      const v = this.tipVideo;
+      if (sp.onSeeked) v.removeEventListener("seeked", sp.onSeeked);
+      if (sp.onError) v.removeEventListener("error", sp.onError);
+      if (sp.onMeta) v.removeEventListener("loadedmetadata", sp.onMeta);
+      if (sp.hls) {
+        try { sp.hls.destroy(); } catch { /* already gone */ }
+      }
+      this._spStats.destroyed++;
+    }
+    const v = this.tipVideo;
+    if (v) {
+      try {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      } catch { /* an empty element has nothing to tear down */ }
+    }
   }
 
   nudge(delta) {
@@ -1500,6 +1997,8 @@ export class Player {
 
   _paintPip(on) {
     this.pipOn = on;
+    // The picture left the page; a seekbar clone has nothing to preview.
+    if (on) this._destroySeekPreview();
     this.pipBtn?.classList.toggle("on", on);
     this.pipBtn?.setAttribute("aria-pressed", String(on));
     if (this.pipBtn) this.pipBtn.title = on ? "Exit picture-in-picture (I)" : "Picture-in-picture (I)";
@@ -1547,6 +2046,7 @@ export class Player {
       document.exitFullscreen?.()?.catch(() => {});
     }
     this.closeMenu();
+    this._destroySeekPreview();
     this.miniMode = true;
     this.root.classList.remove("idle", "clean");
     clearTimeout(this._idle);
@@ -1633,6 +2133,12 @@ export class Player {
     }
     this._gen++;
     const gen = this._gen;
+    // The outgoing source's URL is stale from here until _loadSource
+    // lands: no preview clone may be built from it, and the old clone
+    // (previous episode/server/track) is destroyed with it.
+    this._spInvalidate();
+    this._playUrl = null;
+    this._usingMse = false;
     // Start the hls.js fetch now so it overlaps the play-response round
     // trip in _loadPlayback instead of starting after it.
     loadHls().catch(() => {});
@@ -1704,6 +2210,9 @@ export class Player {
     // Stop the picture AND the sound right away: removing the source alone
     // leaves the last frame's audio to finish on its own in some builds.
     this.video.pause();
+    this._spInvalidate();
+    this._playUrl = null;
+    this._usingMse = false;
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     this.video.removeAttribute("src");
     this.video.load();
@@ -1780,6 +2289,12 @@ export class Player {
   }
 
   async _loadSource(source, gen = this._gen) {
+    // Episode/server/track/quality reload: the preview clone belongs to
+    // the outgoing source. Destroy it beside the main hls.js and clear
+    // the URL it was built from until the new playUrl is known below.
+    this._spInvalidate();
+    this._playUrl = null;
+    this._usingMse = false;
     if (this.hls) { this.hls.destroy(); this.hls = null; }
     // Overlap the hls.js fetch with the proxy round trip below.
     if (!window.Hls) loadHls().catch(() => {});
@@ -2216,6 +2731,7 @@ export class Player {
     try {
       await window.desktop?.castPlay?.(device, source.url, title, subtitle, position);
       this.castActive = device.name;
+      this._destroySeekPreview();
       this.castPaused = false;
       this.video.pause();
       this._paintCast();
@@ -2382,6 +2898,12 @@ export class Player {
       this._chip("On", this.ambient, () => this._setAmbient(true)),
     ]);
     ambientRow.classList.add("pm-ambient-row");
+    // Round 31: seekbar thumbnail preview toggle (default on).
+    const seekPreviewRow = this._field("Thumbnail preview", [
+      this._chip("Off", !this.seekPreview, () => this._setSeekPreview(false)),
+      this._chip("On", this.seekPreview, () => this._setSeekPreview(true)),
+    ]);
+    seekPreviewRow.classList.add("pm-seekpreview-row");
 
     // `append()` would stringify the nulls away as "null", so the groups are
     // assembled as a list and filtered before they reach the DOM.
@@ -2399,7 +2921,8 @@ export class Player {
         this.subTracks.length || this.ctx?.epId ? this._field("Subtitles", subToggle, "subs") : null,
         subsOn && hasSubs ? subList : null,
         volNormRow,
-        ambientRow
+        ambientRow,
+        seekPreviewRow
       ),
       hasSubs ? this._subStyleGroup() : null,
       this._showCastGroup() ? this._castGroup() : null,

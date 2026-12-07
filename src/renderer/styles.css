@@ -1382,14 +1382,27 @@ button, input, select { font: inherit; color: inherit; }
 #p-seek {
   position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; appearance: none;
 }
+/* Round 31: the tip is a small card — an optional thumbnail frame (a muted
+   clone of the playing stream, see player.js) above the timestamp pill.
+   With no frame ready (or previews off / failed / reduce-motion) it is
+   exactly the old time-only pill. JS clamps `left` inside the track, so
+   the card never spills past either end of the bar. */
 .seek-tip {
-  position: absolute; bottom: 24px; transform: translateX(-50%); padding: 4px 8px; border-radius: var(--r-sm);
+  position: absolute; bottom: 26px; transform: translateX(-50%); padding: 0; border-radius: 8px;
+  display: flex; flex-direction: column; align-items: center; overflow: hidden; z-index: 5;
   background: rgba(38, 34, 42, 0.96); border: 1px solid var(--line-2); font-size: 11.5px;
   font-variant-numeric: tabular-nums; font-weight: 700; opacity: 0; pointer-events: none;
   transition: opacity var(--fast) var(--ease);
-  white-space: nowrap;
+  white-space: nowrap; box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
 }
-.seek-track:hover .seek-tip { opacity: 1; }
+.seek-tip-time { display: block; padding: 4px 8px; line-height: 1.35; }
+.seek-tip-frame {
+  display: block; width: 160px; max-width: 42vw; aspect-ratio: 16 / 9; background: #000;
+  border-bottom: 1px solid var(--line-2);
+}
+.seek-tip-frame[hidden] { display: none; }
+.seek-tip-video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+.seek-track:hover .seek-tip, .seek-track.drag .seek-tip, .seek-tip.on { opacity: 1; }
 
 .controls { display: flex; align-items: center; gap: 2px; }
 /* Round 8: the bar is transparent, so the glyphs carry their own shadow
