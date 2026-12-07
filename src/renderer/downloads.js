@@ -24,10 +24,9 @@ function subscribe() {
     window.desktop.onDownloadProgress((p) => {
       // "paused" arrives from dl_pause / dl_resume, restating the last
       // known progress with the new state (round 15, item 7). "queued"
-      // is round 22: the engine runs at most 3 grabs at once, and a
-      // dl_start beyond that waits its turn, reporting this state until
-      // a slot frees. It is a live download, not an error — keep the
-      // card, with Pause/Cancel still offered.
+      // is the engine's waiting state: at most 2 grabs run at once
+      // (round 30), the rest wait their turn. Both are live downloads,
+      // not errors — keep the card, with Pause/Cancel still offered.
       if (p?.state !== "downloading" && p?.state !== "paused" && p?.state !== "queued") return;
       const prev = active.get(String(p.id)) || {};
       active.set(String(p.id), {
@@ -36,7 +35,18 @@ function subscribe() {
         done: p.done ?? prev.done ?? 0,
         total: p.total ?? prev.total ?? 0,
         bytes: p.bytes ?? prev.bytes ?? 0,
+        doneBytes: p.done_bytes ?? prev.doneBytes ?? 0,
+        // Smooth the engine's already-smoothed speed once more so the
+        // number glides instead of stepping (round 30).
+        speed:
+          p.state === "downloading"
+            ? prev.speed
+              ? prev.speed * 0.5 + (p.speed_bps || 0) * 0.5
+              : p.speed_bps || 0
+            : 0,
+        lastAt: Date.now(),
         meta: p.meta || prev.meta,
+        confirmed: true,
       });
       repaint?.(false);
     }),
@@ -45,9 +55,13 @@ function subscribe() {
       repaint?.(true);
     }),
     window.desktop.onDownloadError((p) => {
+      // Round 30: a failed download does NOT vanish. The engine parked
+      // it in the error state with its saved segments; dropping the
+      // live card and repainting from disk shows it with the error and
+      // a Resume button.
       active.delete(String(p.id));
       repaint?.(true);
-      toast("Download failed: " + (p?.error || "unknown error"));
+      toast("Download failed — saved progress kept, resume it from Downloads");
     }),
   ];
 }
@@ -61,9 +75,96 @@ export function teardown() {
 /* --------------------------------- helpers -------------------------------- */
 
 function fmtBytes(n) {
-  if (!n) return "—";
+  if (!n || n <= 0) return "0 MB";
+  if (n < 1024 * 1024) return `${Math.max(1, Math.round(n / 1024))} KB`;
   const mb = n / (1024 * 1024);
-  return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(0)} MB`;
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  return mb < 100 ? `${mb.toFixed(1)} MB` : `${mb.toFixed(0)} MB`;
+}
+
+/** Live speed, Microsoft-Store style: continuous values, KB/s when slow. */
+function fmtSpeed(bps) {
+  if (!bps || bps <= 0) return "0 KB/s";
+  const kb = bps / 1024;
+  if (kb < 1024) return kb < 100 ? `${kb.toFixed(1)} KB/s` : `${Math.round(kb)} KB/s`;
+  return `${(bps / (1024 * 1024)).toFixed(2)} MB/s`;
+}
+
+/**
+ * Estimated full size from finished segments (the true total is only
+ * known at the end). Null until at least one segment has landed.
+ */
+function estTotalBytes(p) {
+  if (!p.total || !p.done || !p.doneBytes) return null;
+  if (p.done >= p.total) return p.doneBytes;
+  return Math.round((p.doneBytes / p.done) * p.total);
+}
+
+/** Smooth percent: live bytes (incl. in-flight) over the estimated total. */
+function pctOf(p) {
+  const est = estTotalBytes(p);
+  if (est && p.bytes) return Math.min(99, (p.bytes / est) * 100);
+  if (p.total) return Math.min(99, (p.done / p.total) * 100);
+  return 0;
+}
+
+function shortError(error) {
+  const text = String(error || "network error")
+    .replace(/https?:\/\/\S+/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  return text.length > 90 ? `${text.slice(0, 90)}…` : text;
+}
+
+/** The one-line status under a download card, per state (round 30). */
+function progressMeta(p, queuePos = 0) {
+  const pct = Math.floor(pctOf(p));
+  const est = estTotalBytes(p);
+  const sizeBit = est ? `${fmtBytes(p.bytes)} of ~${fmtBytes(est)}` : fmtBytes(p.bytes);
+  const segBit = p.total ? `${p.done}/${p.total} segments` : "preparing";
+  switch (p.state) {
+    case "queued":
+      return `Waiting${queuePos ? ` · #${queuePos} in line` : ""}${
+        p.done ? ` · ${p.done}/${p.total || "?"} segments saved` : ""
+      }`;
+    case "paused":
+      return `Paused · ${pct}% · ${sizeBit} · ${segBit}`;
+    case "error":
+      return p.total
+        ? `Failed — ${shortError(p.error)} · ${segBit} saved, Resume continues from here`
+        : `Failed — ${shortError(p.error)} · Resume tries again`;
+    case "interrupted":
+      return p.total
+        ? `Interrupted · ${pct}% · ${sizeBit} · ${segBit} saved`
+        : "Interrupted · was waiting, Resume continues";
+    default:
+      return p.total
+        ? `${pct}% · ${sizeBit} · ${fmtSpeed(p.speed)} · ${segBit}`
+        : `Starting · ${fmtSpeed(p.speed)}`;
+  }
+}
+
+/** A persisted incomplete entry as a progress-card model. */
+function entryToProgress(e) {
+  return {
+    state: e.state === "error" ? "error" : e.state === "paused" ? "paused" : "interrupted",
+    done: e.done || 0,
+    total: e.segments || 0,
+    bytes: e.bytes || 0,
+    doneBytes: e.bytes || 0,
+    speed: 0,
+    error: e.error || null,
+    entry: e,
+    meta: {
+      animeTitle: e.animeTitle,
+      poster: e.poster,
+      epId: e.epId,
+      epNumber: e.epNumber,
+      epTitle: e.epTitle,
+      track: e.track,
+      quality: e.quality,
+    },
+  };
 }
 
 function fmtDay(value) {
@@ -73,7 +174,48 @@ function fmtDay(value) {
 
 async function fetchEntries() {
   const res = await window.desktop.downloadList();
-  return { port: res.port || 0, root: res.root || "", entries: res.entries || [] };
+  return {
+    port: res.port || 0,
+    root: res.root || "",
+    entries: res.entries || [],
+    active: res.active || [],
+  };
+}
+
+/**
+ * Round 30: reconcile the live map with the engine's snapshot. This is
+ * what makes the page truthful when it is opened after a batch was
+ * queued — progress events are only heard while the page is open, so
+ * without the snapshot every waiting episode showed as
+ * "downloading · 0/? segments". Locally-started downloads the engine
+ * has not confirmed yet (grant request still in flight) are kept.
+ */
+function syncActive(snapshot) {
+  const seen = new Set();
+  for (const a of snapshot) {
+    const id = String(a.id);
+    seen.add(id);
+    const prev = active.get(id) || {};
+    active.set(id, {
+      ...prev,
+      state: a.state,
+      done: a.done ?? prev.done ?? 0,
+      total: a.total ?? prev.total ?? 0,
+      bytes: a.bytes ?? prev.bytes ?? 0,
+      doneBytes: a.done_bytes ?? prev.doneBytes ?? 0,
+      speed: a.state === "downloading" ? prev.speed || a.speed_bps || 0 : 0,
+      lastAt: prev.lastAt || Date.now(),
+      meta: a.meta || prev.meta,
+      confirmed: true,
+      addedAt: prev.addedAt || Date.now(),
+    });
+  }
+  for (const [id, p] of [...active]) {
+    if (seen.has(id)) continue;
+    // Confirmed before, gone now: it finished or failed — the entries
+    // list carries the result. Unconfirmed entries are still starting.
+    if (p.confirmed || Date.now() - (p.addedAt || 0) > 60000) active.delete(id);
+  }
 }
 
 /** Downloads grouped the way the catalogue is browsed: anime, then episodes. */
@@ -94,6 +236,63 @@ function groupByAnime(entries) {
   return out.sort((a, b) => String(b.items[0].downloadedAt).localeCompare(String(a.items[0].downloadedAt)));
 }
 
+/**
+ * Resume an incomplete download (round 30): ask the API for a fresh
+ * grant first (the stored one may have expired) and restart the same
+ * folder with it, so saved segments are skipped; if that fails, fall
+ * back to the engine's stored-grant resume. Either way the download
+ * continues from the saved point, never from zero.
+ */
+export async function resumeEntry(entry) {
+  const id = String(entry.id);
+  const meta = {
+    animeId: entry.animeId,
+    animeTitle: entry.animeTitle,
+    poster: entry.poster,
+    slug: entry.slug,
+    epId: entry.epId,
+    epNumber: entry.epNumber,
+    epTitle: entry.epTitle,
+    track: entry.track || "sub",
+    quality: entry.quality || QUALITY,
+  };
+  active.set(id, {
+    state: "queued",
+    done: entry.done || 0,
+    total: entry.segments || 0,
+    bytes: entry.bytes || 0,
+    doneBytes: entry.bytes || 0,
+    speed: 0,
+    lastAt: Date.now(),
+    meta,
+    addedAt: Date.now(),
+    confirmed: false,
+  });
+  repaint?.(false);
+
+  if (entry.epId && auth.isSignedIn()) {
+    try {
+      const grant = await api.requestDownload(entry.epId, meta.track, meta.quality);
+      const subLangs = entry.grant?.subLangs || DEFAULTS.subLangs;
+      const res = await window.desktop.downloadStart({ ...grant, subLangs }, meta, id);
+      if (res && res.ok === false) throw new Error(res.error || "could not resume");
+      return { ok: true };
+    } catch {
+      // Fall through to the stored grant.
+    }
+  }
+  try {
+    const res = await window.desktop.downloadResume(id);
+    if (res && res.ok) return { ok: true };
+  } catch {
+    /* reported below */
+  }
+  active.delete(id);
+  repaint?.(true);
+  toast("Could not resume that download — check your connection and try again");
+  return { ok: false };
+}
+
 export async function startDownload(ep, anime, opts = {}) {
   if (!auth.isSignedIn()) {
     openSignIn("Sign in to download episodes for offline watching.");
@@ -108,6 +307,15 @@ export async function startDownload(ep, anime, opts = {}) {
     if (!opts.quiet) toast("That episode is already downloaded");
     return { ok: false, already: true };
   }
+  // Round 30: an incomplete copy of this episode resumes from its
+  // saved segments instead of starting a second download from zero.
+  const incomplete = existing.find(
+    (e) => e.epId === ep.id && e.track === track && e.quality === quality && !e.ready && e.state
+  );
+  if (incomplete) {
+    if (!opts.quiet) toast("Resuming that download from where it stopped");
+    return resumeEntry(incomplete);
+  }
 
   let grant;
   try {
@@ -118,29 +326,52 @@ export async function startDownload(ep, anime, opts = {}) {
   }
   const id = String(grant.download_id);
   active.set(id, {
-    state: "downloading",
+    // "queued" (Waiting) until the engine reports it actually
+    // downloading — with a batch, most episodes wait (round 30).
+    state: "queued",
     done: 0,
     total: 0,
     bytes: 0,
-    meta: { animeTitle: anime?.title, poster: anime?.poster, epNumber: ep.number, epTitle: ep.title, track, quality },
-  });
-  repaint?.(false);
-  // `subLangs` rides along with the grant: the grabber downloads only those
-  // tracks, in this order, and treats the first as the one to show by default.
-  await window.desktop.downloadStart(
-    { ...grant, subLangs },
-    {
-      animeId: anime?.id,
+    doneBytes: 0,
+    speed: 0,
+    lastAt: Date.now(),
+    addedAt: Date.now(),
+    confirmed: false,
+    meta: {
       animeTitle: anime?.title,
       poster: anime?.poster,
-      slug: anime?.slug,
       epId: ep.id,
       epNumber: ep.number,
       epTitle: ep.title,
       track,
       quality,
-    }
-  );
+    },
+  });
+  repaint?.(false);
+  // `subLangs` rides along with the grant: the grabber downloads only those
+  // tracks, in this order, and treats the first as the one to show by default.
+  const res = await window.desktop
+    .downloadStart(
+      { ...grant, subLangs },
+      {
+        animeId: anime?.id,
+        animeTitle: anime?.title,
+        poster: anime?.poster,
+        slug: anime?.slug,
+        epId: ep.id,
+        epNumber: ep.number,
+        epTitle: ep.title,
+        track,
+        quality,
+      }
+    )
+    .catch(() => null);
+  if (!res || res.ok === false) {
+    active.delete(id);
+    repaint?.(false);
+    if (!opts.quiet) toast("Could not start the download");
+    return { ok: false };
+  }
   if (!opts.quiet) toast("Download started");
   return { ok: true };
 }
@@ -179,8 +410,10 @@ function tracksFor(ep) {
   return [...(ep.has_sub !== false ? ["sub"] : []), ...(ep.has_dub ? ["dub"] : [])];
 }
 
-// Every download goes through the same grabber to the same host; starting a
-// whole season at once just splits the bandwidth and slows all of them down.
+// Grant requests for a batch run 3 at a time; the engine itself runs at
+// most 2 episode downloads at once and queues the rest as Waiting
+// (round 30), so queueing a season no longer splits the bandwidth
+// sixteen ways.
 const MAX_PARALLEL = 3;
 
 function openDownloadForm(episodes, anime) {
@@ -523,7 +756,7 @@ function flashStarted(count, { already = 0, failed = 0 } = {}) {
 /** Unticks episodes that are already on disk, and says so on the row. */
 async function markAlreadySaved() {
   const entries = (await window.desktop.downloadList().catch(() => null))?.entries || [];
-  const have = new Set(entries.filter((e) => e.ready !== false).map((e) => String(e.epId)));
+  const have = new Set(entries.filter((e) => e.ready).map((e) => String(e.epId)));
   if (!have.size) return;
   for (const tags of document.querySelectorAll(".dl-options .pick-tags[data-ep]")) {
     if (!have.has(tags.dataset.ep)) continue;
@@ -561,29 +794,26 @@ function epLabelFor(n, title) {
 }
 
 /**
- * One in-flight download: progress bar, Pause/Resume (round 15, item 7),
- * Cancel. Round 22 adds the queued state: the engine runs at most 3 grabs
- * at once, so a batch's later episodes wait here — labelled Queued with
- * their place in line, an indeterminate bar (there is no honest percent
- * yet), and Pause/Cancel still offered. `queuePos` is the 1-based place
- * among queued downloads, when the caller knows it.
+ * One in-flight or parked download (round 30 states): downloading
+ * (live percent, size, speed), Waiting (queued for a slot), Paused,
+ * Failed (error shown, Resume continues from saved segments) and
+ * Interrupted (app restarted mid-download). The bar fill and meta line
+ * carry classes so progress ticks can update them in place — a full
+ * list rebuild per tick would kill the bar's smooth transition.
+ * `queuePos` is the 1-based place among waiting downloads.
  */
 function progressCard(id, p, onPause, onResume, onCancel, queuePos = 0) {
   const meta = p.meta || {};
-  const paused = p.state === "paused";
-  const queued = p.state === "queued";
   const epLabel = meta.epNumber ? epLabelFor(meta.epNumber, meta.epTitle) : "Preparing…";
-  const pct = p.total ? Math.round((p.done / p.total) * 100) : 2;
-  const metaLine = queued
-    ? `Queued${queuePos ? ` · #${queuePos} in line` : ""}${p.done ? ` · ${p.done}/${p.total || "?"} segments` : ""}`
-    : paused
-      ? p.done || p.total
-        ? `Paused · ${p.done}/${p.total || "?"} segments · ${fmtBytes(p.bytes)}`
-        : "Paused"
-      : `${p.done}/${p.total || "?"} segments · ${fmtBytes(p.bytes)}`;
+  const waiting = p.state === "queued";
+  const resumable = p.state === "paused" || p.state === "error" || p.state === "interrupted";
   return el(
     "div",
-    { class: `dl-card busy${paused ? " paused" : ""}${queued ? " queued" : ""}` },
+    {
+      class: `dl-card busy ${p.state === "queued" ? "queued" : p.state}`,
+      "data-dl-id": id,
+      "data-dl-state": p.state,
+    },
     meta.poster
       ? img(api.assetUrl(meta.poster), meta.animeTitle, "dl-thumb")
       : el("div", { class: "dl-thumb placeholder", html: icon("download", 20) }),
@@ -592,20 +822,34 @@ function progressCard(id, p, onPause, onResume, onCancel, queuePos = 0) {
       { class: "dl-body" },
       el("div", { class: "dl-title" }, meta.animeTitle || "Downloading"),
       el("div", { class: "dl-sub" }, epLabel),
-      queued
-        ? el("div", { class: "bar queued", role: "progressbar", "aria-label": "Queued" }, el("i"))
-        : el("div", { class: "bar" }, el("i", { style: `width:${pct}%` })),
-      el("div", { class: "dl-meta" }, metaLine)
+      waiting && !p.done
+        ? el("div", { class: "bar queued", role: "progressbar", "aria-label": "Waiting" }, el("i"))
+        : el("div", { class: "bar" }, el("i", { class: "dl-fill", style: `width:${pctOf(p).toFixed(1)}%` })),
+      el("div", { class: "dl-meta dl-progress-meta" }, progressMeta(p, queuePos))
     ),
     el(
       "div",
       { class: "dl-actions" },
-      paused
+      resumable
         ? el("button", { class: "btn small", onclick: onResume, html: `${icon("play", 12)} Resume` })
         : el("button", { class: "btn small", onclick: onPause, html: `${icon("pause", 12)} Pause` }),
       el("button", { class: "btn small danger", onclick: onCancel }, "Cancel")
     )
   );
+}
+
+/**
+ * Update a card's bar + status line in place for a progress tick.
+ * Returns false when the card is missing or its state changed (the
+ * caller then does a structural render).
+ */
+function updateCardInPlace(cardEl, p, queuePos = 0) {
+  if (!cardEl || cardEl.dataset.dlState !== p.state) return false;
+  const fill = cardEl.querySelector(".dl-fill");
+  if (fill) fill.style.width = `${pctOf(p).toFixed(1)}%`;
+  const metaEl = cardEl.querySelector(".dl-progress-meta");
+  if (metaEl) metaEl.textContent = progressMeta(p, queuePos);
+  return true;
 }
 
 function animeTile(group, onOpen) {
@@ -659,23 +903,30 @@ function episodeRow(entry, onPlay, onDelete) {
 }
 
 /**
- * Round 22, item 6: bulk controls for a batch in flight. One row above the
- * active cards — a plain count of each state, then Pause all / Resume all /
- * Cancel all. Each acts per download id through the same bridge calls the
- * per-card buttons use (queued ids cancel through downloadRemove too).
- * Pause all covers downloading and queued; Resume all covers paused.
+ * Bulk controls for downloads in flight or parked (round 22, item 6;
+ * round 30 adds waiting/failed counts and Resume all / Cancel all
+ * covering parked downloads too). One row above the cards — a plain
+ * count of each state, then Pause all / Resume all / Cancel all.
  * Cancel all asks first, with the same small-modal pattern as clearing
  * Continue Watching — a batch is a lot to lose to one stray press.
- * Returns null when nothing is in flight.
+ * Returns null when nothing is in flight or parked.
  */
-function bulkActionsRow(render) {
-  if (!active.size) return null;
-  const counts = { downloading: 0, queued: 0, paused: 0 };
+function bulkActionsRow(render, incomplete) {
+  const parked = incomplete.filter((e) => !active.has(String(e.id)));
+  if (!active.size && !parked.length) return null;
+  const counts = { downloading: 0, queued: 0, paused: 0, failed: 0, interrupted: 0 };
   for (const p of active.values()) if (counts[p.state] != null) counts[p.state]++;
+  for (const e of parked) {
+    if (e.state === "paused") counts.paused++;
+    else if (e.state === "error") counts.failed++;
+    else counts.interrupted++;
+  }
   const summary = [
     counts.downloading ? `${counts.downloading} downloading` : null,
-    counts.queued ? `${counts.queued} queued` : null,
+    counts.queued ? `${counts.queued} waiting` : null,
     counts.paused ? `${counts.paused} paused` : null,
+    counts.failed ? `${counts.failed} failed` : null,
+    counts.interrupted ? `${counts.interrupted} interrupted` : null,
   ]
     .filter(Boolean)
     .join(" · ");
@@ -685,45 +936,75 @@ function bulkActionsRow(render) {
     { class: "btn small", type: "button", disabled: !(counts.downloading || counts.queued) },
     "Pause all"
   );
-  const resumeBtn = el("button", { class: "btn small", type: "button", disabled: !counts.paused }, "Resume all");
+  const resumeBtn = el(
+    "button",
+    { class: "btn small", type: "button", disabled: !(counts.paused || counts.failed || counts.interrupted) },
+    "Resume all"
+  );
   const cancelBtn = el("button", { class: "btn small danger", type: "button" }, "Cancel all");
   const lock = () => [pauseBtn, resumeBtn, cancelBtn].forEach((b) => (b.disabled = true));
 
-  async function act(states, call, nextState, doneWord, onlyIds = null) {
+  pauseBtn.onclick = async () => {
     const ids = [...active.entries()]
-      .filter(([id, p]) => states.includes(p.state) && (!onlyIds || onlyIds.includes(id)))
+      .filter(([, p]) => p.state === "downloading" || p.state === "queued")
       .map(([id]) => id);
     if (!ids.length) return;
     lock();
-    const results = await Promise.allSettled(ids.map((id) => call(id)));
+    const results = await Promise.allSettled(ids.map((id) => window.desktop.downloadPause(id)));
     let done = 0;
     results.forEach((r, i) => {
       if (r.status !== "fulfilled") return;
       done++;
       const cur = active.get(ids[i]);
-      if (cur && nextState) active.set(ids[i], { ...cur, state: nextState });
-      if (!nextState) active.delete(ids[i]);
+      if (cur) active.set(ids[i], { ...cur, state: "paused", speed: 0 });
     });
-    const failed = ids.length - done;
-    toast(
-      failed
-        ? `${doneWord} ${done} of ${ids.length} downloads · ${failed} could not be changed`
-        : `${doneWord} ${done} download${done === 1 ? "" : "s"}`
-    );
+    toast(`Paused ${done} download${done === 1 ? "" : "s"}`);
     render();
-  }
+  };
 
-  pauseBtn.onclick = () => act(["downloading", "queued"], (id) => window.desktop.downloadPause(id), "paused", "Paused");
-  resumeBtn.onclick = () => act(["paused"], (id) => window.desktop.downloadResume(id), "downloading", "Resumed");
+  resumeBtn.onclick = async () => {
+    lock();
+    let done = 0;
+    // Paused live grabs unpause in place; parked ones resume from
+    // their saved segments (fresh grant when possible).
+    for (const [id, p] of [...active]) {
+      if (p.state !== "paused") continue;
+      const res = await window.desktop.downloadResume(id).catch(() => null);
+      if (res?.ok) {
+        active.set(id, { ...p, state: "downloading" });
+        done++;
+      }
+    }
+    const inOrder = [...parked].sort(
+      (a, b) => (a.epNumber ?? 1e9) - (b.epNumber ?? 1e9)
+    );
+    for (const e of inOrder) {
+      const res = await resumeEntry(e);
+      if (res.ok) done++;
+    }
+    toast(`Resumed ${done} download${done === 1 ? "" : "s"}`);
+    render();
+  };
+
   cancelBtn.onclick = () => {
-    // The ids the dialog counts are the ids it cancels — a download that
-    // starts while the dialog is open is not swept up by it.
-    const ids = [...active.keys()];
+    // The ids the dialog counts are the ids it cancels — a download
+    // that starts while the dialog is open is not swept up by it.
+    const ids = [...active.keys(), ...parked.map((e) => String(e.id))];
     const n = ids.length;
     const go = el("button", { class: "btn primary", type: "button" }, "Cancel all");
-    go.onclick = () => {
+    go.onclick = async () => {
       closeModal();
-      act(["downloading", "queued", "paused"], (id) => window.desktop.downloadRemove(id), null, "Cancelled", ids);
+      lock();
+      const results = await Promise.allSettled(
+        ids.map(async (id) => {
+          await window.desktop.downloadRemove(id);
+          await api.releaseDownload(id).catch(() => {});
+          active.delete(id);
+        })
+      );
+      const done = results.filter((r) => r.status === "fulfilled").length;
+      toast(`Cancelled ${done} download${done === 1 ? "" : "s"}`);
+      render();
     };
     openModal(
       el(
@@ -733,7 +1014,7 @@ function bulkActionsRow(render) {
         el(
           "p",
           { class: "m-sub" },
-          `${n} download${n === 1 ? "" : "s"} in progress will stop and ${n === 1 ? "its" : "their"} partial files will be removed. Episodes already downloaded stay saved.`
+          `${n} download${n === 1 ? "" : "s"} in progress or paused will stop and ${n === 1 ? "its" : "their"} partial files will be removed. Episodes already downloaded stay saved.`
         ),
         el(
           "div",
@@ -782,17 +1063,45 @@ export async function downloadsView(target, { play, animeId }) {
 
   let booted = false;
   // The entries on disk only change when a download finishes, fails or is
-  // deleted. A progress event (every 4th segment, per download) used to
-  // re-run the whole render anyway: a dl_list round trip to Rust — a
-  // filesystem scan — plus a full rebuild of the list, several times a
-  // second with three downloads running. Progress repaints now reuse the
-  // last fetched entries and coalesce into one animation frame; done /
-  // error / button actions still fetch fresh.
+  // deleted. Progress ticks (several a second now, round 30) update the
+  // existing cards in place; a structural change (state flip, new or
+  // finished download) re-renders from the cached entries, and done /
+  // error / button actions fetch fresh.
   let cached = null;
   let renderGen = 0;
   let repaintQueued = false;
   let repaintFull = false;
   let repaintToken = 0;
+  let cardEls = new Map();
+
+  // Cards read in state order — downloading, waiting, paused — then by
+  // episode number. (Map insertion order is event-arrival order, which
+  // put waiting episodes above the downloading ones.)
+  function sortedActive() {
+    const rank = { downloading: 0, queued: 1, paused: 2 };
+    return [...active.entries()].sort(
+      (a, b) =>
+        (rank[a[1].state] ?? 3) - (rank[b[1].state] ?? 3) ||
+        (a[1].meta?.epNumber ?? 1e9) - (b[1].meta?.epNumber ?? 1e9)
+    );
+  }
+
+  function queuePositions() {
+    const pos = new Map();
+    let n = 0;
+    for (const [id, p] of sortedActive()) if (p.state === "queued") pos.set(id, ++n);
+    return pos;
+  }
+
+  /** Progress-tick repaint: bar + status line only, no rebuild. */
+  function updateInPlace() {
+    if (!cardEls.size) return false;
+    const pos = queuePositions();
+    for (const [id, p] of active) {
+      if (!updateCardInPlace(cardEls.get(id), p, pos.get(id) || 0)) return false;
+    }
+    return true;
+  }
 
   function scheduleRepaint(full) {
     repaintFull = repaintFull || full;
@@ -804,9 +1113,29 @@ export async function downloadsView(target, { play, animeId }) {
       repaintQueued = false;
       const f = repaintFull;
       repaintFull = false;
+      if (!f && booted && updateInPlace()) return;
       render(f);
     });
   }
+
+  // Speed decay: if no progress event has arrived for a while the
+  // transfer has stalled, and the shown speed must fall to 0 instead
+  // of freezing at its last value.
+  const decayTick = setInterval(() => {
+    if (!body.isConnected) {
+      clearInterval(decayTick);
+      return;
+    }
+    const now = Date.now();
+    let changed = false;
+    for (const p of active.values()) {
+      if (p.state === "downloading" && p.speed > 0 && now - (p.lastAt || 0) > 1200) {
+        p.speed = p.speed < 1024 ? 0 : p.speed * 0.55;
+        changed = true;
+      }
+    }
+    if (changed) updateInPlace();
+  }, 500);
 
   async function render(full = true) {
     // A direct render (button, bulk action, first paint) supersedes any
@@ -832,15 +1161,18 @@ export async function downloadsView(target, { play, animeId }) {
       // A newer render started while the fetch was in flight; it owns
       // the paint, this one must not overwrite it with older state.
       if (gen !== renderGen) return;
+      syncActive(cached.active);
     }
     booted = true;
     const { port, root, entries } = cached;
-
-    const groups = groupByAnime(entries);
-    const totalBytes = entries.reduce((n, e) => n + (e.bytes || 0), 0);
+    const ready = entries.filter((e) => e.ready);
+    const incomplete = entries.filter((e) => !e.ready && e.state);
+    const groups = groupByAnime(ready);
+    const totalBytes = ready.reduce((n, e) => n + (e.bytes || 0), 0);
     // Build detached, swap in once: appending card by card to the live
     // list re-runs layout bookkeeping per card on every progress tick.
     const frag = document.createDocumentFragment();
+    cardEls = new Map();
 
     /* ------------------------- one anime's episodes ------------------------- */
     if (animeId != null && animeId !== "") {
@@ -891,50 +1223,68 @@ export async function downloadsView(target, { play, animeId }) {
       "div",
       { class: "section head-row" },
       el("h2", { style: "margin:0" }, "Downloads"),
-      entries.length ? el("span", { class: "dl-meta" }, `${entries.length} episode${entries.length === 1 ? "" : "s"} · ${fmtBytes(totalBytes)}`) : null,
+      ready.length ? el("span", { class: "dl-meta" }, `${ready.length} episode${ready.length === 1 ? "" : "s"} · ${fmtBytes(totalBytes)}`) : null,
       el("span", { class: "grow" }),
       entries.length ? el("button", { class: "btn small", onclick: () => window.desktop.downloadReveal() }, "Open folder") : null
     );
     clear(headWrap);
     headWrap.append(head);
 
-    const bulk = bulkActionsRow(render);
+    const bulk = bulkActionsRow(render, incomplete);
     if (bulk) frag.append(bulk);
 
-    let queuePos = 0;
-    for (const [id, p] of active) {
-      if (p.state === "queued") queuePos++;
-      frag.append(
-        progressCard(
-          id,
-          p,
-          async () => {
-            await window.desktop.downloadPause(id).catch(() => {});
-            const cur = active.get(id);
-            if (cur) active.set(id, { ...cur, state: "paused" });
-            render();
-          },
-          async () => {
-            await window.desktop.downloadResume(id).catch(() => {});
-            const cur = active.get(id);
-            if (cur) active.set(id, { ...cur, state: "downloading" });
-            render();
-          },
-          async () => {
-            try {
-              await window.desktop.downloadRemove(id);
-              active.delete(id);
-            } catch {
-              toast("Could not cancel that download");
+    const pos = queuePositions();
+    const addCard = (id, p) => {
+      const card = progressCard(
+        id,
+        p,
+        async () => {
+          await window.desktop.downloadPause(id).catch(() => {});
+          const cur = active.get(id);
+          if (cur) active.set(id, { ...cur, state: "paused", speed: 0 });
+          render(false);
+        },
+        async () => {
+          const cur = active.get(id);
+          if (cur && cur.state === "paused" && cur.confirmed) {
+            const res = await window.desktop.downloadResume(id).catch(() => null);
+            if (res?.ok) {
+              active.set(id, { ...cur, state: "downloading" });
+              render(false);
+              return;
             }
-            render();
-          },
-          p.state === "queued" ? queuePos : 0
-        )
+          }
+          const entry =
+            p.entry ||
+            incomplete.find((e) => String(e.id) === id) ||
+            { id, ...(p.meta || {}), done: p.done, segments: p.total, bytes: p.doneBytes };
+          await resumeEntry(entry);
+          render(false);
+        },
+        async () => {
+          try {
+            await window.desktop.downloadRemove(id);
+            await api.releaseDownload(id).catch(() => {});
+            active.delete(id);
+          } catch {
+            toast("Could not cancel that download");
+          }
+          render();
+        },
+        pos.get(id) || 0
       );
-    }
+      cardEls.set(id, card);
+      frag.append(card);
+    };
+    for (const [id, p] of sortedActive()) addCard(id, p);
+    // Parked downloads (failed / paused / interrupted, not running):
+    // always listed, with Resume continuing from the saved segments.
+    const parked = incomplete
+      .filter((e) => !active.has(String(e.id)))
+      .sort((a, b) => (a.epNumber ?? 1e9) - (b.epNumber ?? 1e9));
+    for (const e of parked) addCard(String(e.id), entryToProgress(e));
 
-    if (!groups.length && !active.size) {
+    if (!groups.length && !active.size && !incomplete.length) {
       frag.append(empty("No downloads yet. Open an anime and press the download button next to an episode."));
     }
     for (const g of groups) frag.append(animeTile(g, () => (location.hash = `#/downloads/${g.animeId}`)));

@@ -53,13 +53,13 @@
    the segment simply rests at the left; the label still says Queued. */
 .dl-card.queued .dl-meta { color: var(--text-2); font-weight: 600; }
 .bar.queued i {
-  width: 35%;
+  width: 18%;
   background: var(--muted);
   animation: dl-queued-slide 1.4s ease-in-out infinite alternate;
 }
 @keyframes dl-queued-slide {
   from { transform: translateX(0); }
-  to { transform: translateX(186%); }
+  to { transform: translateX(455%); }
 }
 @media (prefers-reduced-motion: reduce) {
   .bar.queued i { animation: none; }
@@ -177,3 +177,33 @@ body.reduce-motion .bar.queued i { animation: none; }
 .st-day-num { font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; margin-top: -3px; }
 
 .st-note { margin: 18px 0 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
+
+/* --------------------- download states (round 30) --------------------- */
+/* The fill glides between progress ticks instead of stepping segment
+   by segment; ticks arrive ~4x a second and update the card in place. */
+.dl-card .bar i {
+  transition: width 350ms linear;
+}
+.dl-progress-meta {
+  font-variant-numeric: tabular-nums;
+}
+/* Failed: danger-tinted meta line and border, fill held at the saved
+   point. Interrupted/paused fills go quiet like the paused state. */
+.dl-card.error {
+  border-color: var(--danger);
+}
+.dl-card.error .dl-meta {
+  color: var(--danger);
+}
+.dl-card.error .bar i,
+.dl-card.interrupted .bar i {
+  background: var(--muted);
+}
+@media (prefers-reduced-motion: reduce) {
+  .dl-card .bar i {
+    transition: none;
+  }
+}
+body.reduce-motion .dl-card .bar i {
+  transition: none;
+}

@@ -24,8 +24,18 @@
 //!   folder with [`remove_local`], mirroring the JS `dl:start` handler.
 //! * `start_server` binds a fresh listener per call (the JS keeps a
 //!   singleton); the Tauri layer calls it once and keeps the port.
-//! * `downloads.js` `getText`/`getBytes` use bare `fetch` (no timeout);
-//!   this port likewise sets no request timeout on the download client.
+//!
+//! Round 30 (download-engine fix, after a 16-episode batch crawled and
+//! then vanished from the Downloads page): the JS behaviour above is
+//! deliberately NOT kept where it loses downloads. A grab now persists
+//! its state in `meta.json` from the first moment (state, segment
+//! counts, the grant, the last error), so a failed, paused or
+//! interrupted download stays listed and resumable across restarts;
+//! segment files already on disk are never fetched again on resume;
+//! segment fetches retry with backoff under connect/read timeouts (the
+//! old client had no timeout at all, so one stalled connection hung a
+//! grab forever); and progress is reported as bytes arrive, with a
+//! smoothed speed, instead of in 4-segment steps.
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -35,7 +45,7 @@ use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 
 /// MIME map from `downloads.js:10-17`.
@@ -70,6 +80,13 @@ pub struct DownloadJob {
 /// `{ id, state, done, total, bytes }`. `state` is `"downloading"` while
 /// segments are flowing and `"paused"` while a paused grab is held
 /// (round 15, item 7) — the renderer keys its Pause/Resume button off it.
+///
+/// Round 30: `bytes` counts in-flight segment bytes as they arrive (not
+/// just finished segments), `done_bytes` is the finished-segments-only
+/// total (the renderer estimates the full size from it), and
+/// `speed_bps` is an exponentially smoothed transfer rate, so the
+/// Downloads page can show a live, continuous speed and a bar that
+/// advances smoothly instead of in 4-segment steps.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ProgressEvent {
     pub id: String,
@@ -77,7 +94,14 @@ pub struct ProgressEvent {
     pub done: usize,
     pub total: usize,
     pub bytes: u64,
+    #[serde(default)]
+    pub done_bytes: u64,
+    #[serde(default)]
+    pub speed_bps: u64,
 }
+
+/// Persists (state, done, total, bytes, error) into meta.json.
+type PersistFn = dyn Fn(&str, usize, usize, u64, Option<&str>) + Send + Sync;
 
 /// Pause control for in-flight grabs (round 15, item 7).
 ///
@@ -153,16 +177,31 @@ impl PauseControl {
     }
 }
 
-/// Download concurrency (`downloads.js` `CONCURRENCY`).
+/// Segment workers per grab (`downloads.js` `CONCURRENCY`).
 pub const CONCURRENCY: usize = 4;
 
-/// How many grabs may run at once (round 22, item 6-engine). The
-/// renderer's batch picker already starts at most 3, but single starts
-/// and overlapping batches were unbounded at engine level — each grab
-/// runs [`CONCURRENCY`] segment workers, so a handful of extra grabs
-/// meant dozens of parallel CDN connections. The gate caps that; extra
-/// grabs wait in a FIFO queue with a `"queued"` progress state.
-pub const MAX_CONCURRENT_GRABS: usize = 3;
+/// How many grabs may run at once (round 22, item 6-engine; lowered
+/// 3 -> 2 in round 30). Extra grabs wait in a FIFO queue with a
+/// `"queued"` progress state.
+///
+/// Why 2 episodes x 4 segment workers = 8 connections: a batch shares
+/// one uplink and (in practice) one per-IP CDN allowance, so more
+/// parallel episodes do not finish the batch sooner — they split the
+/// same bandwidth thinner, every episode crawls, the first one lands
+/// much later, and 12+ simultaneous connections are what trip CDN
+/// throttling and stall timeouts. Two active episodes keep each one's
+/// speed visibly healthy and complete in order; the rest wait.
+pub const MAX_CONCURRENT_GRABS: usize = 2;
+
+/// Attempts per segment (and per playlist fetch) before the grab gives
+/// up and parks in the error state (round 30). One dropped connection
+/// or one HTTP 500 used to kill the whole episode download; now it
+/// costs a retry, and only a persistent failure parks the download —
+/// with every finished segment kept for the resume.
+pub const FETCH_ATTEMPTS: usize = 3;
+
+/// Backoff before retry 2 and 3.
+const RETRY_BACKOFF: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(3)];
 
 /// Counting-semaphore gate over whole grabs, with a FIFO wait queue.
 ///
@@ -499,34 +538,89 @@ pub fn relink(text: &str, media_url: &str) -> (String, Vec<DownloadJob>) {
     (out, jobs)
 }
 
-fn download_client() -> &'static reqwest::blocking::Client {
-    static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
+/// Async client + runtime for segment fetches (round 30).
+///
+/// The old code used reqwest's *blocking* client with builder defaults:
+/// a 30 s TOTAL timeout per request (connect + read + write). A ~2 MB
+/// segment on a connection slower than ~65 KB/s — exactly what a
+/// 12-connection batch on a shared uplink produces — therefore failed
+/// outright, and one such failure killed the whole episode. The
+/// blocking builder offers no per-read timeout, so fetches run on the
+/// async client instead: connect must complete in 10 s, and 15 s of
+/// complete silence (per-read timeout, resets after every chunk) is a
+/// dead connection — but a slow-but-alive segment may take as long as
+/// it needs. Worker threads are plain OS threads, so `block_on` here
+/// never nests inside another runtime.
+fn download_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: OnceLock<tokio::runtime::Runtime> = OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .enable_all()
+            .build()
+            .expect("failed to build download runtime")
+    })
+}
+
+fn download_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
+        reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .read_timeout(Duration::from_secs(15))
             .build()
             .expect("failed to build download HTTP client")
     })
 }
 
+/// Fetch `url`, streaming the body in chunks. `on_chunk` sees each
+/// chunk's length as it arrives (round 30 live byte counting); on
+/// error the caller is responsible for rolling back whatever it added
+/// for this attempt.
+fn fetch_bytes_counted(
+    url: &str,
+    headers: &HashMap<String, String>,
+    on_chunk: &dyn Fn(u64),
+) -> Result<Vec<u8>, String> {
+    download_runtime().block_on(async {
+        let mut req = download_client().get(url);
+        for (k, v) in headers {
+            req = req.header(k.as_str(), v.as_str());
+        }
+        let mut res = req.send().await.map_err(|e| {
+            let pathname = Url::parse(url)
+                .map(|u| u.path().to_string())
+                .unwrap_or_else(|_| url.to_string());
+            format!("fetch failed for {pathname}: {}", e.without_url())
+        })?;
+        if !res.status().is_success() {
+            let pathname = Url::parse(url)
+                .map(|u| u.path().to_string())
+                .unwrap_or_else(|_| url.to_string());
+            return Err(format!("HTTP {} for {pathname}", res.status().as_u16()));
+        }
+        let mut buf = Vec::with_capacity(res.content_length().unwrap_or(0) as usize);
+        loop {
+            match res.chunk().await {
+                Ok(Some(chunk)) => {
+                    on_chunk(chunk.len() as u64);
+                    buf.extend_from_slice(&chunk);
+                }
+                Ok(None) => break,
+                Err(e) => {
+                    let pathname = Url::parse(url)
+                        .map(|u| u.path().to_string())
+                        .unwrap_or_else(|_| url.to_string());
+                    return Err(format!("read failed for {pathname}: {}", e.without_url()));
+                }
+            }
+        }
+        Ok(buf)
+    })
+}
+
 fn fetch_bytes(url: &str, headers: &HashMap<String, String>) -> Result<Vec<u8>, String> {
-    let mut req = download_client().get(url);
-    for (k, v) in headers {
-        req = req.header(k.as_str(), v.as_str());
-    }
-    let res = req
-        .send()
-        .map_err(|e| format!("fetch failed for {url}: {e}"))?;
-    if !res.status().is_success() {
-        let pathname = Url::parse(url)
-            .map(|u| u.path().to_string())
-            .unwrap_or_else(|_| url.to_string());
-        return Err(format!("HTTP {} for {pathname}", res.status().as_u16()));
-    }
-    // Vec::from(Bytes) reclaims the buffer; to_vec() copied every
-    // segment a second time.
-    res.bytes()
-        .map(Vec::from)
-        .map_err(|e| format!("read failed for {url}: {e}"))
+    fetch_bytes_counted(url, headers, &|_| {})
 }
 
 fn fetch_text(url: &str, headers: &HashMap<String, String>) -> Result<String, String> {
@@ -631,15 +725,342 @@ fn grant_quality(grant: &serde_json::Value) -> u32 {
     }
 }
 
+/* --------------------- persisted download state (r30) --------------------- */
+
+/// Whether a `meta.json` entry is an unfinished download (round 30).
+/// Entries written before round 30 have no `state` and are finished.
+pub fn entry_is_incomplete(entry: &serde_json::Value) -> bool {
+    matches!(
+        entry.get("state").and_then(serde_json::Value::as_str),
+        Some("downloading" | "paused" | "error" | "queued")
+    )
+}
+
+/// Write `meta.json` via a temp file + rename, so a crash mid-write can
+/// never leave a torn entry that [`list_local`] would skip (and the
+/// orphan sweep would then delete, partial segments and all).
+fn write_meta(dir: &Path, entry: &serde_json::Value) -> Result<(), String> {
+    let tmp = dir.join("meta.json.part");
+    fs::write(
+        &tmp,
+        serde_json::to_string_pretty(entry).unwrap_or_else(|_| "{}".to_string()),
+    )
+    .map_err(|e| format!("failed to write meta.json: {e}"))?;
+    fs::rename(&tmp, dir.join("meta.json"))
+        .map_err(|e| format!("failed to write meta.json: {e}"))
+}
+
+/// Build the `meta.json` entry for a download in any state. Incomplete
+/// entries carry the grant, so the download can be resumed after an
+/// app restart even before a fresh grant is requested; the grant is
+/// dropped once the download completes.
+#[allow(clippy::too_many_arguments)]
+fn build_entry(
+    id: &str,
+    grant: &serde_json::Value,
+    meta: &serde_json::Value,
+    downloaded_at: &str,
+    state: &str,
+    done: usize,
+    total: usize,
+    bytes: u64,
+    error: Option<&str>,
+    subtitles: serde_json::Value,
+) -> serde_json::Value {
+    let mut entry = serde_json::Map::new();
+    entry.insert("id".to_string(), serde_json::Value::String(id.to_string()));
+    entry.insert(
+        "downloadedAt".to_string(),
+        serde_json::Value::String(downloaded_at.to_string()),
+    );
+    entry.insert(
+        "updatedAt".to_string(),
+        serde_json::Value::String(iso_now()),
+    );
+    entry.insert("keepUntil".to_string(), js_or_null(grant.get("keep_until")));
+    entry.insert("quality".to_string(), js_or_null(grant.get("quality")));
+    entry.insert("track".to_string(), js_or_null(grant.get("track")));
+    entry.insert("duration".to_string(), js_or_null(grant.get("duration")));
+    entry.insert("server".to_string(), js_or_null(grant.get("server")));
+    entry.insert("skip".to_string(), js_or_null(grant.get("skip")));
+    entry.insert("bytes".to_string(), serde_json::Value::Number(bytes.into()));
+    entry.insert(
+        "segments".to_string(),
+        serde_json::Value::Number(total.into()),
+    );
+    entry.insert(
+        "playlist".to_string(),
+        serde_json::Value::String("index.m3u8".to_string()),
+    );
+    entry.insert("subtitles".to_string(), subtitles);
+    // ...meta last, so caller metadata overrides the built-in fields.
+    if let Some(meta_map) = meta.as_object() {
+        for (k, v) in meta_map {
+            entry.insert(k.clone(), v.clone());
+        }
+    }
+    // State fields are re-asserted after the meta spread: they are the
+    // engine's truth and must never be shadowed by caller metadata.
+    entry.insert("id".to_string(), serde_json::Value::String(id.to_string()));
+    entry.insert(
+        "state".to_string(),
+        serde_json::Value::String(state.to_string()),
+    );
+    entry.insert("done".to_string(), serde_json::Value::Number(done.into()));
+    entry.insert(
+        "segments".to_string(),
+        serde_json::Value::Number(total.into()),
+    );
+    entry.insert(
+        "error".to_string(),
+        error.map_or(serde_json::Value::Null, |e| {
+            serde_json::Value::String(e.to_string())
+        }),
+    );
+    if state != "done" {
+        entry.insert("grant".to_string(), grant.clone());
+    }
+    serde_json::Value::Object(entry)
+}
+
+/// Update only the persisted state of an existing entry (pause/resume
+/// of a download that is not currently running). Returns false when
+/// there is no such entry.
+pub fn set_download_state(root: &Path, id: &str, state: &str) -> bool {
+    let Some(mut entry) = read_entry(root, id) else {
+        return false;
+    };
+    if let Some(obj) = entry.as_object_mut() {
+        obj.insert(
+            "state".to_string(),
+            serde_json::Value::String(state.to_string()),
+        );
+        obj.insert(
+            "updatedAt".to_string(),
+            serde_json::Value::String(iso_now()),
+        );
+    }
+    write_meta(&root.join(id), &entry).is_ok()
+}
+
+/// Persist a download that is about to queue for a gate slot (round
+/// 30): without this, a waiting episode had no `meta.json` until its
+/// grab actually started, so an app restart silently lost every queued
+/// download. Existing progress (a resume re-queueing) is preserved.
+pub fn persist_queued(
+    root: &Path,
+    id: &str,
+    grant: &serde_json::Value,
+    meta: &serde_json::Value,
+) -> (usize, usize, u64) {
+    let dir = root.join(id);
+    if fs::create_dir_all(&dir).is_err() {
+        return (0, 0, 0);
+    }
+    let prev = read_entry(root, id);
+    let downloaded_at = prev
+        .as_ref()
+        .and_then(|e| e.get("downloadedAt"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(iso_now);
+    let get_u64 = |key: &str| {
+        prev.as_ref()
+            .and_then(|e| e.get(key))
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
+    };
+    let subtitles = prev
+        .as_ref()
+        .and_then(|e| e.get("subtitles"))
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+    let entry = build_entry(
+        id,
+        grant,
+        meta,
+        &downloaded_at,
+        "queued",
+        get_u64("done") as usize,
+        get_u64("segments") as usize,
+        get_u64("bytes"),
+        None,
+        subtitles,
+    );
+    let _ = write_meta(&dir, &entry);
+    (
+        get_u64("done") as usize,
+        get_u64("segments") as usize,
+        get_u64("bytes"),
+    )
+}
+
+/// The stored grant + caller metadata for resuming an incomplete
+/// download by id (round 30), or `None` when the entry is finished or
+/// carries no grant.
+pub fn load_resume(
+    root: &Path,
+    id: &str,
+) -> Option<(serde_json::Value, serde_json::Value)> {
+    let entry = read_entry(root, id)?;
+    if !entry_is_incomplete(&entry) {
+        return None;
+    }
+    let grant = entry.get("grant")?.clone();
+    let mut meta = serde_json::Map::new();
+    for key in [
+        "animeId",
+        "animeTitle",
+        "poster",
+        "slug",
+        "epId",
+        "epNumber",
+        "epTitle",
+        "track",
+        "quality",
+    ] {
+        if let Some(v) = entry.get(key) {
+            meta.insert(key.to_string(), v.clone());
+        }
+    }
+    Some((grant, serde_json::Value::Object(meta)))
+}
+
+/// Sleep in short slices so a cancel lands during retry backoff
+/// instead of after it. Returns false when cancelled.
+fn sleep_unless_cancelled(
+    dur: Duration,
+    id: &str,
+    cancelled: &Arc<Mutex<HashSet<String>>>,
+) -> bool {
+    let deadline = Instant::now() + dur;
+    loop {
+        if cancelled
+            .lock()
+            .map(|set| set.contains(id))
+            .unwrap_or(false)
+        {
+            return false;
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return true;
+        }
+        std::thread::sleep(left.min(Duration::from_millis(100)));
+    }
+}
+
+/// Playlist fetch with the same retry policy as segments (round 30): a
+/// network blip while starting or resuming must not park the download.
+fn fetch_text_retry(
+    url: &str,
+    headers: &HashMap<String, String>,
+    id: &str,
+    cancelled: &Arc<Mutex<HashSet<String>>>,
+) -> Result<String, String> {
+    let mut last_err = String::new();
+    for attempt in 0..FETCH_ATTEMPTS {
+        if attempt > 0
+            && !sleep_unless_cancelled(RETRY_BACKOFF[attempt - 1], id, cancelled)
+        {
+            return Err("cancelled".to_string());
+        }
+        match fetch_text(url, headers) {
+            Ok(text) => return Ok(text),
+            Err(e) => last_err = e,
+        }
+    }
+    Err(last_err)
+}
+
+/// Throttled progress emission + state persistence for one grab
+/// (round 30). Emits at most every 250 ms while bytes flow (plus
+/// forced emits at start/finish), computes the smoothed speed, and
+/// rewrites `meta.json` at most every 2 s so the on-disk progress is
+/// never far behind the screen.
+struct ProgressReporter<'a> {
+    id: String,
+    total: usize,
+    done: Arc<AtomicUsize>,
+    bytes: Arc<AtomicU64>,
+    done_bytes: Arc<AtomicU64>,
+    paused: Arc<PauseControl>,
+    on_progress: &'a (dyn Fn(ProgressEvent) + Sync),
+    persist: Arc<PersistFn>,
+    inner: Mutex<ReporterInner>,
+}
+
+struct ReporterInner {
+    last_emit: Instant,
+    last_bytes: u64,
+    speed_ema: f64,
+    last_persist: Instant,
+}
+
+impl ProgressReporter<'_> {
+    fn emit(&self, force: bool) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if !force && now.duration_since(inner.last_emit) < Duration::from_millis(250) {
+            return;
+        }
+        let bytes = self.bytes.load(Ordering::SeqCst);
+        let dt = now.duration_since(inner.last_emit).as_secs_f64();
+        if dt > 0.05 && bytes >= inner.last_bytes {
+            let inst = (bytes - inner.last_bytes) as f64 / dt;
+            inner.speed_ema = if inner.speed_ema == 0.0 {
+                inst
+            } else {
+                0.35 * inst + 0.65 * inner.speed_ema
+            };
+        }
+        inner.last_emit = now;
+        inner.last_bytes = bytes;
+        // The state is read live: segments in flight when a pause
+        // landed report "paused", not "downloading" (round 15, item 7).
+        let is_paused = self.paused.is_paused(&self.id);
+        let done = self.done.load(Ordering::SeqCst);
+        let done_bytes = self.done_bytes.load(Ordering::SeqCst);
+        (self.on_progress)(ProgressEvent {
+            id: self.id.clone(),
+            state: if is_paused {
+                "paused".to_string()
+            } else {
+                "downloading".to_string()
+            },
+            done,
+            total: self.total,
+            bytes,
+            done_bytes,
+            speed_bps: if is_paused {
+                0
+            } else {
+                inner.speed_ema.round() as u64
+            },
+        });
+        if force || now.duration_since(inner.last_persist) >= Duration::from_secs(2) {
+            inner.last_persist = now;
+            (self.persist)(
+                if is_paused { "paused" } else { "downloading" },
+                done,
+                self.total,
+                done_bytes,
+                None,
+            );
+        }
+    }
+}
+
 /// Download one granted episode into `root/<download_id>/`, mirroring
-/// `downloads.js` `grab()` (:155-252). Progress is reported through
-/// `on_progress` — first `done: 0`, then every 4th segment or on
-/// completion — and the returned `serde_json::Value` is the `meta.json`
-/// entry (also written to disk).
+/// `downloads.js` `grab()` (:155-252), with the round-30 engine fixes
+/// described at the top of this file. The returned value is the
+/// `meta.json` entry (also written to disk).
 ///
 /// `cancelled` is checked between jobs; when the id is present the grab
 /// aborts with `Err("cancelled")` and the caller deletes the folder with
-/// [`remove_local`], exactly like the JS `dl:start` handler.
+/// [`remove_local`], exactly like the JS `dl:start` handler. Any other
+/// error parks the download: the folder, finished segments and a
+/// `state: "error"` entry stay on disk for a later resume.
 ///
 /// `paused` holds a grab between jobs instead of aborting it (round 15,
 /// item 7): workers wait in [`PauseControl::wait_while_paused`] and pick
@@ -653,7 +1074,28 @@ pub fn run_grab(
     paused: &Arc<PauseControl>,
     on_progress: &(dyn Fn(ProgressEvent) + Sync),
 ) -> Result<serde_json::Value, String> {
-    let id = js_string(grant.get("download_id"));
+    run_grab_as(root, None, grant, meta, cancelled, paused, on_progress)
+}
+
+/// [`run_grab`] into an existing download folder (round 30 resume with
+/// a fresh grant): the folder id stays `target_id` even though the new
+/// grant carries a new `download_id`, so segments already on disk are
+/// kept and skipped. A playlist whose relinked form differs from the
+/// stored one (different rendition/segment count) invalidates the old
+/// segment files instead of mixing two renditions.
+#[allow(clippy::too_many_arguments)]
+pub fn run_grab_as(
+    root: &Path,
+    target_id: Option<&str>,
+    grant: &serde_json::Value,
+    meta: &serde_json::Value,
+    cancelled: &Arc<Mutex<HashSet<String>>>,
+    paused: &Arc<PauseControl>,
+    on_progress: &(dyn Fn(ProgressEvent) + Sync),
+) -> Result<serde_json::Value, String> {
+    let id = target_id
+        .map(str::to_string)
+        .unwrap_or_else(|| js_string(grant.get("download_id")));
     let dir = root.join(&id);
     let headers = grant_headers(grant);
     let url = grant
@@ -663,35 +1105,161 @@ pub fn run_grab(
         .to_string();
 
     fs::create_dir_all(&dir).map_err(|e| format!("failed to create {dir:?}: {e}"))?;
-
-    let master = fetch_text(&url, &headers)?;
-    let mut media_url = url.clone();
-    let mut media_text = master;
-    if media_text.contains("#EXT-X-STREAM-INF") {
-        if let Some(variant) = pick_variant(&media_text, &url, grant_quality(grant)) {
-            media_url = variant;
-            media_text = fetch_text(&media_url, &headers)?;
+    // Leftovers from a crash mid-segment-write are never valid segments.
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            if e.file_name().to_string_lossy().ends_with(".part") {
+                let _ = fs::remove_file(e.path());
+            }
         }
     }
 
-    let (text, jobs) = relink(&media_text, &media_url);
-    let total = jobs.len();
-    let bytes = Arc::new(AtomicU64::new(0));
-    let done = Arc::new(AtomicUsize::new(0));
-    let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-    on_progress(ProgressEvent {
-        id: id.clone(),
-        // The state is read live: a pause that raced in before the
-        // grab started must not report "downloading" (round 15, item 7).
-        state: if paused.is_paused(&id) {
-            "paused".to_string()
+    // Previous entry (resume): keep its start time and progress counts
+    // until the playlist is re-fetched and the real counts are known.
+    let prev = read_entry(root, &id);
+    let downloaded_at = prev
+        .as_ref()
+        .and_then(|e| e.get("downloadedAt"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string)
+        .unwrap_or_else(iso_now);
+    let prev_done = prev
+        .as_ref()
+        .and_then(|e| e.get("done"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+    let prev_total = prev
+        .as_ref()
+        .and_then(|e| e.get("segments"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0) as usize;
+    let prev_bytes = prev
+        .as_ref()
+        .and_then(|e| e.get("bytes"))
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(0);
+    let prev_subtitles = prev
+        .as_ref()
+        .and_then(|e| e.get("subtitles"))
+        .cloned()
+        .unwrap_or_else(|| serde_json::Value::Array(Vec::new()));
+
+    // Persist BEFORE the first fetch: from here on the download exists
+    // in the list whatever happens — network death, app restart, crash.
+    let persist: Arc<PersistFn> = {
+        let dir = dir.clone();
+        let id = id.clone();
+        let grant = grant.clone();
+        let meta = meta.clone();
+        let downloaded_at = downloaded_at.clone();
+        let prev_subtitles = prev_subtitles.clone();
+        Arc::new(move |state, done, total, bytes, error| {
+            let entry = build_entry(
+                &id,
+                &grant,
+                &meta,
+                &downloaded_at,
+                state,
+                done,
+                total,
+                bytes,
+                error,
+                prev_subtitles.clone(),
+            );
+            let _ = write_meta(&dir, &entry);
+        })
+    };
+    persist(
+        if paused.is_paused(&id) {
+            "paused"
         } else {
-            "downloading".to_string()
+            "downloading"
         },
-        done: 0,
+        prev_done,
+        prev_total,
+        prev_bytes,
+        None,
+    );
+
+    let playlist = (|| -> Result<(String, Vec<DownloadJob>), String> {
+        let master = fetch_text_retry(&url, &headers, &id, cancelled)?;
+        let mut media_url = url.clone();
+        let mut media_text = master;
+        if media_text.contains("#EXT-X-STREAM-INF") {
+            if let Some(variant) = pick_variant(&media_text, &url, grant_quality(grant)) {
+                media_url = variant;
+                media_text = fetch_text_retry(&media_url, &headers, &id, cancelled)?;
+            }
+        }
+        Ok(relink(&media_text, &media_url))
+    })();
+    let (text, jobs) = match playlist {
+        Ok(v) => v,
+        Err(e) => {
+            if e != "cancelled" {
+                persist("error", prev_done, prev_total, prev_bytes, Some(&e));
+            }
+            return Err(e);
+        }
+    };
+    let total = jobs.len();
+
+    // Resume scan: a segment file already on disk (written whole via
+    // temp+rename) is done and is never fetched again. If the stored
+    // playlist differs from this grant's, the old files belong to a
+    // different rendition — drop them rather than mix.
+    let stored_playlist = fs::read_to_string(dir.join("index.m3u8")).ok();
+    if let Some(stored) = &stored_playlist {
+        if *stored != text {
+            for job in &jobs {
+                let _ = fs::remove_file(dir.join(&job.name));
+            }
+            if let Ok(rd) = fs::read_dir(&dir) {
+                for e in rd.flatten() {
+                    let name = e.file_name().to_string_lossy().into_owned();
+                    if name.starts_with("seg_") || name.starts_with("key_") {
+                        let _ = fs::remove_file(e.path());
+                    }
+                }
+            }
+        }
+    }
+    let _ = fs::write(dir.join("index.m3u8"), &text);
+    let mut skip = vec![false; total];
+    let mut existing_done = 0usize;
+    let mut existing_bytes = 0u64;
+    for (i, job) in jobs.iter().enumerate() {
+        if let Ok(md) = fs::metadata(dir.join(&job.name)) {
+            if md.is_file() && md.len() > 0 {
+                skip[i] = true;
+                existing_done += 1;
+                existing_bytes += md.len();
+            }
+        }
+    }
+    let skip = Arc::new(skip);
+
+    let bytes = Arc::new(AtomicU64::new(existing_bytes));
+    let done_bytes = Arc::new(AtomicU64::new(existing_bytes));
+    let done = Arc::new(AtomicUsize::new(existing_done));
+    let first_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let reporter = Arc::new(ProgressReporter {
+        id: id.clone(),
         total,
-        bytes: 0,
+        done: Arc::clone(&done),
+        bytes: Arc::clone(&bytes),
+        done_bytes: Arc::clone(&done_bytes),
+        paused: Arc::clone(paused),
+        on_progress,
+        persist: Arc::clone(&persist),
+        inner: Mutex::new(ReporterInner {
+            last_emit: Instant::now(),
+            last_bytes: existing_bytes,
+            speed_ema: 0.0,
+            last_persist: Instant::now(),
+        }),
     });
+    reporter.emit(true);
 
     let record_error = |first_error: &Arc<Mutex<Option<String>>>, msg: String| {
         if let Ok(mut slot) = first_error.lock() {
@@ -706,6 +1274,9 @@ pub fn run_grab(
             .map(|set| set.contains(&id))
             .unwrap_or(false)
     };
+    let has_error = |first_error: &Arc<Mutex<Option<String>>>| {
+        first_error.lock().map(|g| g.is_some()).unwrap_or(false)
+    };
 
     let jobs = Arc::new(jobs);
     let dir = Arc::new(dir);
@@ -716,10 +1287,13 @@ pub fn run_grab(
             let jobs = Arc::clone(&jobs);
             let dir = Arc::clone(&dir);
             let bytes = Arc::clone(&bytes);
+            let done_bytes = Arc::clone(&done_bytes);
             let done = Arc::clone(&done);
             let first_error = Arc::clone(&first_error);
             let cursor = Arc::clone(&cursor);
             let paused = Arc::clone(paused);
+            let reporter = Arc::clone(&reporter);
+            let skip = Arc::clone(&skip);
             let id = id.clone();
             let headers = headers.clone();
             s.spawn(move || loop {
@@ -733,62 +1307,108 @@ pub fn run_grab(
                     record_error(&first_error, "cancelled".to_string());
                     return;
                 }
+                // Another worker already failed for good: stop taking
+                // new segments instead of downloading the rest of the
+                // episode only to throw the result away (the old
+                // behaviour). Finished segments stay for the resume.
+                if has_error(&first_error) {
+                    return;
+                }
                 let index = cursor.fetch_add(1, Ordering::SeqCst);
                 if index >= jobs.len() {
                     return;
                 }
-                if is_cancelled(cancelled) {
-                    record_error(&first_error, "cancelled".to_string());
-                    return;
+                if skip[index] {
+                    continue;
                 }
                 let job = &jobs[index];
-                match fetch_bytes(&job.url, &headers) {
-                    Ok(buf) => {
-                        if let Err(e) = fs::write(dir.join(&job.name), &buf) {
-                            record_error(
-                                &first_error,
-                                format!("failed to write {}: {e}", job.name),
+                let mut attempt = 0usize;
+                loop {
+                    attempt += 1;
+                    let attempt_bytes = Arc::new(AtomicU64::new(0));
+                    let counted = {
+                        let bytes = Arc::clone(&bytes);
+                        let attempt_bytes = Arc::clone(&attempt_bytes);
+                        let reporter = Arc::clone(&reporter);
+                        move |n: u64| {
+                            bytes.fetch_add(n, Ordering::SeqCst);
+                            attempt_bytes.fetch_add(n, Ordering::SeqCst);
+                            reporter.emit(false);
+                        }
+                    };
+                    match fetch_bytes_counted(&job.url, &headers, &counted) {
+                        Ok(buf) => {
+                            if is_cancelled(cancelled) {
+                                record_error(&first_error, "cancelled".to_string());
+                                return;
+                            }
+                            // Whole-file write via temp+rename: a file
+                            // under its final name is always complete,
+                            // which is what makes resume-by-existence
+                            // sound after a crash.
+                            let tmp = dir.join(format!("{}.part", job.name));
+                            let written = fs::write(&tmp, &buf)
+                                .and_then(|()| fs::rename(&tmp, dir.join(&job.name)));
+                            if let Err(e) = written {
+                                record_error(
+                                    &first_error,
+                                    format!("failed to write {}: {e}", job.name),
+                                );
+                                return;
+                            }
+                            done_bytes.fetch_add(buf.len() as u64, Ordering::SeqCst);
+                            done.fetch_add(1, Ordering::SeqCst);
+                            reporter.emit(false);
+                            break;
+                        }
+                        Err(e) => {
+                            // Roll back this attempt's in-flight bytes
+                            // so progress/speed never count them twice.
+                            bytes.fetch_sub(
+                                attempt_bytes.load(Ordering::SeqCst),
+                                Ordering::SeqCst,
                             );
-                            return;
+                            if attempt >= FETCH_ATTEMPTS {
+                                record_error(&first_error, e);
+                                return;
+                            }
+                            if !sleep_unless_cancelled(
+                                RETRY_BACKOFF[attempt - 1],
+                                &id,
+                                cancelled,
+                            ) {
+                                record_error(&first_error, "cancelled".to_string());
+                                return;
+                            }
+                            if !paused.wait_while_paused(&id, cancelled) {
+                                record_error(&first_error, "cancelled".to_string());
+                                return;
+                            }
+                            if has_error(&first_error) {
+                                return;
+                            }
                         }
-                        bytes.fetch_add(buf.len() as u64, Ordering::SeqCst);
-                        let new_done = done.fetch_add(1, Ordering::SeqCst) + 1;
-                        if new_done.is_multiple_of(4) || new_done == total {
-                            on_progress(ProgressEvent {
-                                id: id.clone(),
-                                // Segments that were in flight when the
-                                // pause landed report "paused", not
-                                // "downloading" — otherwise the renderer
-                                // flips the card back to Downloading while
-                                // the grab is actually held (round 15,
-                                // item 7).
-                                state: if paused.is_paused(&id) {
-                                    "paused".to_string()
-                                } else {
-                                    "downloading".to_string()
-                                },
-                                done: new_done,
-                                total,
-                                bytes: bytes.load(Ordering::SeqCst),
-                            });
-                        }
-                    }
-                    Err(e) => {
-                        record_error(&first_error, e);
-                        return;
                     }
                 }
             });
         }
     });
+    reporter.emit(true);
 
     if let Some(err) = first_error.lock().ok().and_then(|g| g.clone()) {
+        if err != "cancelled" {
+            persist(
+                "error",
+                done.load(Ordering::SeqCst),
+                total,
+                done_bytes.load(Ordering::SeqCst),
+                Some(&err),
+            );
+        }
         return Err(err);
     }
 
-    fs::write(dir.join("index.m3u8"), &text)
-        .map_err(|e| format!("failed to write index.m3u8: {e}"))?;
-    let total_bytes = bytes.load(Ordering::SeqCst);
+    let total_bytes = done_bytes.load(Ordering::SeqCst);
 
     // Subtitles: only the languages the caller listed (`subLangs`,
     // English first), first track per language; a missing track must not
@@ -832,12 +1452,22 @@ pub fn run_grab(
             continue;
         };
         let name = format!("sub_{}.vtt", subtitles.len());
-        match fetch_bytes(sub_url, &headers) {
-            Ok(buf) => {
-                if fs::write(dir.join(&name), &buf).is_err() {
-                    continue;
-                }
-                sub_bytes += buf.len() as u64;
+        // On a resume the subtitle file may already be on disk; if the
+        // re-fetch fails, keep the saved track instead of losing it.
+        let fetched = fetch_bytes(sub_url, &headers)
+            .ok()
+            .filter(|buf| fs::write(dir.join(&name), buf).is_ok());
+        let kept_bytes = fetched.as_ref().map_or_else(
+            || {
+                fs::metadata(dir.join(&name))
+                    .map(|md| if md.is_file() { md.len() } else { 0 })
+                    .unwrap_or(0)
+            },
+            |buf| buf.len() as u64,
+        );
+        match kept_bytes {
+            kept if kept > 0 => {
+                sub_bytes += kept;
                 let mut obj = serde_json::Map::new();
                 if let Some(lang) = sub.get("lang") {
                     obj.insert("lang".to_string(), lang.clone());
@@ -856,49 +1486,25 @@ pub fn run_grab(
                 obj.insert("file".to_string(), serde_json::Value::String(name));
                 subtitles.push(serde_json::Value::Object(obj));
             }
-            Err(_) => {
+            _ => {
                 // A missing subtitle track should not fail the download.
             }
         }
     }
 
-    let mut entry = serde_json::Map::new();
-    entry.insert("id".to_string(), serde_json::Value::String(id));
-    entry.insert(
-        "downloadedAt".to_string(),
-        serde_json::Value::String(iso_now()),
+    let entry = build_entry(
+        &id,
+        grant,
+        meta,
+        &downloaded_at,
+        "done",
+        total,
+        total,
+        total_bytes + sub_bytes,
+        None,
+        serde_json::Value::Array(subtitles),
     );
-    entry.insert("keepUntil".to_string(), js_or_null(grant.get("keep_until")));
-    entry.insert("quality".to_string(), js_or_null(grant.get("quality")));
-    entry.insert("track".to_string(), js_or_null(grant.get("track")));
-    entry.insert("duration".to_string(), js_or_null(grant.get("duration")));
-    entry.insert("server".to_string(), js_or_null(grant.get("server")));
-    entry.insert("skip".to_string(), js_or_null(grant.get("skip")));
-    entry.insert(
-        "bytes".to_string(),
-        serde_json::Value::Number((total_bytes + sub_bytes).into()),
-    );
-    entry.insert(
-        "segments".to_string(),
-        serde_json::Value::Number(total.into()),
-    );
-    entry.insert(
-        "playlist".to_string(),
-        serde_json::Value::String("index.m3u8".to_string()),
-    );
-    entry.insert("subtitles".to_string(), serde_json::Value::Array(subtitles));
-    // ...meta last, so caller metadata overrides the built-in fields.
-    if let Some(meta_map) = meta.as_object() {
-        for (k, v) in meta_map {
-            entry.insert(k.clone(), v.clone());
-        }
-    }
-    let entry = serde_json::Value::Object(entry);
-    fs::write(
-        dir.join("meta.json"),
-        serde_json::to_string_pretty(&entry).unwrap_or_else(|_| "{}".to_string()),
-    )
-    .map_err(|e| format!("failed to write meta.json: {e}"))?;
+    write_meta(&dir, &entry)?;
     Ok(entry)
 }
 
@@ -908,8 +1514,11 @@ fn read_entry(root: &Path, id: &str) -> Option<serde_json::Value> {
 }
 
 /// List stored downloads (`downloads.js` `listLocal`): every `*/meta.json`
-/// that parses, with `ready` set iff its playlist file exists, sorted by
-/// `downloadedAt` descending. A missing root reads as an empty list.
+/// that parses, sorted by `downloadedAt` descending. `ready` is set iff
+/// the entry is finished (round 30: incomplete entries — downloading,
+/// paused, error — are listed too, with their state, so they stay
+/// visible and resumable; they are never `ready` even though their
+/// playlist file already exists). A missing root reads as an empty list.
 pub fn list_local(root: &Path) -> Vec<serde_json::Value> {
     let Ok(ids) = fs::read_dir(root) else {
         return Vec::new();
@@ -925,7 +1534,7 @@ pub fn list_local(root: &Path) -> Vec<serde_json::Value> {
             .and_then(serde_json::Value::as_str)
             .unwrap_or("index.m3u8")
             .to_string();
-        let ready = root.join(&id).join(playlist).exists();
+        let ready = !entry_is_incomplete(&value) && root.join(&id).join(playlist).exists();
         if let Some(obj) = value.as_object_mut() {
             obj.insert("ready".to_string(), serde_json::Value::Bool(ready));
         }
@@ -937,8 +1546,11 @@ pub fn list_local(root: &Path) -> Vec<serde_json::Value> {
     out
 }
 
-/// Drop folders left behind by a download that never finished (`downloads.js`
-/// `sweepOrphans`): any entry without a readable `meta.json` is removed.
+/// Drop folders with no readable `meta.json` (`downloads.js`
+/// `sweepOrphans`). Since round 30 a grab writes `meta.json` before its
+/// first fetch, so an unfinished download is a listed, resumable entry
+/// and is NOT swept — only true orphans (pre-round-30 partials, stray
+/// files) are removed. Stale `.part` files inside kept folders go too.
 pub fn sweep_orphans(root: &Path) {
     let Ok(ids) = fs::read_dir(root) else {
         return;
@@ -953,6 +1565,12 @@ pub fn sweep_orphans(root: &Path) {
                 let _ = fs::remove_dir_all(&p);
             } else {
                 let _ = fs::remove_file(&p);
+            }
+        } else if let Ok(files) = fs::read_dir(root.join(&id)) {
+            for f in files.flatten() {
+                if f.file_name().to_string_lossy().ends_with(".part") {
+                    let _ = fs::remove_file(f.path());
+                }
             }
         }
     }
@@ -1176,6 +1794,46 @@ mod tests {
     }
 
     #[test]
+    fn persist_queued_survives_restart_and_keeps_progress() {
+        // Round 30: a waiting download is on disk before its grab
+        // starts, so a restart lists it (interrupted) instead of
+        // silently losing the queue; re-queueing a resume keeps the
+        // saved counts.
+        let root = temp_root("queued");
+        let grant = json!({"download_id": "ep9", "url": "http://x.test/index.m3u8"});
+        let meta = json!({"animeId": 1, "epNumber": 9});
+        assert_eq!(persist_queued(&root, "ep9", &grant, &meta), (0, 0, 0));
+        let entries = list_local(&root);
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            entries[0].get("state").and_then(|v| v.as_str()),
+            Some("queued")
+        );
+        assert_eq!(
+            entries[0].get("ready").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        sweep_orphans(&root);
+        assert!(root.join("ep9").exists(), "queued entry must not be swept");
+        let (stored_grant, _) = load_resume(&root, "ep9").expect("stored grant");
+        assert_eq!(stored_grant, grant);
+
+        // Simulate partial progress, then a resume re-queueing.
+        set_download_state(&root, "ep9", "error");
+        let mut entry = read_entry(&root, "ep9").unwrap();
+        entry["done"] = json!(7);
+        entry["segments"] = json!(40);
+        entry["bytes"] = json!(12345);
+        write_meta(&root.join("ep9"), &entry).unwrap();
+        assert_eq!(
+            persist_queued(&root, "ep9", &grant, &meta),
+            (7, 40, 12345)
+        );
+        let entries = list_local(&root);
+        assert_eq!(entries[0].get("done").and_then(|v| v.as_u64()), Some(7));
+    }
+
+    #[test]
     fn ext_of_matches_js() {
         assert_eq!(ext_of("seg0.ts"), ".ts");
         assert_eq!(ext_of("seg1.M4S"), ".m4s");
@@ -1288,6 +1946,16 @@ mod tests {
         routes: HashMap<String, (String, Vec<u8>)>,
         delay_ms: u64,
     ) -> (u16, mpsc::Receiver<String>) {
+        spawn_fixture_flaky(routes, delay_ms, HashSet::new())
+    }
+
+    /// As [`spawn_fixture_delayed`], but the first request to each path
+    /// in `fail_first` gets an HTTP 500 (round 30 segment retry).
+    fn spawn_fixture_flaky(
+        routes: HashMap<String, (String, Vec<u8>)>,
+        delay_ms: u64,
+        mut fail_first: HashSet<String>,
+    ) -> (u16, mpsc::Receiver<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let (tx, rx) = mpsc::channel();
@@ -1319,6 +1987,12 @@ mod tests {
                     .unwrap_or("/")
                     .to_string();
                 let _ = tx.send(path.clone());
+                if fail_first.remove(&path) {
+                    let resp = "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 4\r\nConnection: close\r\n\r\nboom";
+                    let _ = stream.write_all(resp.as_bytes());
+                    let _ = stream.flush();
+                    continue;
+                }
                 let (ct, body) = routes
                     .get(&path)
                     .cloned()
@@ -1447,19 +2121,28 @@ mod tests {
         assert!(dir.join("meta.json").exists());
 
         let events = events.lock().unwrap();
-        assert_eq!(events.len(), 3, "initial + done=4 + done=5, got {events:?}");
+        // Round 30: progress is throttled to ~4/s and reported as bytes
+        // arrive, so the exact event count is timing-dependent. What
+        // must hold: it starts at 0, done never goes backwards, and the
+        // final report carries the full segment bytes (subtitles come
+        // later and are not counted here).
         assert_eq!(events[0].done, 0);
-        // The two completion reports can arrive in either order across
-        // worker threads; the set is what matters.
-        let mut dones: Vec<usize> = events.iter().map(|e| e.done).collect();
-        dones.sort_unstable();
-        assert_eq!(dones, vec![0, 4, 5]);
         assert!(
-            events
-                .iter()
-                .any(|e| e.done == 5 && e.total == 5 && e.bytes == 1016),
-            "final report carries segment bytes only (subtitles come later): {events:?}"
+            events.windows(2).all(|w| w[1].done >= w[0].done),
+            "done went backwards: {events:?}"
         );
+        let last = events.last().unwrap();
+        assert_eq!(
+            (last.done, last.total, last.bytes, last.done_bytes),
+            (5, 5, 1016, 1016),
+            "final report: {events:?}"
+        );
+        assert_eq!(
+            entry.get("state").and_then(|v| v.as_str()),
+            Some("done"),
+            "completed entry is marked done"
+        );
+        assert!(entry.get("grant").is_none(), "grant dropped on completion");
 
         let listed = list_local(&root);
         assert_eq!(listed.len(), 1);
@@ -1888,5 +2571,172 @@ mod tests {
         cancelled.lock().unwrap().insert("dl-x".to_string());
         assert!(gate.acquire("dl-x", &cancelled, || {}).is_none());
         assert_eq!(gate.active(), 0, "no permit leaked for a cancelled grab");
+    }
+
+    /// Round 30: a segment that fails once is retried and the download
+    /// completes — one HTTP 500 no longer kills the whole episode.
+    #[test]
+    fn run_grab_retries_failed_segment() {
+        let mut routes: HashMap<String, (String, Vec<u8>)> = HashMap::new();
+        let media = "#EXTM3U\n#EXTINF:10,\nseg0.ts\n#EXTINF:10,\nseg1.ts\n";
+        routes.insert(
+            "/media.m3u8".into(),
+            (
+                "application/vnd.apple.mpegurl".into(),
+                media.as_bytes().to_vec(),
+            ),
+        );
+        routes.insert("/seg0.ts".into(), ("video/mp2t".into(), vec![1u8; 50]));
+        routes.insert("/seg1.ts".into(), ("video/mp2t".into(), vec![2u8; 60]));
+        let fail: HashSet<String> = ["/seg1.ts".to_string()].into_iter().collect();
+        let (port, rx) = spawn_fixture_flaky(routes, 0, fail);
+        let root = temp_root("grab-retry");
+        let grant = json!({
+            "download_id": "retry1",
+            "url": format!("http://127.0.0.1:{port}/media.m3u8"),
+            "media_headers": {}
+        });
+        let cancelled = Arc::new(Mutex::new(HashSet::new()));
+        let paused = Arc::new(PauseControl::new());
+        let entry = run_grab(&root, &grant, &json!({}), &cancelled, &paused, &|_| {})
+            .expect("grab recovers from one failed segment");
+        assert_eq!(entry.get("bytes").and_then(|v| v.as_u64()), Some(110));
+        let seg1_requests = rx
+            .try_iter()
+            .filter(|path| path == "/seg1.ts")
+            .count();
+        assert_eq!(seg1_requests, 2, "failed segment fetched exactly twice");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Round 30: a persistently failing segment parks the download in
+    /// a listed error state (finished segments kept, sweep does not
+    /// delete it), and a resume with a fresh grant fetches ONLY the
+    /// missing segment.
+    #[test]
+    fn run_grab_error_parks_and_resume_skips_saved_segments() {
+        let media = "#EXTM3U\n#EXTINF:10,\nseg0.ts\n#EXTINF:10,\nseg1.ts\n#EXTINF:10,\nseg2.ts\n#EXTINF:10,\nseg3.ts\n";
+        let mut routes: HashMap<String, (String, Vec<u8>)> = HashMap::new();
+        routes.insert(
+            "/media.m3u8".into(),
+            (
+                "application/vnd.apple.mpegurl".into(),
+                media.as_bytes().to_vec(),
+            ),
+        );
+        for i in [0, 1, 3] {
+            routes.insert(
+                format!("/seg{i}.ts"),
+                ("video/mp2t".into(), vec![i as u8; 100]),
+            );
+        }
+        // seg2 missing -> 404 on every attempt.
+        let (port, _rx) = spawn_fixture(routes);
+        let root = temp_root("grab-park");
+        let grant = json!({
+            "download_id": "park1",
+            "url": format!("http://127.0.0.1:{port}/media.m3u8"),
+            "media_headers": {},
+            "quality": 720,
+            "track": "sub"
+        });
+        let meta = json!({"animeTitle": "Parked", "epId": 9, "epNumber": 3});
+        let cancelled = Arc::new(Mutex::new(HashSet::new()));
+        let paused = Arc::new(PauseControl::new());
+        let err = run_grab(&root, &grant, &meta, &cancelled, &paused, &|_| {}).unwrap_err();
+        assert!(err.contains("404"), "{err}");
+
+        // The download stays listed, in the error state, not ready.
+        let listed = list_local(&root);
+        assert_eq!(listed.len(), 1, "failed download vanished: {listed:?}");
+        assert_eq!(
+            listed[0].get("state").and_then(|v| v.as_str()),
+            Some("error")
+        );
+        assert_eq!(
+            listed[0].get("ready").and_then(|v| v.as_bool()),
+            Some(false)
+        );
+        assert_eq!(listed[0].get("done").and_then(|v| v.as_u64()), Some(3));
+        assert_eq!(
+            listed[0].get("segments").and_then(|v| v.as_u64()),
+            Some(4)
+        );
+        assert!(
+            listed[0]
+                .get("error")
+                .and_then(|v| v.as_str())
+                .is_some_and(|e| e.contains("404")),
+            "error not recorded: {:?}",
+            listed[0]
+        );
+        // The restart sweep must not delete the parked download.
+        sweep_orphans(&root);
+        assert_eq!(list_local(&root).len(), 1);
+        assert!(root.join("park1").join("seg_00000.ts").exists());
+        // Stored grant is available for a restart resume.
+        let (stored_grant, stored_meta) = load_resume(&root, "park1").expect("resume data");
+        assert_eq!(
+            stored_meta.get("epId").and_then(|v| v.as_u64()),
+            Some(9)
+        );
+        assert!(stored_grant.get("url").is_some());
+
+        // Resume against a healthy server with a FRESH grant (new
+        // download_id, same folder): only seg2 may be fetched.
+        let mut routes2: HashMap<String, (String, Vec<u8>)> = HashMap::new();
+        routes2.insert(
+            "/media.m3u8".into(),
+            (
+                "application/vnd.apple.mpegurl".into(),
+                media.as_bytes().to_vec(),
+            ),
+        );
+        for i in 0..4 {
+            routes2.insert(
+                format!("/seg{i}.ts"),
+                ("video/mp2t".into(), vec![i as u8; 100]),
+            );
+        }
+        let (port2, rx2) = spawn_fixture(routes2);
+        let grant2 = json!({
+            "download_id": "fresh-grant-id",
+            "url": format!("http://127.0.0.1:{port2}/media.m3u8"),
+            "media_headers": {},
+            "quality": 720,
+            "track": "sub"
+        });
+        let entry = run_grab_as(
+            &root,
+            Some("park1"),
+            &grant2,
+            &meta,
+            &cancelled,
+            &paused,
+            &|_| {},
+        )
+        .expect("resume completes");
+        assert_eq!(entry.get("id").and_then(|v| v.as_str()), Some("park1"));
+        assert_eq!(
+            entry.get("state").and_then(|v| v.as_str()),
+            Some("done")
+        );
+        assert_eq!(entry.get("bytes").and_then(|v| v.as_u64()), Some(400));
+        let fetched: Vec<String> = rx2.try_iter().collect();
+        let seg_fetches: Vec<&String> = fetched
+            .iter()
+            .filter(|path| path.starts_with("/seg"))
+            .collect();
+        assert_eq!(
+            seg_fetches,
+            vec!["/seg2.ts"],
+            "resume re-fetched saved segments: {fetched:?}"
+        );
+        let listed = list_local(&root);
+        assert_eq!(
+            listed[0].get("ready").and_then(|v| v.as_bool()),
+            Some(true)
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

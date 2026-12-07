@@ -152,8 +152,10 @@
     downloadList: function () {
       return invoke('dl_list', {});
     },
-    downloadStart: function (grant, meta) {
-      return invoke('dl_start', { grant: grant, meta: meta });
+    // Round 30: resumeId resumes an existing incomplete download with
+    // a fresh grant — same folder, saved segments skipped.
+    downloadStart: function (grant, meta, resumeId) {
+      return invoke('dl_start', { grant: grant, meta: meta, resumeId: resumeId || null });
     },
     // Round 15, item 7: hold / continue an in-flight download. The grab
     // keeps its cursor, so resume continues the same download.

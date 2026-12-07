@@ -23,8 +23,9 @@ use anifam_core::api::{ApiRequest, ApiResponse};
 use anifam_core::auth::{callback_from, callback_in_argv, AuthResult};
 use anifam_core::cast::{CastDeviceInfo, CastSession};
 use anifam_core::downloads::{
-    downloads_root, list_local, remove_local, run_grab, start_server, sweep_orphans, DownloadGate,
-    PauseControl, ProgressEvent, MAX_CONCURRENT_GRABS,
+    downloads_root, list_local, load_resume, persist_queued, remove_local, run_grab_as,
+    set_download_state, start_server, sweep_orphans, DownloadGate, PauseControl, ProgressEvent,
+    MAX_CONCURRENT_GRABS,
 };
 use anifam_core::headers::MediaHeaders;
 use anifam_core::relay::CastRelay;
@@ -107,7 +108,12 @@ impl Drop for UpdateBusyReset {
 /// at [`MAX_CONCURRENT_GRABS`] with a FIFO queue (round 22, item
 /// 6-engine), and `last_progress` keeps the latest progress event per id
 /// so a pause/resume can re-emit it with the new state immediately
-/// instead of waiting for the next segment.
+/// instead of waiting for the next segment. `metas` keeps the caller
+/// metadata per running id so `dl_list` can hand the renderer a true
+/// snapshot of what is downloading/waiting/paused right now (round 30:
+/// progress events are only heard while the Downloads page is open, so
+/// opening it after queueing a batch used to show every queued episode
+/// as "downloading · 0/? segments").
 struct DownloadsState {
     root: PathBuf,
     port: Mutex<Option<u16>>,
@@ -117,6 +123,7 @@ struct DownloadsState {
     paused: Arc<PauseControl>,
     gate: Arc<DownloadGate>,
     last_progress: Mutex<HashMap<String, ProgressEvent>>,
+    metas: Mutex<HashMap<String, serde_json::Value>>,
 }
 
 /// What `social_login` resolves with: either a `code`, or an `error`.
@@ -469,6 +476,10 @@ struct DlListResult {
     port: u16,
     root: String,
     entries: Vec<serde_json::Value>,
+    /// Live snapshot of in-flight downloads (round 30), so the
+    /// Downloads page shows true downloading/waiting/paused states
+    /// even when it was opened after the batch was queued.
+    active: Vec<serde_json::Value>,
 }
 
 #[derive(Serialize)]
@@ -486,8 +497,11 @@ struct DlOk {
 }
 
 /// List stored downloads (`downloads.js` `dl:list`): start the loopback
-/// file server on first call, sweep orphan folders left by unfinished
-/// downloads, then list. A failed server start reports port `0`.
+/// file server on first call, sweep orphan folders, then list. Since
+/// round 30 the list includes incomplete downloads (downloading /
+/// paused / error, with their saved progress) and a live `active`
+/// snapshot; the sweep no longer deletes partial downloads. A failed
+/// server start reports port `0`.
 #[tauri::command]
 fn dl_list(state: State<'_, DownloadsState>) -> DlListResult {
     let mut port_guard = state.port.lock().unwrap_or_else(|e| e.into_inner());
@@ -507,67 +521,133 @@ fn dl_list(state: State<'_, DownloadsState>) -> DlListResult {
     }
     drop(swept);
 
+    let entries = list_local(&state.root);
+    // Snapshot: every running id with its latest progress + metadata.
+    // A running id with no progress yet is waiting for a gate slot (or
+    // its playlist), which the renderer labels "Waiting".
+    let running: Vec<String> = state
+        .running
+        .lock()
+        .map(|g| g.iter().cloned().collect())
+        .unwrap_or_default();
+    let last = state
+        .last_progress
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let metas = state.metas.lock().unwrap_or_else(|e| e.into_inner());
+    let mut active: Vec<serde_json::Value> = running
+        .iter()
+        .map(|id| {
+            let (state_name, done, total, bytes, done_bytes, speed_bps) =
+                match last.get(id) {
+                    Some(ev) => (
+                        ev.state.clone(),
+                        ev.done,
+                        ev.total,
+                        ev.bytes,
+                        ev.done_bytes,
+                        ev.speed_bps,
+                    ),
+                    None => ("queued".to_string(), 0, 0, 0, 0, 0),
+                };
+            serde_json::json!({
+                "id": id,
+                "state": state_name,
+                "done": done,
+                "total": total,
+                "bytes": bytes,
+                "done_bytes": done_bytes,
+                "speed_bps": speed_bps,
+                "meta": metas.get(id).cloned().unwrap_or(serde_json::Value::Null),
+            })
+        })
+        .collect();
+    // Stable order for the page: downloading first, then waiting, then
+    // paused; within a state, by episode number when known.
+    let rank = |v: &serde_json::Value| match v.get("state").and_then(|s| s.as_str()) {
+        Some("downloading") => 0,
+        Some("queued") => 1,
+        _ => 2,
+    };
+    active.sort_by(|a, b| {
+        rank(a).cmp(&rank(b)).then_with(|| {
+            let ep = |v: &serde_json::Value| {
+                v.get("meta")
+                    .and_then(|m| m.get("epNumber"))
+                    .and_then(|n| n.as_f64())
+                    .unwrap_or(f64::MAX)
+            };
+            ep(a).partial_cmp(&ep(b)).unwrap_or(std::cmp::Ordering::Equal)
+        })
+    });
+
     DlListResult {
         port,
         root: state.root.to_string_lossy().into_owned(),
-        entries: list_local(&state.root),
+        entries,
+        active,
     }
 }
 
-/// Start a download (`downloads.js` `dl:start`). Returns `{ ok: true, id }`
-/// immediately while the grab continues on a background thread; progress
-/// and completion arrive as `dl:progress` / `dl:done` / `dl:error` events,
-/// mirroring the Electron handler.
-///
-/// Round 22, item 6-engine: the thread first takes a permit from the
+/// Spawn one grab thread (shared by `dl_start` and the stored-grant
+/// resume in `dl_resume`). The thread first takes a permit from the
 /// download gate (at most [`MAX_CONCURRENT_GRABS`] grabs at once, FIFO
 /// queue). A grab that has to wait reports `dl:progress` with state
 /// `"queued"` (or `"paused"` if it was paused while waiting) and stays
 /// in the running set, so pause/resume/remove all work while queued;
-/// cancelling while queued aborts before `run_grab` ever starts.
-#[tauri::command]
-fn dl_start(
+/// cancelling while queued aborts before the grab ever starts.
+///
+/// Round 30: on error the folder and its saved segments stay put (the
+/// engine parked the entry in the error state) — only an explicit
+/// cancel deletes anything.
+fn spawn_download(
     app: AppHandle,
-    state: State<'_, DownloadsState>,
+    state: &DownloadsState,
+    id: String,
     grant: serde_json::Value,
     meta: serde_json::Value,
-) -> DlStartResult {
-    if !js_truthy(grant.get("url")) || !js_truthy(grant.get("download_id")) {
-        return DlStartResult {
-            ok: false,
-            id: None,
-            error: Some("bad_grant".to_string()),
-        };
-    }
-    let id = match grant.get("download_id") {
-        Some(serde_json::Value::String(s)) => s.clone(),
-        Some(serde_json::Value::Number(n)) => n.to_string(),
-        Some(serde_json::Value::Bool(b)) => b.to_string(),
-        _ => String::new(),
-    };
+) -> bool {
     {
         let mut running = state.running.lock().unwrap_or_else(|e| e.into_inner());
         if running.contains(&id) {
-            return DlStartResult {
-                ok: false,
-                id: None,
-                error: Some("already_running".to_string()),
-            };
+            return false;
         }
         running.insert(id.clone());
     }
     if let Ok(mut cancelled) = state.cancelled.lock() {
         cancelled.remove(&id);
     }
-
+    if let Ok(mut metas) = state.metas.lock() {
+        metas.insert(id.clone(), meta.clone());
+    }
+    // Persist before queueing: a waiting download must survive an app
+    // restart too, not just one that already started (round 30). The
+    // saved counts seed the queued progress so a resumed episode's
+    // waiting card shows what is already on disk.
+    let (saved_done, saved_total, saved_bytes) =
+        persist_queued(&state.root, &id, &grant, &meta);
+    if let Ok(mut last) = state.last_progress.lock() {
+        last.insert(
+            id.clone(),
+            ProgressEvent {
+                id: id.clone(),
+                done: saved_done,
+                total: saved_total,
+                bytes: saved_bytes,
+                done_bytes: saved_bytes,
+                speed_bps: 0,
+                state: "queued".to_string(),
+            },
+        );
+    }
     let root = state.root.clone();
     let cancelled = Arc::clone(&state.cancelled);
     let paused = Arc::clone(&state.paused);
     let gate = Arc::clone(&state.gate);
-    let thread_id = id.clone();
     std::thread::spawn(move || {
         // One progress sink for the queued event and the grab itself, so
-        // `last_progress` (pause/resume restatements) sees both.
+        // `last_progress` (pause/resume restatements, dl_list snapshot)
+        // sees both.
         let emit_progress = |event: ProgressEvent| {
             if let Some(dl) = app.try_state::<DownloadsState>() {
                 if let Ok(mut last) = dl.last_progress.lock() {
@@ -576,69 +656,138 @@ fn dl_start(
             }
             let _ = app.emit("dl:progress", event);
         };
-        let result = match gate.acquire(&thread_id, &cancelled, || {
+        let result = match gate.acquire(&id, &cancelled, || {
+            // Preserve any saved progress in the queued restatement (a
+            // resumed download waiting for a slot still shows how much
+            // is already on disk).
+            let prev = app
+                .try_state::<DownloadsState>()
+                .and_then(|dl| {
+                    dl.last_progress
+                        .lock()
+                        .ok()
+                        .and_then(|last| last.get(&id).cloned())
+                })
+                .unwrap_or(ProgressEvent {
+                    id: id.clone(),
+                    state: "queued".to_string(),
+                    done: 0,
+                    total: 0,
+                    bytes: 0,
+                    done_bytes: 0,
+                    speed_bps: 0,
+                });
             emit_progress(ProgressEvent {
-                id: thread_id.clone(),
                 // A pause that landed before the queue did must not be
                 // overwritten back to "queued" (same care as run_grab's
                 // first progress event).
-                state: if paused.is_paused(&thread_id) {
+                state: if paused.is_paused(&id) {
                     "paused".to_string()
                 } else {
                     "queued".to_string()
                 },
-                done: 0,
-                total: 0,
-                bytes: 0,
+                speed_bps: 0,
+                ..prev
             });
         }) {
             // The permit is held for exactly the grab and released on
             // drop — done, error, and cancel alike — waking the queue.
-            Some(_permit) => run_grab(&root, &grant, &meta, &cancelled, &paused, &emit_progress),
-            // Cancelled while queued: never ran, nothing to clean up
-            // beyond the shared cancelled path below.
+            Some(_permit) => run_grab_as(
+                &root,
+                Some(&id),
+                &grant,
+                &meta,
+                &cancelled,
+                &paused,
+                &emit_progress,
+            ),
+            // Cancelled while queued: never ran.
             None => Err("cancelled".to_string()),
         };
         if let Some(dl) = app.try_state::<DownloadsState>() {
             if let Ok(mut running) = dl.running.lock() {
-                running.remove(&thread_id);
+                running.remove(&id);
             }
             if let Ok(mut last) = dl.last_progress.lock() {
-                last.remove(&thread_id);
+                last.remove(&id);
+            }
+            if let Ok(mut metas) = dl.metas.lock() {
+                metas.remove(&id);
             }
         }
         match result {
             Ok(entry) => {
                 let _ = app.emit(
                     "dl:done",
-                    serde_json::json!({ "id": thread_id, "entry": entry }),
+                    serde_json::json!({ "id": id, "entry": entry }),
                 );
             }
             Err(err) => {
                 if err == "cancelled" {
-                    let _ = remove_local(&root, &thread_id);
+                    let _ = remove_local(&root, &id);
                 }
+                // Any other error: the entry stays listed in the error
+                // state with its saved segments (round 30).
                 let _ = app.emit(
                     "dl:error",
-                    serde_json::json!({ "id": thread_id, "error": err }),
+                    serde_json::json!({ "id": id, "error": err }),
                 );
             }
         }
     });
+    true
+}
 
-    DlStartResult {
-        ok: true,
-        id: Some(id),
-        error: None,
+/// Start a download (`downloads.js` `dl:start`). Returns `{ ok: true, id }`
+/// immediately while the grab continues on a background thread; progress
+/// and completion arrive as `dl:progress` / `dl:done` / `dl:error` events,
+/// mirroring the Electron handler.
+///
+/// Round 30: `resume_id` resumes an existing incomplete download with
+/// this (fresh) grant — same folder, saved segments skipped.
+#[tauri::command]
+fn dl_start(
+    app: AppHandle,
+    state: State<'_, DownloadsState>,
+    grant: serde_json::Value,
+    meta: serde_json::Value,
+    resume_id: Option<String>,
+) -> DlStartResult {
+    if !js_truthy(grant.get("url")) || !js_truthy(grant.get("download_id")) {
+        return DlStartResult {
+            ok: false,
+            id: None,
+            error: Some("bad_grant".to_string()),
+        };
+    }
+    let id = resume_id.unwrap_or_else(|| match grant.get("download_id") {
+        Some(serde_json::Value::String(s)) => s.clone(),
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::Bool(b)) => b.to_string(),
+        _ => String::new(),
+    });
+    if spawn_download(app, &state, id.clone(), grant, meta) {
+        DlStartResult {
+            ok: true,
+            id: Some(id),
+            error: None,
+        }
+    } else {
+        DlStartResult {
+            ok: false,
+            id: None,
+            error: Some("already_running".to_string()),
+        }
     }
 }
 
-/// Pause an in-flight download (round 15, item 7). Only a running id
-/// can pause: the grab's workers finish the segment they are on, then
-/// wait, and the renderer is told at once with a `dl:progress` event
-/// whose state is `"paused"` (the last known progress, restated).
-/// Already-written segments stay on disk, so resume continues the same
-/// grab — no segment is fetched twice and no `Range` is ever needed.
+/// Pause a download (round 15, item 7; persisted in round 30). A
+/// running grab's workers finish the segment they are on, then wait,
+/// and the renderer is told at once with a `dl:progress` event whose
+/// state is `"paused"`. A download that is not running (parked after
+/// an error or an app restart) just has its persisted state set, so it
+/// stays paused across restarts. Already-written segments stay on
+/// disk either way.
 #[tauri::command]
 fn dl_pause(app: AppHandle, state: State<'_, DownloadsState>, id: String) -> DlOk {
     let running = state
@@ -647,23 +796,30 @@ fn dl_pause(app: AppHandle, state: State<'_, DownloadsState>, id: String) -> DlO
         .map(|g| g.contains(&id))
         .unwrap_or(false);
     if !running {
-        return DlOk { ok: false };
+        return DlOk {
+            ok: set_download_state(&state.root, &id, "paused"),
+        };
     }
     state.paused.pause(&id);
+    set_download_state(&state.root, &id, "paused");
     if let Ok(last) = state.last_progress.lock() {
         if let Some(event) = last.get(&id) {
             let mut event = event.clone();
             event.state = "paused".to_string();
+            event.speed_bps = 0;
             let _ = app.emit("dl:progress", event);
         }
     }
     DlOk { ok: true }
 }
 
-/// Resume a paused download (round 15, item 7): the workers pick up the
-/// same cursor, so the download continues exactly where it stopped. The
-/// renderer is told at once with a `dl:progress` event whose state is
-/// back to `"downloading"`.
+/// Resume a download (round 15, item 7; restart-safe in round 30).
+/// A paused running grab picks up the same cursor. A download that is
+/// not running — parked in the error state, paused, or interrupted by
+/// an app restart — is restarted from its stored grant, skipping every
+/// segment already on disk. (The renderer prefers a fresh grant when
+/// it can get one; this is the fallback that needs no network round
+/// trip to the API.)
 #[tauri::command]
 fn dl_resume(app: AppHandle, state: State<'_, DownloadsState>, id: String) -> DlOk {
     let running = state
@@ -671,22 +827,35 @@ fn dl_resume(app: AppHandle, state: State<'_, DownloadsState>, id: String) -> Dl
         .lock()
         .map(|g| g.contains(&id))
         .unwrap_or(false);
-    if !running || !state.paused.is_paused(&id) {
-        return DlOk { ok: false };
-    }
-    state.paused.resume(&id);
-    if let Ok(last) = state.last_progress.lock() {
-        if let Some(event) = last.get(&id) {
-            let mut event = event.clone();
-            event.state = "downloading".to_string();
-            let _ = app.emit("dl:progress", event);
+    if running {
+        if !state.paused.is_paused(&id) {
+            return DlOk { ok: false };
         }
+        state.paused.resume(&id);
+        set_download_state(&state.root, &id, "downloading");
+        if let Ok(last) = state.last_progress.lock() {
+            if let Some(event) = last.get(&id) {
+                let mut event = event.clone();
+                event.state = "downloading".to_string();
+                let _ = app.emit("dl:progress", event);
+            }
+        }
+        return DlOk { ok: true };
     }
-    DlOk { ok: true }
+    match load_resume(&state.root, &id) {
+        Some((grant, meta)) => {
+            state.paused.resume(&id);
+            DlOk {
+                ok: spawn_download(app, &state, id, grant, meta),
+            }
+        }
+        None => DlOk { ok: false },
+    }
 }
 
-/// Cancel an in-flight download and/or delete a finished one
-/// (`downloads.js` `dl:remove`).
+/// Cancel an in-flight download and/or delete a stored one
+/// (`downloads.js` `dl:remove`). This is the ONLY path that deletes
+/// partial files — errors and restarts keep them (round 30).
 #[tauri::command]
 fn dl_remove(state: State<'_, DownloadsState>, id: String) -> DlOk {
     if let Ok(mut cancelled) = state.cancelled.lock() {
@@ -703,6 +872,9 @@ fn dl_remove(state: State<'_, DownloadsState>, id: String) -> DlOk {
     }
     if let Ok(mut last) = state.last_progress.lock() {
         last.remove(&id);
+    }
+    if let Ok(mut metas) = state.metas.lock() {
+        metas.remove(&id);
     }
     DlOk {
         ok: remove_local(&state.root, &id).is_ok(),
@@ -1062,6 +1234,7 @@ fn main() {
                 paused: Arc::new(PauseControl::new()),
                 gate: Arc::new(DownloadGate::new(MAX_CONCURRENT_GRABS)),
                 last_progress: Mutex::new(HashMap::new()),
+                metas: Mutex::new(HashMap::new()),
             });
 
             // Register the `anifam-app://` scheme (Windows registry /
