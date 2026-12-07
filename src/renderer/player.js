@@ -168,19 +168,72 @@ const NEXT_COUNTDOWN_MS = 5000;
      the pointer settles, and at most once per SEEK_PREVIEW_THROTTLE_MS;
    - the clone's own hls.js is pinned to the lowest-bitrate rendition
      (chosen by bitrate after the manifest, never assumed to be level 0),
-     with a 6s/12s buffer window, zero back-buffer and a hard byte cap;
+     with a small buffer window, zero back-buffer and a hard byte cap;
    - autoStartLoad is off and loading starts at the hover time, so the
      clone never fetches from 0:00 just to show a frame at 12:00;
    - one seek in flight at a time, latest target wins, tiny moves are
      skipped, loading stops on mouseleave / hidden tab, and the clone is
      destroyed on source/episode switch, close, mini, PiP and cast.
    Any clone failure falls back silently to the time-only pill, sticky
-   for that source generation so a broken route is not retried per hover. */
-const SEEK_PREVIEW_INTENT_MS = 150;
-const SEEK_PREVIEW_THROTTLE_MS = 150;
+   for that source generation so a broken route is not retried per hover.
+
+   Round 32 (speed): the r31 clone paid, on the first hover, intent +
+   master manifest + variant playlist + 2-3 segments (12s buffer goal)
+   serially, then waited up to 700ms for a presented-frame callback that
+   never fires for a hidden paused clone; every new position also
+   fetched a wasted segment at the old position (startLoad before the
+   seek), and revisits re-fetched everything. Measured on a simulated
+   CDN (120ms/request, 12 Mbps): first frame 1.55s (360p floor) /
+   2.83s (single 1080p), revisit 0.40s / 1.65s. Fixes, all measured in
+   .verify-r32/:
+   - the frame is revealed on `seeked` directly (no rVFC wait);
+   - the clone is pre-warmed once playback is buffered (playlists only,
+     ~1 KB) and loads the lowest variant playlist directly — the main
+     player's manifest already named it — so a hover pays for one
+     segment only; a direct-variant failure retries once via the master;
+   - the buffer goal is tightened so one segment is fetched per seek,
+     and the seek is issued before startLoad so no segment is fetched
+     at the old position;
+   - landed frames are snapshotted to a bounded 160x90 canvas cache
+     (5s buckets): the nearest cached frame shows instantly while the
+     exact frame loads, and a revisit within 2s fetches nothing;
+   - intent/throttle drop to 50/80ms (0 intent while scrubbing), the
+     warm clone is kept for the episode instead of destroyed after 20s
+     idle (rebuilt if unused for 10 minutes, in case segment URLs are
+     signed and stale), and clone loading defers while the main player
+     is buffering so the preview never competes with playback. */
+const SEEK_PREVIEW_INTENT_MS = 50;
+const SEEK_PREVIEW_THROTTLE_MS = 80;
 const SEEK_PREVIEW_MIN_MOVE_S = 0.75;
-const SEEK_PREVIEW_IDLE_DESTROY_MS = 20000;
 const SEEK_PREVIEW_SEEK_WATCHDOG_MS = 8000;
+const SEEK_PREVIEW_STALE_MS = 10 * 60 * 1000;
+const SEEK_PREVIEW_CACHE_BUCKET_S = 5;
+const SEEK_PREVIEW_CACHE_MAX = 110; // 110 x 128x72 canvas ~= 4 MB RAM cap
+const SEEK_PREVIEW_CACHE_NEAR_S = 12;
+const SEEK_PREVIEW_CACHE_EXACT_S = 2;
+const SEEK_PREVIEW_PREWARM_DELAY_MS = 3000;
+const SEEK_PREVIEW_PREWARM_RETRY_MS = 2500;
+const SEEK_PREVIEW_PREWARM_MAX_TRIES = 6;
+const SEEK_PREVIEW_PREWARM_MIN_AHEAD_S = 8;
+/* Round 32 storyboard: background pre-capture of coarse anchor frames
+   into the same cache, on its own clone so it never fights the hover
+   clone. Anchors are captured nearest-the-playhead first, one at a
+   time, only while the main player is comfortably buffered and nobody
+   is hovering/scrubbing. Each anchor fetches only the first bytes of
+   its segment (Range-capped fragment loader; the anchor is snapped to
+   a fragment start so the keyframe is in those bytes) — a full segment
+   per anchor would cost tens of MB per episode. If partial fragments
+   do not decode on a stream (or Range is ignored upstream), capture
+   falls back to full segments and the hard budget cap below stops it
+   early instead of burning bandwidth. Hover paints the nearest cached
+   frame synchronously; the exact frame replaces it when it lands. */
+const SEEK_PREVIEW_SB_BUDGET_BYTES = 4 * 1000 * 1000;
+const SEEK_PREVIEW_SB_BUCKETS_MIN = 40;
+const SEEK_PREVIEW_SB_BUCKETS_MAX = 60;
+const SEEK_PREVIEW_SB_ANCHOR_GAP_MS = 250;
+const SEEK_PREVIEW_SB_MIN_AHEAD_S = 12;
+const SEEK_PREVIEW_SB_SEEK_TIMEOUT_MS = 4000;
+const SEEK_PREVIEW_SB_START_DELAY_MS = 6000;
 /* Must match .seek-tip-frame's width in styles.css: the tip is clamped
    anticipating the frame, so it does not jump sideways when it appears. */
 const SEEK_PREVIEW_FRAME_W = 160;
@@ -313,13 +366,44 @@ export class Player {
     this._spGen = 0; // bumped whenever the source identity changes
     this._spFailKey = null; // `${gen}:${url}` that failed; never retried
     this._spTimer = null; // intent/throttle timer
-    this._spIdleTimer = null; // destroy-the-warm-clone timer
     this._spTarget = null; // latest hover/drag time, seconds
     this._spRatio = 0; // latest tip position, for re-clamping
     this._spHover = false;
+    // Round 32: lowest variant from the main player's own manifest
+    // ({ gen, url, height, bitrate }), the frame cache, and pre-warm
+    // bookkeeping. The cache is per source generation and cleared on
+    // invalidate / toggle-off; it outlives the clone (mini/PiP return
+    // still shows instant frames).
+    this._spVariant = null;
+    this._spCache = new Map(); // bucket -> { t, canvas }
+    this._spCanvasT = null; // time of the cached frame currently shown
+    this._spPrewarmTimer = null;
+    this._spPrewarmTries = 0;
+    this._spRetriedGen = -1; // one fresh-clone retry per source gen
+    this._spDirectFailedGen = -1; // direct variant failed; use master
+    this._spForceMaster = false; // next clone build must use the master
+    this._spLastTarget = null; // for hover direction / predictive fetch
+    this._spDir = 0;
+    // Storyboard pre-capture (own clone, own lifecycle; see constants).
+    this._sb = null; // { hls, video, ready, directVariant, ... }
+    this._sbQueue = []; // anchor times still to capture, priority first
+    this._sbDone = new Set(); // anchor bucket indexes attempted this gen
+    this._sbBytes = 0; // fragment bytes fetched this gen (budget)
+    this._sbRunning = false;
+    this._sbTimer = null;
+    this._sbPartial = true; // Range-capped fragments until proven broken
+    this._sbPartialFails = 0;
+    this._sbGen = -1; // gen the queue/budget belong to
+    this._sbBuckets = 0;
+    this._sbStartedAt = 0;
+    this._sbWarmMs = null; // ms from storyboard start to queue drained
     // Counters so verification can prove create/destroy/stop behaviour
     // without guessing from the outside.
-    this._spStats = { created: 0, destroyed: 0, seeks: 0, frames: 0, failures: 0, stopLoads: 0 };
+    this._spStats = {
+      created: 0, destroyed: 0, seeks: 0, frames: 0, failures: 0,
+      stopLoads: 0, prewarms: 0, retries: 0, cacheShows: 0, cacheSkips: 0,
+      sbCaptured: 0, sbFailed: 0, sbBytes: 0,
+    };
 
     this.root = $("player-root");
     this.shell = this.root.querySelector(".player-shell");
@@ -349,6 +433,14 @@ export class Player {
       this.tipTime = el("span", { class: "seek-tip-time" }, "0:00");
       this.tip.replaceChildren(this.tipFrame, this.tipTime);
     }
+    // Round 32: cached-frame overlay inside the tip frame, above the
+    // clone video. Built here (not in index.html) like the fallback
+    // above, so markup and code cannot drift. 160x90 matches the card;
+    // snapshots are drawn at this size, never full rendition size.
+    this.tipCanvas = el("canvas", {
+      class: "seek-tip-canvas", width: 160, height: 90, hidden: true,
+    });
+    this.tipFrame.append(this.tipCanvas);
     this.cur = $("p-cur");
     this.dur = $("p-dur");
     this.playBtn = $("p-play");
@@ -654,9 +746,6 @@ export class Player {
     this.trackEl.addEventListener("mouseenter", () => {
       this._trackRect = this.trackEl.getBoundingClientRect();
       this._spHover = true;
-      // Back over the bar: the warm clone (if any) earns a reprieve.
-      clearTimeout(this._spIdleTimer);
-      this._spIdleTimer = null;
     }, { passive: true });
     this.trackEl.addEventListener("mousemove", (e) => {
       if (!this.scrubbing) this._queueTip(e.clientX);
@@ -667,7 +756,7 @@ export class Player {
       if (!this.scrubbing) {
         this.tip.classList.remove("on");
         // Stop fetching preview segments the moment the pointer leaves;
-        // the clone stays warm briefly for a quick return, then goes.
+        // the clone itself stays warm for the episode (round 32).
         this._spHoverEnd();
       }
     }, { passive: true });
@@ -1534,17 +1623,30 @@ export class Player {
     this._paintTime();
   }
 
-  /* ----------------- seekbar thumbnail preview (round 31) -----------------
+  /* ------------- seekbar thumbnail preview (rounds 31-32) -------------
      See the SEEK_PREVIEW_* constants for the contract. In short: the time
-     label always paints instantly; the frame is best-effort on top, from a
-     muted paused clone of _playUrl, and every failure is a silent,
-     sticky-per-source fall back to the time-only pill. */
+     label always paints instantly; the nearest cached frame paints
+     synchronously on top of it when one exists; the exact frame is
+     best-effort from a muted paused clone of the lowest rendition, and
+     every failure is a silent, sticky-per-source fall back to the
+     time-only pill. A separate storyboard clone pre-captures coarse
+     anchor frames into the same cache under a hard bandwidth budget. */
 
   _setSeekPreview(on) {
     this.seekPreview = !!on;
     savePrefs({ seekPreview: this.seekPreview });
-    // Off means off now, not at the next hover.
-    if (!this.seekPreview) this._destroySeekPreview();
+    // Off means off now, not at the next hover: no clone, no storyboard
+    // capture, no cached frames, no bandwidth.
+    if (!this.seekPreview) {
+      this._destroySeekPreview();
+      this._sbStop();
+      this._spCache.clear();
+      clearTimeout(this._spPrewarmTimer);
+      this._spPrewarmTimer = null;
+    } else {
+      this._spSchedulePrewarm();
+      this._sbSchedule();
+    }
     if (this.menuOpen) this._paintMenu();
   }
 
@@ -1566,8 +1668,116 @@ export class Player {
     );
   }
 
-  /** Hover/drag target update. Cheap: records the latest time and arms
-      the intent/throttle timer; the clone is built and seeked in _spPump. */
+  _spBufferedAhead() {
+    const v = this.video;
+    if (!v.buffered || !v.buffered.length) return 0;
+    for (let i = 0; i < v.buffered.length; i++) {
+      if (v.buffered.start(i) <= v.currentTime && v.currentTime <= v.buffered.end(i)) {
+        return v.buffered.end(i) - v.currentTime;
+      }
+    }
+    return 0;
+  }
+
+  /** Lowest rendition by bitrate — level order in a manifest is not a
+      promise, so level 0 is never assumed. Audio-only levels (no
+      height) cannot show a frame and are skipped when a video level
+      exists. hls.js 1.7 level.url may be a string or an array. */
+  _spLowestLevel(levels) {
+    if (!levels || !levels.length) return null;
+    const hasVideo = levels.some((l) => l.height > 0);
+    let best = -1;
+    let bestRate = Infinity;
+    levels.forEach((l, i) => {
+      if (hasVideo && !(l.height > 0)) return;
+      const rate = l.bitrate || l.averageBitrate || (l.height ? l.height * 1000 : Infinity);
+      // best<0: a lone direct-variant level reports height/bitrate 0,
+      // so its rate is Infinity and must still be selectable.
+      if (best < 0 || rate < bestRate) {
+        bestRate = rate;
+        best = i;
+      }
+    });
+    if (best < 0) return null;
+    const l = levels[best];
+    return {
+      index: best,
+      height: l.height || 0,
+      bitrate: l.bitrate || l.averageBitrate || 0,
+      url: Array.isArray(l.url) ? l.url[0] : l.url,
+    };
+  }
+
+  /* ------------------------- frame cache ------------------------- */
+
+  _spCacheNearest(t) {
+    let best = null;
+    let bestDelta = Infinity;
+    for (const entry of this._spCache.values()) {
+      const d = Math.abs(entry.t - t);
+      if (d < bestDelta) {
+        bestDelta = d;
+        best = entry;
+      }
+    }
+    return best ? { entry: best, delta: bestDelta } : null;
+  }
+
+  /** Snapshot a landed clone frame into the cache at 128x72 (the card
+      is 160x90; the slight upscale is invisible and the snapshot cost
+      and RAM stay small). Letterboxed to match the clone's contain. */
+  _spCacheStore(video, t) {
+    // An in-flight capture landing after toggle-off / reduce-motion
+    // must not repopulate a cache the user just switched off.
+    if (!this.seekPreview || reduceMotionOn()) return;
+    if (!video.videoWidth || !video.videoHeight) return;
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 128;
+      canvas.height = 72;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, 128, 72);
+      const scale = Math.min(128 / video.videoWidth, 72 / video.videoHeight);
+      const w = video.videoWidth * scale;
+      const h = video.videoHeight * scale;
+      ctx.drawImage(video, (128 - w) / 2, (72 - h) / 2, w, h);
+      const key = Math.round(t / SEEK_PREVIEW_CACHE_BUCKET_S);
+      this._spCache.delete(key); // reinsert: Map order is the LRU order
+      this._spCache.set(key, { t, canvas });
+      while (this._spCache.size > SEEK_PREVIEW_CACHE_MAX) {
+        this._spCache.delete(this._spCache.keys().next().value);
+      }
+    } catch {
+      /* a tainted or unready frame simply is not cached */
+    }
+  }
+
+  /** Paint the nearest cached frame synchronously, if one is near.
+      Returns the delta in seconds, or null when nothing was shown. */
+  _spCacheShow(t) {
+    const near = this._spCacheNearest(t);
+    if (!near || near.delta > SEEK_PREVIEW_CACHE_NEAR_S) return null;
+    try {
+      const ctx = this.tipCanvas.getContext("2d");
+      ctx.drawImage(near.entry.canvas, 0, 0, this.tipCanvas.width, this.tipCanvas.height);
+    } catch {
+      return null;
+    }
+    this._spCanvasT = near.entry.t;
+    this.tipCanvas.hidden = false;
+    this.tipFrame.hidden = false;
+    this.tip.classList.add("has-frame");
+    this._spStats.cacheShows++;
+    this._spReclamp();
+    return near.delta;
+  }
+
+  /* --------------------------- hover --------------------------- */
+
+  /** Hover/drag target update. The cached frame (if any) paints
+      synchronously here; the exact-frame seek is armed on the
+      intent/throttle timer and built/seeked in _spPump. */
   _spRequest(t) {
     if (!this._spAllowed()) {
       // The toggle or reduce-motion flipped under a live clone: drop it
@@ -1575,16 +1785,45 @@ export class Player {
       if (this._sp && (!this.seekPreview || reduceMotionOn())) this._destroySeekPreview();
       return;
     }
-    this._spTarget = Math.max(0, Math.min(this.video.duration, t));
-    clearTimeout(this._spIdleTimer);
-    this._spIdleTimer = null;
+    const target = Math.max(0, Math.min(this.video.duration, t));
+    if (this._spLastTarget != null && Math.abs(target - this._spLastTarget) > 1) {
+      this._spDir = Math.sign(target - this._spLastTarget);
+    }
+    this._spLastTarget = target;
+    this._spTarget = target;
     const sp = this._sp;
-    // Already showing (nearly) this frame: nothing to fetch.
-    if (sp && !sp.seeking && sp.shownT != null && Math.abs(this._spTarget - sp.shownT) < SEEK_PREVIEW_MIN_MOVE_S) return;
+    // Instant paint from cache while the exact frame loads.
+    const cacheDelta = this._spCacheShow(target);
+    const exactSkipS = this.scrubbing ? SEEK_PREVIEW_CACHE_EXACT_S : 5;
+    if (cacheDelta != null && cacheDelta <= exactSkipS) {
+      // A cached frame this close is the preview; fetching the exact
+      // segment would spend bandwidth for a frame nobody can tell apart.
+      clearTimeout(this._spTimer);
+      this._spTimer = null;
+      this._spStats.cacheSkips++;
+      this._spPredict(target);
+      return;
+    }
+    // No near cache and the frame on show is from far away: hide it
+    // rather than dress a wrong-end frame up as this position.
+    if (cacheDelta == null && sp && sp.shownT != null &&
+        Math.abs(target - sp.shownT) > 20) {
+      this.tipFrame.hidden = true;
+      this.tip.classList.remove("has-frame");
+    }
+    // Already showing (nearly) this exact frame: nothing to fetch.
+    if (sp && !sp.seeking && sp.shownT != null &&
+        Math.abs(target - sp.shownT) < SEEK_PREVIEW_MIN_MOVE_S) {
+      this.tipCanvas.hidden = true;
+      this._spCanvasT = null;
+      this.tipFrame.hidden = false;
+      this.tip.classList.add("has-frame");
+      return;
+    }
     if (this._spTimer) return; // the armed timer reads the latest target
-    let wait = SEEK_PREVIEW_INTENT_MS;
+    let wait = this.scrubbing ? 0 : SEEK_PREVIEW_INTENT_MS;
     if (sp && sp.ready && sp.lastSeekAt) {
-      wait = Math.max(0, SEEK_PREVIEW_THROTTLE_MS - (performance.now() - sp.lastSeekAt));
+      wait = Math.max(wait, SEEK_PREVIEW_THROTTLE_MS - (performance.now() - sp.lastSeekAt));
     }
     this._spTimer = setTimeout(() => {
       this._spTimer = null;
@@ -1592,10 +1831,30 @@ export class Player {
     }, wait);
   }
 
+  /** Predictive prefetch: queue the storyboard anchor one bucket ahead
+      in the direction the pointer is travelling, so a continued sweep
+      lands on cached frames. Capture itself pauses while hovering. */
+  _spPredict(t) {
+    if (!this._spDir || !this._usingMse) return;
+    const spacing = this._sbBuckets
+      ? this.video.duration / this._sbBuckets
+      : 15;
+    const ahead = Math.max(0, Math.min(this.video.duration, t + this._spDir * spacing));
+    const near = this._spCacheNearest(ahead);
+    if (near && near.delta <= SEEK_PREVIEW_CACHE_NEAR_S) return;
+    if (this._sbQueue.some((q) => Math.abs(q - ahead) < spacing / 2)) return;
+    this._sbQueue.unshift(ahead);
+    this._sbSchedule(0);
+  }
+
   /** Build the clone session for the current source, or reuse the warm
       one. Returns null when this source generation already failed. */
   _spEnsure() {
-    if (this._sp && this._sp.url === this._playUrl && this._sp.gen === this._spGen) return this._sp;
+    if (this._sp && this._sp.url === this._playUrl && this._sp.gen === this._spGen) {
+      // A clone unused for a long stretch may hold signed segment URLs
+      // that have expired; rebuild fresh instead of failing on hover.
+      if (performance.now() - this._sp.lastUsedAt <= SEEK_PREVIEW_STALE_MS) return this._sp;
+    }
     // keepTarget: the hover target that triggered this build must survive
     // tearing down the previous (or absent) clone, or the manifest-ready
     // pump would find nothing to seek to.
@@ -1603,24 +1862,40 @@ export class Player {
     const key = `${this._spGen}:${this._playUrl}`;
     if (this._spFailKey === key) return null;
     const v = this.tipVideo;
+    // Round 32: load the lowest variant playlist directly when the main
+    // player's manifest already named it for this source generation —
+    // one playlist round trip instead of master + variant, and a
+    // pre-warmed clone then holds the variant playlist itself. Any
+    // direct-variant failure retries once through the master (_spFail).
+    const variant = this._usingMse && !this._spForceMaster &&
+      this._spVariant && this._spVariant.gen === this._spGen &&
+      this._spVariant.url && this._spDirectFailedGen !== this._spGen
+      ? this._spVariant
+      : null;
+    this._spForceMaster = false;
     const sp = {
       url: this._playUrl,
       gen: this._spGen,
       key,
       hls: null,
       native: !this._usingMse,
+      directVariant: !!variant,
+      prewarmed: false,
       ready: false, // manifest/metadata in: seeking is meaningful
       started: false, // fragment loading started (hls.js route)
       seeking: false,
       seekTarget: null,
-      shownT: null, // time of the frame currently revealed, if any
+      shownT: null, // time of the exact frame currently revealed, if any
       lastSeekAt: 0,
+      lastUsedAt: performance.now(),
       level: -1,
+      levelHeight: variant ? variant.height : null,
+      levelBitrate: variant ? variant.bitrate : null,
       watchdog: null,
-      revealTimer: null,
       onSeeked: null,
       onError: null,
       onMeta: null,
+      deferCount: 0,
     };
     this._sp = sp;
     this._spStats.created++;
@@ -1631,7 +1906,7 @@ export class Player {
     v.preload = "none";
     try { v.disablePictureInPicture = true; } catch { /* older WebKit */ }
     sp.onSeeked = () => this._spOnSeeked(sp);
-    sp.onError = () => this._spFail(sp);
+    sp.onError = () => { sp.lastError = "video-error:" + (v.error ? v.error.code : "?"); this._spFail(sp); };
     v.addEventListener("seeked", sp.onSeeked);
     v.addEventListener("error", sp.onError);
 
@@ -1648,14 +1923,16 @@ export class Player {
         hls = new window.Hls({
           enableWorker: true,
           lowLatencyMode: false,
-          // Nothing loads until startLoad(hoverTime): no fetching from
-          // 0:00, and the level is pinned before the first segment.
+          // Nothing loads until the hover seek: no fetching from 0:00,
+          // and the level is pinned before the first segment. The
+          // buffer goal is tight (round 32): one segment per seek
+          // instead of the 12s goal's two or three.
           autoStartLoad: false,
           startFragPrefetch: false,
           capLevelToPlayerSize: false,
-          maxBufferLength: 6,
-          maxMaxBufferLength: 12,
-          maxBufferSize: 10 * 1000 * 1000,
+          maxBufferLength: 2,
+          maxMaxBufferLength: 4,
+          maxBufferSize: 1000 * 1000,
           backBufferLength: 0,
           manifestLoadingMaxRetry: 1,
           levelLoadingMaxRetry: 2,
@@ -1668,28 +1945,20 @@ export class Player {
       sp.hls = hls;
       hls.on(window.Hls.Events.MANIFEST_PARSED, (_e, data) => {
         if (this._sp !== sp) return;
-        // Lowest rendition by bitrate — level order in a manifest is not
-        // a promise, so level 0 is never assumed. Audio-only levels (no
-        // height) cannot show a frame and are skipped when a video level
-        // exists.
         const levels = data?.levels?.length ? data.levels : hls.levels || [];
-        let best = -1;
-        let bestRate = Infinity;
-        levels.forEach((l, i) => {
-          if (levels.some((x) => x.height > 0) && !(l.height > 0)) return;
-          const rate = l.bitrate || l.averageBitrate || (l.height ? l.height * 1000 : Infinity);
-          if (rate < bestRate) {
-            bestRate = rate;
-            best = i;
-          }
-        });
-        if (best < 0) {
+        const lowest = this._spLowestLevel(levels);
+        if (!lowest) {
+          sp.lastError = "no-levels";
           this._spFail(sp);
           return;
         }
-        sp.level = best;
+        sp.level = lowest.index;
+        if (!sp.directVariant) {
+          sp.levelHeight = lowest.height;
+          sp.levelBitrate = lowest.bitrate;
+        }
         try {
-          hls.currentLevel = best; // pins ABR off at the lowest rendition
+          hls.currentLevel = lowest.index; // pins ABR off at the lowest rendition
         } catch {
           this._spFail(sp);
           return;
@@ -1700,10 +1969,13 @@ export class Player {
       hls.on(window.Hls.Events.ERROR, (_e, data) => {
         // Non-fatal errors are hls.js recovering (retries are capped
         // above); a fatal one ends previews for this source, silently.
-        if (data?.fatal) this._spFail(sp);
+        if (data?.fatal) {
+          sp.lastError = data.details || data.type || "fatal";
+          this._spFail(sp);
+        }
       });
       try {
-        hls.loadSource(sp.url);
+        hls.loadSource(variant ? variant.url : sp.url);
         hls.attachMedia(v);
       } catch {
         this._spFail(sp);
@@ -1739,6 +2011,19 @@ export class Player {
     const t = this._spTarget;
     if (sp.seeking) return; // _spOnSeeked re-pumps at the latest target
     if (sp.shownT != null && Math.abs(t - sp.shownT) < SEEK_PREVIEW_MIN_MOVE_S) return;
+    // The preview must never make the main player buffer: while the
+    // main stream is starved, defer the clone's fetch and retry.
+    if (!this.video.paused && this.video.readyState < 3 && sp.deferCount < 12) {
+      sp.deferCount++;
+      if (!this._spTimer) {
+        this._spTimer = setTimeout(() => {
+          this._spTimer = null;
+          this._spPump();
+        }, 400);
+      }
+      return;
+    }
+    sp.deferCount = 0;
     const now = performance.now();
     if (sp.lastSeekAt && now - sp.lastSeekAt < SEEK_PREVIEW_THROTTLE_MS) {
       if (!this._spTimer) {
@@ -1752,6 +2037,7 @@ export class Player {
     sp.seeking = true;
     sp.seekTarget = t;
     sp.lastSeekAt = now;
+    sp.lastUsedAt = now;
     this._spStats.seeks++;
     clearTimeout(sp.watchdog);
     sp.watchdog = setTimeout(() => {
@@ -1764,14 +2050,15 @@ export class Player {
       else this._spPump();
     }, SEEK_PREVIEW_SEEK_WATCHDOG_MS);
     try {
-      // Start fragment loading at the hover time first, so hls.js fetches
-      // the segments around the target instead of around 0:00; then seek
-      // the paused clone there. The frame is revealed in _spOnSeeked.
+      // Seek first, then start loading (round 32): startLoad before the
+      // seek fetched a wasted segment at the clone's old position on
+      // every new-position hover. Loading starts at the hover time, so
+      // hls.js fetches the segment around the target, never from 0:00.
+      this.tipVideo.currentTime = t;
       if (sp.hls && !sp.started) {
         sp.started = true;
         sp.hls.startLoad(t);
       }
-      this.tipVideo.currentTime = t;
     } catch {
       this._spFail(sp);
     }
@@ -1780,6 +2067,7 @@ export class Player {
   _spOnSeeked(sp) {
     if (this._sp !== sp) return;
     sp.seeking = false;
+    sp.lastUsedAt = performance.now();
     clearTimeout(sp.watchdog);
     sp.watchdog = null;
     const v = this.tipVideo;
@@ -1790,44 +2078,23 @@ export class Player {
     const landed =
       target != null && v.readyState >= 2 && Math.abs(v.currentTime - target) <= 2;
     if (landed) {
-      // Record the landed time now, not at reveal: the chase below and
-      // the min-move skip must not re-seek the frame that just arrived
-      // while its reveal is still waiting on a presented-frame callback.
       sp.shownT = v.currentTime;
-      const reveal = () => {
-        if (this._sp !== sp) return;
-        this._spStats.frames++;
-        this.tipFrame.hidden = false;
-        this.tip.classList.add("has-frame");
-        this._spReclamp();
-      };
-      // Prefer a presented-frame callback when the engine offers one, so
-      // the revealed frame is the seeked frame and not the previous one;
-      // fall back on a short timer where a paused seek presents without
-      // (or before) that callback.
-      if (typeof v.requestVideoFrameCallback === "function") {
-        let done = false;
-        const once = () => {
-          if (done) return;
-          done = true;
-          clearTimeout(sp.revealTimer);
-          reveal();
-        };
-        sp.revealTimer = setTimeout(once, 700);
-        try {
-          v.requestVideoFrameCallback(once);
-        } catch {
-          once();
-        }
-      } else {
-        reveal();
-      }
+      this._spStats.frames++;
+      // Reveal immediately (round 32): the r31 presented-frame callback
+      // never fires for a hidden paused clone, so every first frame
+      // waited out its full 700ms fallback timer.
+      this.tipCanvas.hidden = true;
+      this._spCanvasT = null;
+      this.tipFrame.hidden = false;
+      this.tip.classList.add("has-frame");
+      this._spReclamp();
+      this._spCacheStore(v, v.currentTime);
     }
     // The pointer moved on while this seek was in flight: chase the
     // latest target (throttled inside _spPump). Otherwise the frame is
     // up and the pointer is settled — stop loading instead of letting
     // the clone buffer ahead of a still hover; the next move restarts
-    // loading at its target.
+    // loading at its target, and the storyboard may prefetch ahead.
     if (
       this._spTarget != null &&
       (sp.shownT == null || Math.abs(this._spTarget - sp.shownT) >= SEEK_PREVIEW_MIN_MOVE_S) &&
@@ -1836,20 +2103,18 @@ export class Player {
       this._spPump();
     } else if (landed) {
       this._spStopLoad();
+      if (this._spTarget != null) this._spPredict(this._spTarget);
     }
   }
 
-  /** Pointer left / drag ended / tab hidden: stop loading, keep warm. */
+  /** Pointer left / drag ended / tab hidden: stop loading, keep warm.
+      The clone and cache stay for the episode (round 32); cleanup is
+      source change, close, mini, PiP, cast and toggle-off. */
   _spHoverEnd() {
     clearTimeout(this._spTimer);
     this._spTimer = null;
     this._spTarget = null;
     this._spStopLoad();
-    clearTimeout(this._spIdleTimer);
-    this._spIdleTimer = setTimeout(() => {
-      this._spIdleTimer = null;
-      this._destroySeekPreview();
-    }, SEEK_PREVIEW_IDLE_DESTROY_MS);
   }
 
   _spStopLoad() {
@@ -1863,35 +2128,67 @@ export class Player {
     try { this.tipVideo.pause(); } catch { /* nothing to pause */ }
   }
 
-  /** Silent, sticky-per-source failure: time-only from here on. */
+  /** Silent failure. A pre-warm failure never sticky-fails the source
+      (the hover gets its own attempt); a first-frame failure retries
+      once with a fresh clone — through the master when the direct
+      variant was the route that failed, which also covers stale signed
+      segment URLs. After that, sticky time-only for this source. */
   _spFail(sp) {
     if (this._sp !== sp) return;
+    this._spLastError = sp.lastError || null;
+    const gen = sp.gen;
+    if (sp.directVariant) this._spDirectFailedGen = gen;
+    if (sp.prewarmed && sp.shownT == null && this._spTarget == null) {
+      this._destroySeekPreview(true);
+      return;
+    }
+    if (sp.shownT == null && this._spRetriedGen !== gen) {
+      this._spRetriedGen = gen;
+      this._spStats.retries++;
+      this._spForceMaster = sp.directVariant;
+      this._destroySeekPreview(true);
+      this._spPump();
+      return;
+    }
     this._spFailKey = sp.key;
     this._spStats.failures++;
     this._destroySeekPreview();
   }
 
-  /** Source identity changed: any clone (and any sticky failure) belongs
-      to the old source and must not leak into the new one. */
+  /** Source identity changed: any clone, cache, storyboard and sticky
+      failure belongs to the old source and must not leak into the new. */
   _spInvalidate() {
     this._spGen++;
     this._spFailKey = null;
+    this._spVariant = null;
+    this._spCache.clear();
+    this._spLastTarget = null;
+    this._spDir = 0;
+    clearTimeout(this._spPrewarmTimer);
+    this._spPrewarmTimer = null;
+    this._sbStop();
+    this._sbGen = -1;
+    this._sbQueue = [];
+    this._sbDone = new Set();
+    this._sbBytes = 0;
+    this._sbPartial = true;
+    this._sbPartialFails = 0;
+    this._sbWarmMs = null;
     this._destroySeekPreview();
   }
 
   _destroySeekPreview(keepTarget = false) {
     clearTimeout(this._spTimer);
     this._spTimer = null;
-    clearTimeout(this._spIdleTimer);
-    this._spIdleTimer = null;
     if (!keepTarget) this._spTarget = null;
     const sp = this._sp;
     this._sp = null;
     this.tip.classList.remove("has-frame");
     if (this.tipFrame) this.tipFrame.hidden = true;
+    if (this.tipCanvas) this.tipCanvas.hidden = true;
+    this._spCanvasT = null;
     if (sp) {
       clearTimeout(sp.watchdog);
-      clearTimeout(sp.revealTimer);
       const v = this.tipVideo;
       if (sp.onSeeked) v.removeEventListener("seeked", sp.onSeeked);
       if (sp.onError) v.removeEventListener("error", sp.onError);
@@ -1909,6 +2206,371 @@ export class Player {
         v.load();
       } catch { /* an empty element has nothing to tear down */ }
     }
+  }
+
+  /* --------------------------- pre-warm --------------------------- */
+
+  /** Build the hover clone ahead of the first hover (playlists only —
+      autoStartLoad is off, so no segments), once playback is buffered
+      enough that a ~1 KB playlist fetch cannot disturb it. */
+  _spSchedulePrewarm() {
+    clearTimeout(this._spPrewarmTimer);
+    this._spPrewarmTries = 0;
+    const gen = this._spGen;
+    this._spPrewarmTimer = setTimeout(() => this._spTryPrewarm(gen),
+      SEEK_PREVIEW_PREWARM_DELAY_MS);
+  }
+
+  _spTryPrewarm(gen) {
+    this._spPrewarmTimer = null;
+    if (gen !== this._spGen || this._sp) return;
+    if (!this.seekPreview || reduceMotionOn() || !this._playUrl) return;
+    const retry = () => {
+      if (++this._spPrewarmTries <= SEEK_PREVIEW_PREWARM_MAX_TRIES) {
+        this._spPrewarmTimer = setTimeout(() => this._spTryPrewarm(gen),
+          SEEK_PREVIEW_PREWARM_RETRY_MS);
+      }
+    };
+    if (this.root.hidden || this.miniMode || this.castActive || this.pipOn ||
+        document.hidden || !(this.video.duration > 0)) {
+      retry();
+      return;
+    }
+    // Wait until the main stream is comfortably ahead (or paused).
+    if (!this.video.paused &&
+        (this.video.readyState < 3 ||
+         this._spBufferedAhead() < SEEK_PREVIEW_PREWARM_MIN_AHEAD_S)) {
+      retry();
+      return;
+    }
+    if (this._spFailKey === `${gen}:${this._playUrl}`) return;
+    const sp = this._spEnsure();
+    if (sp) {
+      sp.prewarmed = true;
+      this._spStats.prewarms++;
+    }
+  }
+
+  /* -------------------------- storyboard -------------------------- */
+
+  /** Schedule background anchor capture. MSE route only: the native
+      route's range fetches cannot be budget-counted, so it keeps the
+      hover cache alone. */
+  _sbSchedule(delay = SEEK_PREVIEW_SB_START_DELAY_MS) {
+    if (!this._usingMse || this._sbRunning) return;
+    clearTimeout(this._sbTimer);
+    const gen = this._spGen;
+    this._sbTimer = setTimeout(() => {
+      this._sbTimer = null;
+      this._sbStart(gen);
+    }, delay);
+  }
+
+  _sbStart(gen) {
+    if (gen !== this._spGen || this._sbRunning) return;
+    if (!this.seekPreview || reduceMotionOn() || !this._usingMse ||
+        !this._playUrl || !(this.video.duration > 0)) return;
+    if (this._sbGen !== gen) {
+      // Fresh source: coarse buckets across the episode, captured
+      // nearest-the-playhead first (forward wins ties).
+      this._sbGen = gen;
+      const dur = this.video.duration;
+      const n = Math.max(SEEK_PREVIEW_SB_BUCKETS_MIN,
+        Math.min(SEEK_PREVIEW_SB_BUCKETS_MAX, Math.round(dur / 20)));
+      this._sbBuckets = n;
+      const playhead = this.video.currentTime || 0;
+      const anchors = [];
+      for (let i = 0; i < n; i++) anchors.push({ i, t: ((i + 0.5) * dur) / n });
+      anchors.sort((a, b) =>
+        Math.abs(a.t - playhead) - Math.abs(b.t - playhead) || b.t - a.t);
+      this._sbQueue = anchors.map((a) => a.t);
+      this._sbDone = new Set();
+      this._sbBytes = 0;
+      this._sbPartial = true;
+      this._sbPartialFails = 0;
+      this._sbWarmMs = null;
+      this._sbStartedAt = performance.now();
+    }
+    if (!this._sbQueue.length || this._sbBytes >= SEEK_PREVIEW_SB_BUDGET_BYTES) return;
+    this._sbRunning = true;
+    this._sbRun(gen).finally(() => {
+      this._sbRunning = false;
+    });
+  }
+
+  /** Hard stop: toggle off, source change, close. Queue and budget are
+      reset by _spInvalidate; a pause (mini/PiP/cast/hover/buffering)
+      is handled inside the run loop instead. */
+  _sbStop() {
+    clearTimeout(this._sbTimer);
+    this._sbTimer = null;
+    this._sbQueue = [];
+    this._sbDestroyClone();
+  }
+
+  _sbDestroyClone() {
+    const sb = this._sb;
+    this._sb = null;
+    if (!sb) return;
+    if (sb.hls) {
+      try { sb.hls.destroy(); } catch { /* already gone */ }
+    }
+    if (sb.video) {
+      try {
+        sb.video.pause();
+        sb.video.removeAttribute("src");
+        sb.video.load();
+        sb.video.remove();
+      } catch { /* already gone */ }
+    }
+  }
+
+  _sbEnsure() {
+    if (this._sb && this._sb.gen === this._spGen) return this._sb;
+    this._sbDestroyClone();
+    if (!window.Hls || !window.Hls.isSupported()) return null;
+    const variant = this._spVariant && this._spVariant.gen === this._spGen &&
+      this._spVariant.url && this._spDirectFailedGen !== this._spGen
+      ? this._spVariant
+      : null;
+    const video = el("video", {
+      class: "seek-sb-video", muted: true, playsinline: true,
+      preload: "none", tabindex: "-1", "aria-hidden": "true",
+    });
+    video.muted = true;
+    video.volume = 0;
+    try { video.disablePictureInPicture = true; } catch { /* older WebKit */ }
+    this.shell.append(video);
+    // Partial-fragment cap: roughly the first 0.5s of segment bytes,
+    // clamped — enough for the keyframe at a fragment start on the
+    // streams measured, a fraction of a full segment either way.
+    const bitrate = (variant && variant.bitrate) || 800000;
+    const cap = Math.max(65536, Math.min(262144, Math.round((bitrate * 0.5) / 8)));
+    const partial = this._sbPartial;
+    let loader = undefined;
+    if (window.Hls.DefaultConfig && window.Hls.DefaultConfig.loader) {
+      const BaseLoader = window.Hls.DefaultConfig.loader;
+      const self = this;
+      loader = class extends BaseLoader {
+        load(context, config, callbacks) {
+          if (partial && context.frag && !context.rangeEnd) {
+            context.rangeStart = 0;
+            context.rangeEnd = cap;
+          }
+          if (context.frag) {
+            // Budget accounting, charged at load start: progress stats
+            // miss aborted fragments, which still cost wire bytes.
+            // Partial fragments charge the cap; full fragments charge
+            // a bitrate estimate, corrected up if the payload that
+            // actually arrives is larger (Range ignored upstream).
+            const charge = partial ? cap : Math.round((bitrate * 6) / 8);
+            self._sbBytes += charge;
+            self._spStats.sbBytes = self._sbBytes;
+            const origSuccess = callbacks.onSuccess;
+            callbacks = {
+              ...callbacks,
+              onSuccess: (response, stats, ctx, network) => {
+                const payload = response && response.data
+                  ? (response.data.byteLength ?? response.data.length ?? 0)
+                  : 0;
+                if (payload > charge) {
+                  self._sbBytes += payload - charge;
+                  self._spStats.sbBytes = self._sbBytes;
+                }
+                if (origSuccess) origSuccess(response, stats, ctx, network);
+              },
+            };
+          }
+          super.load(context, config, callbacks);
+        }
+      };
+    }
+    let hls;
+    try {
+      hls = new window.Hls({
+        enableWorker: true,
+        lowLatencyMode: false,
+        autoStartLoad: false,
+        startFragPrefetch: false,
+        capLevelToPlayerSize: false,
+        maxBufferLength: 2,
+        maxMaxBufferLength: 4,
+        maxBufferSize: 1000 * 1000,
+        backBufferLength: 0,
+        manifestLoadingMaxRetry: 1,
+        levelLoadingMaxRetry: 2,
+        fragLoadingMaxRetry: 1,
+        ...(loader ? { loader } : {}),
+      });
+    } catch {
+      video.remove();
+      return null;
+    }
+    const sb = {
+      gen: this._spGen,
+      hls,
+      video,
+      ready: false,
+      directVariant: !!variant,
+      fragments: null,
+      fatal: false,
+      cap,
+    };
+    this._sb = sb;
+    hls.on(window.Hls.Events.MANIFEST_PARSED, (_e, data) => {
+      if (this._sb !== sb) return;
+      const levels = data?.levels?.length ? data.levels : hls.levels || [];
+      const lowest = this._spLowestLevel(levels);
+      if (!lowest) {
+        sb.fatal = true;
+        return;
+      }
+      try { hls.currentLevel = lowest.index; } catch { sb.fatal = true; return; }
+      sb.ready = true;
+    });
+    hls.on(window.Hls.Events.LEVEL_LOADED, (_e, data) => {
+      if (this._sb !== sb) return;
+      const frags = data?.details?.fragments;
+      if (frags && frags.length) {
+        sb.fragments = frags.map((f) => ({ start: f.start, duration: f.duration }));
+      }
+    });
+    hls.on(window.Hls.Events.ERROR, (_e, data) => {
+      if (data?.fatal && this._sb === sb) {
+        sb.fatal = true;
+        sb.lastError = data.details || data.type || "fatal";
+      }
+    });
+    try {
+      hls.loadSource(variant ? variant.url : this._playUrl);
+      hls.attachMedia(video);
+    } catch {
+      sb.fatal = true;
+    }
+    return sb;
+  }
+
+  /** One anchor capture. Resolves true when a frame was cached. */
+  _sbCapture(sb, anchor) {
+    return new Promise((resolve) => {
+      const v = sb.video;
+      // Snap to the fragment start: with partial fragments only the
+      // segment's first bytes (its keyframe) are fetched, so the frame
+      // must live there. Without fragment details, seek the anchor.
+      let seekT = anchor;
+      if (sb.fragments) {
+        const frag = sb.fragments.find(
+          (f) => anchor >= f.start && anchor < f.start + f.duration);
+        if (frag) seekT = frag.start + 0.05;
+      }
+      let done = false;
+      const finish = (ok) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        v.removeEventListener("seeked", onSeeked);
+        try { sb.hls.stopLoad(); } catch { /* already gone */ }
+        resolve(ok);
+      };
+      const onSeeked = () => {
+        const ok = v.readyState >= 2 && v.videoWidth > 0 &&
+          Math.abs(v.currentTime - seekT) <= 2.5;
+        if (ok && sb.gen === this._spGen) this._spCacheStore(v, seekT);
+        finish(ok);
+      };
+      const timer = setTimeout(() => finish(false),
+        SEEK_PREVIEW_SB_SEEK_TIMEOUT_MS);
+      v.addEventListener("seeked", onSeeked);
+      try {
+        v.currentTime = seekT;
+        sb.hls.startLoad(seekT);
+      } catch {
+        finish(false);
+      }
+    });
+  }
+
+  async _sbRun(gen) {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    while (gen === this._spGen && this._sbQueue.length) {
+      if (!this.seekPreview || reduceMotionOn() || this.root.hidden ||
+          !this._playUrl) {
+        this._sbQueue = [];
+        break;
+      }
+      if (this._sbBytes >= SEEK_PREVIEW_SB_BUDGET_BYTES) break;
+      // Pause conditions: never compete with main playback, and never
+      // fight the hover clone while the pointer is on the bar.
+      const mainStarved = !this.video.paused &&
+        (this.video.readyState < 3 ||
+         this._spBufferedAhead() < SEEK_PREVIEW_SB_MIN_AHEAD_S);
+      if (document.hidden || this.miniMode || this.castActive || this.pipOn ||
+          this._spHover || this.scrubbing || (this._sp && this._sp.seeking) ||
+          mainStarved) {
+        await sleep(700);
+        continue;
+      }
+      const sb = this._sbEnsure();
+      if (!sb) break;
+      if (sb.fatal) {
+        // Direct variant broke: one rebuild through the master, then
+        // storyboard stops silently — hover previews are unaffected.
+        if (sb.directVariant && this._spDirectFailedGen !== gen) {
+          this._spDirectFailedGen = gen;
+          this._sbDestroyClone();
+          continue;
+        }
+        break;
+      }
+      if (!sb.ready) {
+        await sleep(250);
+        continue;
+      }
+      const anchor = this._sbQueue[0];
+      const bucket = Math.round((anchor / this.video.duration) * this._sbBuckets);
+      // Already have a frame near this anchor (hover cache, or several
+      // anchors snapping to one fragment): do not spend budget again.
+      const spacing = this.video.duration / Math.max(1, this._sbBuckets);
+      const near = this._spCacheNearest(anchor);
+      if (near && near.delta <= Math.max(2, spacing * 0.4)) {
+        this._sbQueue.shift();
+        this._sbDone.add(bucket);
+        continue;
+      }
+      // Strict budget: do not start an anchor whose expected cost
+      // would cross the cap (two partial fragments, or one full
+      // segment estimated from the rendition bitrate).
+      const estBytes = this._sbPartial
+        ? sb.cap * 2
+        : Math.round(((this._spVariant?.bitrate || 800000) * 6) / 8);
+      if (this._spStats.sbCaptured > 0 &&
+          this._sbBytes + estBytes > SEEK_PREVIEW_SB_BUDGET_BYTES) break;
+      const ok = await this._sbCapture(sb, anchor);
+      if (gen !== this._spGen) break;
+      this._sbQueue.shift();
+      this._sbDone.add(bucket);
+      if (ok) {
+        this._spStats.sbCaptured++;
+        this._sbPartialFails = 0;
+      } else {
+        this._spStats.sbFailed++;
+        if (this._sbPartial && ++this._sbPartialFails >= 2) {
+          // Partial fragments do not decode on this stream: rebuild
+          // without the Range cap and let the budget cap decide how
+          // far full-segment capture gets.
+          this._sbPartial = false;
+          this._sbPartialFails = 0;
+          this._sbDestroyClone();
+        }
+      }
+      await sleep(SEEK_PREVIEW_SB_ANCHOR_GAP_MS);
+    }
+    if (gen === this._spGen && !this._sbQueue.length && this._sbWarmMs == null) {
+      this._sbWarmMs = Math.round(performance.now() - this._sbStartedAt);
+    }
+    // Capture done or budget spent: the storyboard clone goes away;
+    // the cache it filled stays for the episode.
+    if (gen === this._spGen) this._sbDestroyClone();
   }
 
   nudge(delta) {
@@ -1999,6 +2661,7 @@ export class Player {
     this.pipOn = on;
     // The picture left the page; a seekbar clone has nothing to preview.
     if (on) this._destroySeekPreview();
+    else { this._spSchedulePrewarm(); this._sbSchedule(); }
     this.pipBtn?.classList.toggle("on", on);
     this.pipBtn?.setAttribute("aria-pressed", String(on));
     if (this.pipBtn) this.pipBtn.title = on ? "Exit picture-in-picture (I)" : "Picture-in-picture (I)";
@@ -2066,6 +2729,9 @@ export class Player {
     this.miniBar.hidden = true;
     this._wake();
     this._ambientSync();
+    // Preview clone was destroyed entering mini; warm it again.
+    this._spSchedulePrewarm();
+    this._sbSchedule();
   }
 
   _paintMiniTitle() {
@@ -2336,6 +3002,16 @@ export class Player {
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
         if (gen !== this._gen) return; // closed before the manifest arrived
         this.levels = hls.levels;
+        // Round 32: remember the lowest variant for the preview clones
+        // (they load it directly instead of re-fetching the master),
+        // then pre-warm the hover clone and schedule storyboard
+        // capture — both gated and delayed so playback wins first.
+        const lowest = this._spLowestLevel(hls.levels);
+        this._spVariant = lowest && lowest.url
+          ? { gen: this._spGen, url: lowest.url, height: lowest.height, bitrate: lowest.bitrate }
+          : null;
+        this._spSchedulePrewarm();
+        this._sbSchedule();
         this._renderQualityMenu();
         this.spinner.classList.remove("on");
         v.play().catch(() => this._autoplayBlocked());
@@ -2349,6 +3025,11 @@ export class Player {
       });
     } else if (v.canPlayType("application/vnd.apple.mpegurl")) {
       v.src = playUrl;
+      // Native route: pre-warm the preview clone's metadata once the
+      // main stream has its own (storyboard is MSE-only).
+      v.addEventListener("loadedmetadata", () => {
+        if (gen === this._gen) this._spSchedulePrewarm();
+      }, { once: true });
       v.play().catch(() => this._autoplayBlocked());
     } else {
       this._error("HLS playback is not supported in this build.");
@@ -2752,6 +3433,8 @@ export class Player {
     this.castPaused = false;
     this._paintCast();
     this._paintPlay();
+    this._spSchedulePrewarm();
+    this._sbSchedule();
   }
 
   _paintCast() {

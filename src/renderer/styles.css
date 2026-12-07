@@ -1397,11 +1397,20 @@ button, input, select { font: inherit; color: inherit; }
 }
 .seek-tip-time { display: block; padding: 4px 8px; line-height: 1.35; }
 .seek-tip-frame {
-  display: block; width: 160px; max-width: 42vw; aspect-ratio: 16 / 9; background: #000;
+  display: block; position: relative; width: 160px; max-width: 42vw; aspect-ratio: 16 / 9; background: #000;
   border-bottom: 1px solid var(--line-2);
 }
 .seek-tip-frame[hidden] { display: none; }
 .seek-tip-video { display: block; width: 100%; height: 100%; object-fit: contain; background: #000; }
+/* Round 32: cached-frame overlay above the clone video; painted
+   synchronously on hover while the exact frame loads. */
+.seek-tip-canvas {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; background: #000;
+}
+.seek-tip-canvas[hidden] { display: none; }
+/* Storyboard capture clone: never visible, frames go to the cache. */
+.seek-sb-video { display: none; }
 .seek-track:hover .seek-tip, .seek-track.drag .seek-tip, .seek-tip.on { opacity: 1; }
 
 .controls { display: flex; align-items: center; gap: 2px; }
