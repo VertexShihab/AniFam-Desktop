@@ -161,9 +161,11 @@ const NEXT_COUNTDOWN_MS = 5000;
 /* Round 31: seekbar thumbnail preview. A second, muted, paused clone of
    the exact stream the main player is fed (_playUrl — proxy loopback
    normally, raw direct fallback, offline loopback unchanged) lives inside
-   the seek tip and is seeked to the hover/drag position. There is no
-   storyboard anywhere in AniFam's data, so the frame has to come from the
-   stream itself; the safeguards below are what keep that cheap:
+   the seek tip and is seeked to the hover/drag position. Round 33 found
+   the play response does carry a site storyboard on many episodes
+   (sources[].sprite_vtt, see below) — rounds 31-32 missed it and this
+   clone path is now the fallback for episodes without one; the
+   safeguards below are what keep that cheap:
    - hover intent + seek throttle: the clone is only built / seeked after
      the pointer settles, and at most once per SEEK_PREVIEW_THROTTLE_MS;
    - the clone's own hls.js is pinned to the lowest-bitrate rendition
@@ -234,9 +236,101 @@ const SEEK_PREVIEW_SB_ANCHOR_GAP_MS = 250;
 const SEEK_PREVIEW_SB_MIN_AHEAD_S = 12;
 const SEEK_PREVIEW_SB_SEEK_TIMEOUT_MS = 4000;
 const SEEK_PREVIEW_SB_START_DELAY_MS = 6000;
+/* Round 33: site storyboard. Live probing (2026-12-08) found the AniFam
+   HLS source in the play response carries `sprite_vtt` + `thumb` fields
+   the player never read: a WebVTT of 10s cues, each
+   `sprite.jpg#xywh=<x>,<y>,160,90` into one JPEG sheet beside the master
+   playlist (5 columns; a 28.5 min episode measured 170 cues, VTT
+   10,575 B + sheet 500,728 B at 800x3060). Present on 5/8 sampled
+   spotlight episode-1s (sub and dub), null on older titles (Naruto,
+   Bleach ep1 — the files 404 beside those streams too), so coverage is
+   per-episode and the local clone/storyboard above stays as fallback.
+   When the field is present the sheet is prefetched once at playback
+   start (low priority, toggle/reduce-motion gated, deferred while the
+   main stream is starved) and hover/drag paints the cue crop
+   synchronously — no clone seek, no local capture, no 4 MB budget.
+   Local pre-warm/storyboard are suppressed while the site fetch is
+   pending or ready, and start as before if it fails. The iframe backup
+   servers (HD-1/2, Vidstream-1/2) expose no sprite field and are
+   filtered out of playback entirely (kind !== "hls"), so they never
+   reach this code. */
+const SEEK_PREVIEW_SITE_DELAY_MS = 300;
+const SEEK_PREVIEW_SITE_RETRY_MS = 1500;
+const SEEK_PREVIEW_SITE_MAX_TRIES = 6;
+const SEEK_PREVIEW_SITE_TIMEOUT_MS = 20000;
+const SEEK_PREVIEW_SITE_MAX_CUES = 4000;
+const SEEK_PREVIEW_SITE_MAX_IMAGES = 8;
 /* Must match .seek-tip-frame's width in styles.css: the tip is clamped
    anticipating the frame, so it does not jump sideways when it appears. */
 const SEEK_PREVIEW_FRAME_W = 160;
+
+/** Parse a sprite/thumbnail WebVTT (round 33). Observed AniFam shape:
+    10s cues whose payload is `sprite.jpg#xywh=x,y,160,90`, the image
+    resolved against the VTT URL. Also accepts MM:SS.mmm timings, cue
+    identifiers/settings, and payloads with no #xywh (whole image is
+    the frame). Anything unparseable is skipped, never guessed. */
+function parseSpriteVtt(text, baseUrl) {
+  const stamp = (s) => {
+    const m = /^(?:(\d+):)?(\d{1,2}):(\d{2})[.,](\d{1,3})$/.exec(s.trim());
+    if (!m) return null;
+    return (Number(m[1] || 0) * 3600) + (Number(m[2]) * 60) +
+      Number(m[3]) + Number(m[4].padEnd(3, "0")) / 1000;
+  };
+  const cues = [];
+  for (const block of String(text).replace(/\r\n?/g, "\n").split(/\n\n+/)) {
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    const ti = lines.findIndex((l) => l.includes("-->"));
+    if (ti < 0 || ti + 1 >= lines.length) continue;
+    const [a, b] = lines[ti].split("-->");
+    const start = stamp(a);
+    const end = stamp((b || "").trim().split(/\s+/)[0]);
+    const payload = lines[ti + 1];
+    if (start == null || end == null || end <= start || !payload) continue;
+    const hash = payload.indexOf("#");
+    const ref = hash >= 0 ? payload.slice(0, hash) : payload;
+    let x = 0;
+    let y = 0;
+    let w = 0;
+    let h = 0;
+    if (hash >= 0) {
+      const m = /xywh=(\d+),(\d+),(\d+),(\d+)/.exec(payload.slice(hash));
+      if (!m) continue; // a fragment we do not understand: skip the cue
+      [x, y, w, h] = m.slice(1).map(Number);
+      if (!w || !h) continue;
+    }
+    let img;
+    try {
+      img = new URL(ref, baseUrl).href;
+    } catch {
+      continue;
+    }
+    cues.push({ start, end, img, x, y, w, h });
+    if (cues.length >= SEEK_PREVIEW_SITE_MAX_CUES) break;
+  }
+  cues.sort((p, q) => p.start - q.start);
+  return cues;
+}
+
+/** Decode a fetched sheet. ImageBitmap where available (closeable,
+    no object URL to leak); plain Image otherwise. */
+async function decodeSpriteImage(blob) {
+  if (typeof createImageBitmap === "function") {
+    try {
+      return await createImageBitmap(blob);
+    } catch {
+      /* fall through to the Image route */
+    }
+  }
+  const url = URL.createObjectURL(blob);
+  const img = new Image();
+  img._objectUrl = url;
+  await new Promise((resolve, reject) => {
+    img.onload = resolve;
+    img.onerror = () => reject(new Error("site storyboard: sheet decode"));
+    img.src = url;
+  });
+  return img;
+}
 
 /* The play response is what both the prefetch and the Next button need, and it
    is one signed URL with a short life, so a single entry is all that is kept.
@@ -397,12 +491,22 @@ export class Player {
     this._sbBuckets = 0;
     this._sbStartedAt = 0;
     this._sbWarmMs = null; // ms from storyboard start to queue drained
+    // Round 33: site storyboard (sprite_vtt) for the current source.
+    // _siteSbUrl is what the play response named (null = none/offline);
+    // _siteSb is the fetch state for this source generation:
+    // { gen, state: "pending"|"ready"|"failed", cues, images, bytes }.
+    this._siteSbUrl = null;
+    this._siteSb = null;
+    this._siteSbTimer = null;
+    this._siteSbTries = 0;
+    this._siteSbAbort = null;
     // Counters so verification can prove create/destroy/stop behaviour
     // without guessing from the outside.
     this._spStats = {
       created: 0, destroyed: 0, seeks: 0, frames: 0, failures: 0,
       stopLoads: 0, prewarms: 0, retries: 0, cacheShows: 0, cacheSkips: 0,
       sbCaptured: 0, sbFailed: 0, sbBytes: 0,
+      siteShows: 0, siteBytes: 0, siteCues: 0, siteFailures: 0,
     };
 
     this.root = $("player-root");
@@ -1528,7 +1632,8 @@ export class Player {
       this.seekPreview &&
       !reduceMotionOn() &&
       this._playUrl &&
-      this._spFailKey !== `${this._spGen}:${this._playUrl}`
+      (this._siteSbActive() ||
+        this._spFailKey !== `${this._spGen}:${this._playUrl}`)
     ) {
       w = Math.max(w, SEEK_PREVIEW_FRAME_W);
     }
@@ -1643,7 +1748,12 @@ export class Player {
       this._spCache.clear();
       clearTimeout(this._spPrewarmTimer);
       this._spPrewarmTimer = null;
+      // Site sheet too: abort any fetch and drop the decoded image.
+      // The URL is kept so switching back on refetches it, exactly like
+      // the cleared frame cache above.
+      this._siteSbClear(true);
     } else {
+      this._siteSbSchedule(0);
       this._spSchedulePrewarm();
       this._sbSchedule();
     }
@@ -1791,6 +1901,18 @@ export class Player {
     }
     this._spLastTarget = target;
     this._spTarget = target;
+    // Round 33: a ready site storyboard paints synchronously and is the
+    // whole preview — no clone seek, no cache chase, no prediction.
+    if (this._siteSb?.state === "ready" && this._siteSbShow(target)) {
+      clearTimeout(this._spTimer);
+      this._spTimer = null;
+      this._spStopLoad();
+      return;
+    }
+    // Site fetch still pending (early hover): start it now instead of
+    // waiting out the playback-start delay. The clone path below still
+    // answers this hover; the sheet takes over from the next one.
+    if (this._siteSbUrl && !this._siteSb) this._siteSbTry(this._spGen, true);
     const sp = this._sp;
     // Instant paint from cache while the exact frame loads.
     const cacheDelta = this._spCacheShow(target);
@@ -1835,6 +1957,9 @@ export class Player {
       in the direction the pointer is travelling, so a continued sweep
       lands on cached frames. Capture itself pauses while hovering. */
   _spPredict(t) {
+    // A site sheet (pending or ready) covers every position already;
+    // queueing local anchors would spend the budget it replaces.
+    if (this._siteSbActive()) return;
     if (!this._spDir || !this._usingMse) return;
     const spacing = this._sbBuckets
       ? this.video.duration / this._sbBuckets
@@ -2159,6 +2284,7 @@ export class Player {
       failure belongs to the old source and must not leak into the new. */
   _spInvalidate() {
     this._spGen++;
+    this._siteSbClear(false);
     this._spFailKey = null;
     this._spVariant = null;
     this._spCache.clear();
@@ -2208,12 +2334,208 @@ export class Player {
     }
   }
 
+  /* --------------------- site storyboard (r33) --------------------- */
+
+  /** The play response named a sprite sheet for this source and it has
+      not failed: local pre-warm/capture stay suppressed (never both). */
+  _siteSbActive() {
+    return !!this._siteSbUrl && this._siteSb?.state !== "failed";
+  }
+
+  _siteSbSchedule(delay = SEEK_PREVIEW_SITE_DELAY_MS) {
+    if (!this._siteSbUrl || this._siteSb) return;
+    clearTimeout(this._siteSbTimer);
+    this._siteSbTries = 0;
+    const gen = this._spGen;
+    this._siteSbTimer = setTimeout(() => this._siteSbTry(gen), delay);
+  }
+
+  /** Start the sheet fetch unless a gate says wait. Buffering defers
+      (bounded retries, like pre-warm); mini/PiP/cast/hidden/toggle-off
+      simply wait for their return path to reschedule. `force` is a
+      hover: the user is asking for a frame now, so the buffering
+      deferral does not apply. */
+  _siteSbTry(gen, force = false) {
+    clearTimeout(this._siteSbTimer);
+    this._siteSbTimer = null;
+    if (gen !== this._spGen || !this._siteSbUrl || this._siteSb) return;
+    if (!this.seekPreview || reduceMotionOn() || this.root.hidden ||
+        this.miniMode || this.castActive || this.pipOn || document.hidden) {
+      return;
+    }
+    if (!force && !this.video.paused &&
+        (this.video.readyState < 3 || this._spBufferedAhead() < 4)) {
+      if (++this._siteSbTries <= SEEK_PREVIEW_SITE_MAX_TRIES) {
+        this._siteSbTimer = setTimeout(() => this._siteSbTry(gen),
+          SEEK_PREVIEW_SITE_RETRY_MS);
+      } else {
+        // Playback never got comfortable: fetch anyway, low priority.
+        // A sheet that never arrives helps nobody, and the fetch is
+        // ~0.5 MB against a stream already pulling megabits.
+        this._siteSbFetch(gen);
+      }
+      return;
+    }
+    this._siteSbFetch(gen);
+  }
+
+  async _siteSbFetch(gen) {
+    const url = this._siteSbUrl;
+    const sb = { gen, state: "pending", cues: [], images: new Map(), bytes: 0 };
+    this._siteSb = sb;
+    const abort = new AbortController();
+    this._siteSbAbort = abort;
+    const timeout = setTimeout(() => abort.abort(), SEEK_PREVIEW_SITE_TIMEOUT_MS);
+    const get = async (raw) => {
+      // Same route as subtitles/stream: the loopback proxy adds the
+      // Referer the CDN wants; direct is the no-proxy fallback.
+      const proxied = (await window.__anifamProxy?.urlFor(raw)) || raw;
+      const res = await fetch(proxied, { signal: abort.signal, priority: "low" });
+      if (!res.ok) throw new Error("site storyboard " + res.status);
+      return res;
+    };
+    try {
+      const vtt = await (await get(url)).text();
+      if (this._siteSb !== sb) return; // superseded while fetching
+      sb.bytes += new Blob([vtt]).size;
+      sb.cues = parseSpriteVtt(vtt, url);
+      if (!sb.cues.length) throw new Error("site storyboard: no cues");
+      const imageUrls = [...new Set(sb.cues.map((c) => c.img))];
+      if (imageUrls.length > SEEK_PREVIEW_SITE_MAX_IMAGES) {
+        throw new Error("site storyboard: too many sheets");
+      }
+      for (const imgUrl of imageUrls) {
+        const blob = await (await get(imgUrl)).blob();
+        if (this._siteSb !== sb) return;
+        sb.bytes += blob.size;
+        sb.images.set(imgUrl, await decodeSpriteImage(blob));
+        if (this._siteSb !== sb) return;
+      }
+      sb.state = "ready";
+      this._spStats.siteBytes = sb.bytes;
+      this._spStats.siteCues = sb.cues.length;
+      // Pointer already on the bar: paint this position now and stop
+      // any clone load the early hover started.
+      if ((this._spHover || this.scrubbing) && this._spTarget != null &&
+          this._spAllowed() && this._siteSbShow(this._spTarget)) {
+        clearTimeout(this._spTimer);
+        this._spTimer = null;
+        this._spStopLoad();
+      }
+    } catch (e) {
+      if (this._siteSb !== sb) return; // cleared/superseded: not a failure
+      sb.lastError = String(e?.message || e);
+      this._siteSbFail(sb);
+    } finally {
+      clearTimeout(timeout);
+      if (this._siteSbAbort === abort) this._siteSbAbort = null;
+    }
+  }
+
+  /** Sheet unusable for this source: sticky for the generation, and
+      the local clone/storyboard take over exactly as in rounds 31-32. */
+  _siteSbFail(sb) {
+    sb.state = "failed";
+    this._spStats.siteFailures++;
+    this._spSchedulePrewarm();
+    this._sbSchedule();
+  }
+
+  /** Paint the cue covering t into the tip canvas, synchronously.
+      Returns false when no cue/image can answer (caller falls back). */
+  _siteSbShow(t) {
+    const sb = this._siteSb;
+    if (!sb || sb.state !== "ready" || sb.gen !== this._spGen) return false;
+    const cues = sb.cues;
+    // Last cue whose start is <= t (cues are in time order); a hover
+    // past the final cue's end keeps the final frame, like players do.
+    let lo = 0;
+    let hi = cues.length - 1;
+    let cue = cues[0];
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (cues[mid].start <= t) {
+        cue = cues[mid];
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    const img = sb.images.get(cue.img);
+    if (!img) return false;
+    const iw = img.naturalWidth || img.width;
+    const ih = img.naturalHeight || img.height;
+    // No #xywh: the whole image is the frame. With one, clamp it to
+    // the sheet so a malformed cue cannot paint outside it.
+    const sx = Math.max(0, Math.min(cue.x, iw - 1));
+    const sy = Math.max(0, Math.min(cue.y, ih - 1));
+    const sw = Math.max(1, Math.min(cue.w || iw, iw - sx));
+    const sh = Math.max(1, Math.min(cue.h || ih, ih - sy));
+    try {
+      const canvas = this.tipCanvas;
+      const ctx = canvas.getContext("2d");
+      ctx.fillStyle = "#000";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      const scale = Math.min(canvas.width / sw, canvas.height / sh);
+      const dw = sw * scale;
+      const dh = sh * scale;
+      ctx.drawImage(img, sx, sy, sw, sh,
+        (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+    } catch {
+      return false;
+    }
+    this._spCanvasT = cue.start;
+    this.tipCanvas.hidden = false;
+    this.tipFrame.hidden = false;
+    this.tip.classList.add("has-frame");
+    this._spStats.siteShows++;
+    this._spReclamp();
+    return true;
+  }
+
+  /** Drop fetch state + decoded sheets. keepUrl retains the address
+      for a later reschedule (toggle back on, return from mini/PiP/
+      cast); source change/close drops it with the source. */
+  _siteSbClear(keepUrl) {
+    clearTimeout(this._siteSbTimer);
+    this._siteSbTimer = null;
+    if (this._siteSbAbort) {
+      try { this._siteSbAbort.abort(); } catch { /* already done */ }
+      this._siteSbAbort = null;
+    }
+    const sb = this._siteSb;
+    this._siteSb = null;
+    if (sb) {
+      for (const img of sb.images.values()) {
+        try { img.close?.(); } catch { /* Image, not bitmap */ }
+        if (img._objectUrl) URL.revokeObjectURL(img._objectUrl);
+      }
+      sb.images.clear();
+      sb.cues = [];
+    }
+    if (!keepUrl) this._siteSbUrl = null;
+  }
+
+  /** Mini/PiP/cast: a ready sheet is kept like the frame cache (the
+      return hover is instant); an in-flight fetch is aborted and
+      rescheduled on return instead of competing unseen. */
+  _siteSbPause() {
+    if (this._siteSb?.state !== "ready") this._siteSbClear(true);
+    else {
+      clearTimeout(this._siteSbTimer);
+      this._siteSbTimer = null;
+    }
+  }
+
   /* --------------------------- pre-warm --------------------------- */
 
   /** Build the hover clone ahead of the first hover (playlists only —
       autoStartLoad is off, so no segments), once playback is buffered
       enough that a ~1 KB playlist fetch cannot disturb it. */
   _spSchedulePrewarm() {
+    // Site storyboard pending/ready: no clone to pre-warm. A failed
+    // site fetch re-schedules this itself (see _siteSbFail).
+    if (this._siteSbActive()) return;
     clearTimeout(this._spPrewarmTimer);
     this._spPrewarmTries = 0;
     const gen = this._spGen;
@@ -2257,6 +2579,7 @@ export class Player {
       route's range fetches cannot be budget-counted, so it keeps the
       hover cache alone. */
   _sbSchedule(delay = SEEK_PREVIEW_SB_START_DELAY_MS) {
+    if (this._siteSbActive()) return; // site sheet replaces local capture
     if (!this._usingMse || this._sbRunning) return;
     clearTimeout(this._sbTimer);
     const gen = this._spGen;
@@ -2660,8 +2983,8 @@ export class Player {
   _paintPip(on) {
     this.pipOn = on;
     // The picture left the page; a seekbar clone has nothing to preview.
-    if (on) this._destroySeekPreview();
-    else { this._spSchedulePrewarm(); this._sbSchedule(); }
+    if (on) { this._destroySeekPreview(); this._siteSbPause(); }
+    else { this._siteSbSchedule(0); this._spSchedulePrewarm(); this._sbSchedule(); }
     this.pipBtn?.classList.toggle("on", on);
     this.pipBtn?.setAttribute("aria-pressed", String(on));
     if (this.pipBtn) this.pipBtn.title = on ? "Exit picture-in-picture (I)" : "Picture-in-picture (I)";
@@ -2710,6 +3033,7 @@ export class Player {
     }
     this.closeMenu();
     this._destroySeekPreview();
+    this._siteSbPause();
     this.miniMode = true;
     this.root.classList.remove("idle", "clean");
     clearTimeout(this._idle);
@@ -2730,6 +3054,7 @@ export class Player {
     this._wake();
     this._ambientSync();
     // Preview clone was destroyed entering mini; warm it again.
+    this._siteSbSchedule(0);
     this._spSchedulePrewarm();
     this._sbSchedule();
   }
@@ -2968,6 +3293,20 @@ export class Player {
     // The CDN rejects requests without the Referer the API told us to send.
     const host = new URL(source.url).host;
     window.desktop?.setMediaHeaders(host, source.media_headers || {});
+    // Round 33: the site storyboard the play response named for this
+    // source (null on episodes without one, and on offline copies).
+    // Its host gets the same media headers — usually the stream host
+    // itself, but the field is not promised to stay there.
+    this._siteSbUrl = source.sprite_vtt || null;
+    if (this._siteSbUrl) {
+      try {
+        window.desktop?.setMediaHeaders(
+          new URL(this._siteSbUrl).host, source.media_headers || {});
+      } catch {
+        this._siteSbUrl = null; // unparseable: local fallback, as before
+      }
+    }
+    this._siteSbSchedule();
     // Route the playlist through the Rust proxy so the CDN sees the stored
     // per-host headers; segments/keys are rewritten inside the playlist, so
     // they flow through the proxy automatically. Loopback (offline) URLs pass
@@ -3413,6 +3752,7 @@ export class Player {
       await window.desktop?.castPlay?.(device, source.url, title, subtitle, position);
       this.castActive = device.name;
       this._destroySeekPreview();
+      this._siteSbPause();
       this.castPaused = false;
       this.video.pause();
       this._paintCast();
@@ -3433,6 +3773,7 @@ export class Player {
     this.castPaused = false;
     this._paintCast();
     this._paintPlay();
+    this._siteSbSchedule(0);
     this._spSchedulePrewarm();
     this._sbSchedule();
   }
