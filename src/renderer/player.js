@@ -74,10 +74,11 @@ const ASPECTS = [
   ["1:1", "1:1", 1],
 ];
 
-/* Picture-in-picture glyph: the same 24px grid / 1.75 stroke / round caps
-   as icons.js (which this round may not edit — the set has no pip entry).
-   Same paths as AniStation's pip icon. */
-const PIP_SVG = (size) =>
+/* Mini-player glyph (round 35): the picture-in-picture rect-in-rect the
+   removed PiP button used to carry, now on the mini button itself — same
+   24px grid / 1.75 stroke / round caps as icons.js (the set has no pip
+   entry). Same paths as AniStation's pip icon. */
+const MINI_SVG = (size) =>
   `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" ` +
   `stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
   `<rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="12" width="8" height="5" rx="1" fill="currentColor" stroke="none"/></svg>`;
@@ -618,11 +619,14 @@ export class Player {
     $("p-settings").innerHTML = icon("gear", 18);
     $("p-subs").innerHTML = CC_SVG(false);
     $("p-full").innerHTML = icon("fullscreen", 18);
-    // PiP + mini buttons (round 15): created here because index.html is not
-    // this round's file — they join the controls row before Fullscreen.
-    this.pipBtn = el("button", { id: "p-pip", class: "pbtn", type: "button", title: "Picture-in-picture (I)", "aria-label": "Picture-in-picture", html: PIP_SVG(18) });
-    this.miniBtn = el("button", { id: "p-mini", class: "pbtn", type: "button", title: "Mini player", "aria-label": "Mini player", html: icon("winMin", 18) });
-    $("p-full").before(this.pipBtn, this.miniBtn);
+    // Mini button (round 15; merged round 35): created here because
+    // index.html is not this round's file — it joins the controls row
+    // before Fullscreen, where the old minus-glyph mini button sat. The
+    // separate PiP button that used to sit to its left is gone; its
+    // rect-in-rect glyph moves onto this button (the dash read as window
+    // minimise). PiP itself stays on the I key.
+    this.miniBtn = el("button", { id: "p-mini", class: "pbtn", type: "button", title: "Mini player", "aria-label": "Mini player", html: MINI_SVG(18) });
+    $("p-full").before(this.miniBtn);
     // Mini bar: the only chrome the floating card keeps. Built here for the
     // same reason — index.html is not this round's file.
     this.miniPlayBtn = el("button", { id: "p-mini-play", class: "pbtn", type: "button", title: "Play/Pause (Space)", "aria-label": "Play or pause", html: icon("play", 17), onclick: () => this._toggle() });
@@ -744,7 +748,6 @@ export class Player {
     $("p-subs").onclick = () => this._toggleSubtitles();
     $("p-cast").onclick = () => this._onCastButton();
     $("p-dl").onclick = () => this._downloadCurrent();
-    this.pipBtn.onclick = () => this._togglePip();
     this.miniBtn.onclick = () => this.enterMini();
 
     // A paused frame keeps its chrome: the controls are the only way back to
@@ -3017,14 +3020,12 @@ export class Player {
     // The picture left the page; a seekbar clone has nothing to preview.
     if (on) { this._destroySeekPreview(); this._siteSbPause(); }
     else { this._siteSbSchedule(0); this._spSchedulePrewarm(); this._sbSchedule(); }
-    this.pipBtn?.classList.toggle("on", on);
-    this.pipBtn?.setAttribute("aria-pressed", String(on));
-    if (this.pipBtn) this.pipBtn.title = on ? "Exit picture-in-picture (I)" : "Picture-in-picture (I)";
   }
 
-  /* Picture-in-picture (round 15, AniStation's behaviour): the OS window
-     floats over any app while the episode keeps playing here. WebKitGTK may
-     not offer it — then the button says so instead of failing silently. */
+  /* Picture-in-picture (round 15, AniStation's behaviour; button removed
+     round 35, I key kept): the OS window floats over any app while the
+     episode keeps playing here. WebKitGTK may not offer it — then the
+     toast says so instead of failing silently. */
   async _togglePip() {
     const v = this.video;
     try {
