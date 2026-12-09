@@ -1224,23 +1224,24 @@ button, input, select { font: inherit; color: inherit; }
 /* Close sits mid-bar here, not at a pill edge — plain round hover. */
 .player-top .win-btn.close:hover { border-radius: 6px; }
 
-/* The way out of the player. A soft glass chip rather than a bare circle: it
-   reads as a control resting on the picture, not a shadow over it. Slimmed
-   for the 40px title bar (round 8). */
+/* The way out of the player. Round 34: fully transparent like the
+   top-right CC/Cast/gear cluster (round 17) — no glass chip, no ring:
+   the chevron sits directly on the picture with only its drop-shadow,
+   and hover/active are the same faint .pbtn washes as the cluster.
+   Same 30px hit area as before. */
 .p-back {
-  width: 30px; height: 30px; flex: 0 0 auto; border-radius: 6px; cursor: pointer;
+  width: 30px; height: 30px; flex: 0 0 auto; border-radius: 50%; cursor: pointer;
   display: grid; place-items: center; padding: 0;
-  color: var(--text-strong);
-  background: rgba(12, 10, 14, 0.52);
-  border: 1px solid var(--ov-3);
-  backdrop-filter: blur(12px) saturate(1.15);
-  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease),
-    transform var(--fast) var(--ease);
+  color: #fff;
+  background: transparent;
+  border: none;
+  transition: background var(--fast) var(--ease), transform var(--fast) var(--ease);
 }
-.p-back:hover { background: rgba(38, 34, 42, 0.86); border-color: var(--ov-4); }
-.p-back:active { transform: scale(0.94); }
-/* Lucide-style chevrons sit visually left of centre inside their box. */
-.p-back svg { margin-right: 2px; }
+.p-back:hover { background: var(--ov-2); }
+.p-back:active { background: var(--ov-4); transform: scale(0.94); }
+/* Lucide-style chevrons sit visually left of centre inside their box.
+   The shadow is the cluster's, so the glyph reads on bright video. */
+.p-back svg { margin-right: 2px; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.55)); }
 
 .player-title {
   min-width: 0; display: flex; flex-direction: column; gap: 0;
@@ -1272,21 +1273,25 @@ button, input, select { font: inherit; color: inherit; }
 .pbtn:active { background: var(--ov-4); }
 .pbtn:disabled { opacity: 0.3; cursor: default; background: none; }
 .pbtn.on { color: var(--accent-soft); }
-/* The play control is the anchor of the row, so it keeps its disc — but in
-   the player's glass language (round 9), not a solid white disc: translucent
-   dark glass + hairline ring + white glyph, the same glass as the .p-back
-   chip. The dark glass dims the picture behind it, so the white glyph reads
-   on bright and dark frames alike. Still 30px — deliberately smaller than
-   the rest of the 36px row. */
+/* Round 34: the CC toggle does not turn accent-red when subtitles are
+   on. Its state is the glyph itself (CC_SVG in player.js, copied from
+   Himitsu Android): on = filled white rect with a dark glyph, off =
+   white outline. This rule only keeps the shared .pbtn.on accent off
+   it. (PiP/Cast keep the accent .pbtn.on above.) */
+#p-subs.on { color: #fff; }
+/* Round 34: the play/pause control is fully transparent like the rest
+   of the row and the top-right cluster — no disc, no ring, no glass.
+   The glyph carries the bottom bar's drop-shadow (see .controls .pbtn
+   svg below) and hover/active are the shared .pbtn washes. Still 30px
+   — deliberately smaller than the rest of the 36px row, same hit area
+   and position as the old disc. */
 #p-play {
   width: 30px; height: 30px; color: #FFFFFF;
-  background: rgba(12, 10, 14, 0.55);
-  border: 1px solid rgba(255, 255, 255, 0.28);
-  backdrop-filter: blur(12px) saturate(1.15);
-  -webkit-backdrop-filter: blur(12px) saturate(1.15);
+  background: transparent;
+  border: none;
 }
-#p-play:hover { background: rgba(38, 34, 42, 0.72); border-color: rgba(255, 255, 255, 0.4); }
-#p-play:active { background: rgba(12, 10, 14, 0.72); }
+#p-play:hover { background: var(--ov-2); }
+#p-play:active { background: var(--ov-4); }
 
 /* A round hit area is wider than the glyph inside it, so the first and last
    control would sit inset from the times on the row above. Pulling the two end

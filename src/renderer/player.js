@@ -24,6 +24,13 @@ const PREFS_KEY = "anifam.player.prefs";
    that the picture gets out of the way quickly. */
 const IDLE_MS = 1800;
 
+/* Round 34: how long a `waiting` (seek decode, brief stall) may last
+   before the loading spinner paints. Seeks into already-buffered video
+   still decode from the segment keyframe, so the spinner used to flash
+   on every nudge; under this grace it never appears, over it a real
+   stall still gets its spinner. */
+const SPINNER_GRACE_MS = 400;
+
 /* Sizes are in viewport height rather than percent: the player fills the window,
    so a cue keeps the same presence in a 720p window and on a 4K monitor. */
 const SUB_SIZES = [
@@ -74,6 +81,21 @@ const PIP_SVG = (size) =>
   `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" ` +
   `stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
   `<rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="12" width="8" height="5" rx="1" fill="currentColor" stroke="none"/></svg>`;
+
+/* Round 34: the CC toggle's filled/outline pair, copied from Himitsu
+   Android's latest player (himitsu-push ccSvg/toggleRectSvg): one
+   bounding box in both states so toggling never jumps size. On =
+   filled white rect with a dark CC glyph; off = white outline with a
+   white glyph. No underline, no accent colour. Himitsu renders it at
+   23px beside a 21px gear; AniFam's cluster gear is 18px, so the
+   same proportion lands at 20px here. */
+const CC_SVG = (on) =>
+  `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" aria-hidden="true">` +
+  `<rect x="2.5" y="5" width="19" height="14" rx="3" ` +
+  `fill="${on ? "#fff" : "none"}" stroke="#fff" stroke-width="1.9"/>` +
+  `<path d="M10.2 10.2a2.3 2.3 0 1 0 0 3.6M17.2 10.2a2.3 2.3 0 1 0 0 3.6" ` +
+  `fill="none" stroke="${on ? "#111" : "#fff"}" ` +
+  `stroke-width="1.7" stroke-linecap="round"/></svg>`;
 
 /* The same keys `_key` answers to, listed in the sheet so they can be found
    without hunting for them. */
@@ -594,7 +616,7 @@ export class Player {
     this.muteBtn.innerHTML = icon("volume", 18);
     $("p-dl").innerHTML = icon("download", 18);
     $("p-settings").innerHTML = icon("gear", 18);
-    $("p-subs").innerHTML = icon("subtitles", 18);
+    $("p-subs").innerHTML = CC_SVG(false);
     $("p-full").innerHTML = icon("fullscreen", 18);
     // PiP + mini buttons (round 15): created here because index.html is not
     // this round's file — they join the controls row before Fullscreen.
@@ -742,12 +764,22 @@ export class Player {
       this._wake(true);
       this._ambientSync();
     });
-    v.addEventListener("waiting", () => this.spinner.classList.add("on"));
+    // Round 34: a seek fires `waiting` immediately even when the target
+    // is already buffered — the element still has to decode from the
+    // segment keyframe to the seek point, and on a downloaded (best
+    // rendition) episode that measured 0.7-1.2s in the VM harness with
+    // 33s buffered ahead and zero segment requests. Painting the
+    // spinner on the first `waiting` made every ±5/10s nudge read as
+    // "buffering/loading". The spinner now waits out a short grace
+    // period: a seek or stall that recovers inside it never shows one,
+    // a real stall still does. Initial load is unaffected — open()
+    // shows the spinner directly.
+    v.addEventListener("waiting", () => this._spinnerArm());
     v.addEventListener("playing", () => {
-      this.spinner.classList.remove("on");
+      this._spinnerHide();
       this.shell.classList.remove("switching");
     });
-    v.addEventListener("canplay", () => this.spinner.classList.remove("on"));
+    v.addEventListener("canplay", () => this._spinnerHide());
     v.addEventListener("loadedmetadata", () => {
       this.dur.textContent = fmt(v.duration);
       this._paintMarks();
@@ -3153,7 +3185,7 @@ export class Player {
     if (this.miniMode) this._paintMiniTitle();
     // An offline copy is already on disk — there is nothing left to download.
     $("p-dl").hidden = !!ctx.offline;
-    this.spinner.classList.add("on");
+    this._spinnerShow();
     this.video.playbackRate = this.speed;
     this._paintPlay();
     this._paintParty();
@@ -3213,6 +3245,7 @@ export class Player {
     this._ambientSync();
     this._cancelTip();
     this._cancelScrubPaint();
+    this._spinnerHide();
     clearTimeout(this._seekGuard);
     this.pendingSeek = null;
     clearTimeout(this._maxTimer);
@@ -3352,7 +3385,7 @@ export class Player {
         this._spSchedulePrewarm();
         this._sbSchedule();
         this._renderQualityMenu();
-        this.spinner.classList.remove("on");
+        this._spinnerHide();
         v.play().catch(() => this._autoplayBlocked());
         this._prefetchNext();
       });
@@ -3500,6 +3533,7 @@ export class Player {
     const btn = $("p-subs");
     if (!btn) return;
     const on = this.subIndex >= 0;
+    btn.innerHTML = CC_SVG(on);
     btn.classList.toggle("on", on);
     btn.setAttribute("aria-pressed", String(on));
     btn.title = on ? "Subtitles on (C)" : "Subtitles (C)";
@@ -4160,9 +4194,33 @@ export class Player {
     });
   }
 
+  /* Spinner with a grace period (round 34, see SPINNER_GRACE_MS):
+     _spinnerArm is the `waiting` path — paint only if still waiting
+     after the grace; _spinnerShow is immediate (initial load);
+     _spinnerHide cancels any armed paint and clears a shown one. */
+  _spinnerArm() {
+    if (this.spinner.classList.contains("on") || this._spinnerTimer) return;
+    this._spinnerTimer = setTimeout(() => {
+      this._spinnerTimer = null;
+      this.spinner.classList.add("on");
+    }, SPINNER_GRACE_MS);
+  }
+
+  _spinnerShow() {
+    clearTimeout(this._spinnerTimer);
+    this._spinnerTimer = null;
+    this.spinner.classList.add("on");
+  }
+
+  _spinnerHide() {
+    clearTimeout(this._spinnerTimer);
+    this._spinnerTimer = null;
+    this.spinner.classList.remove("on");
+  }
+
   _error(msg) {
     if (this.root.hidden) return; // closed already — nothing to report on
-    this.spinner.classList.remove("on");
+    this._spinnerHide();
     this.shell.classList.remove("switching");
     this._toast(msg, 6000);
   }

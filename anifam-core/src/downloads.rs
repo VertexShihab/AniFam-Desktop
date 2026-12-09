@@ -1646,6 +1646,59 @@ pub fn downloads_root(app_data_dir: &Path) -> PathBuf {
     app_data_dir.join("downloads")
 }
 
+/// Outcome of parsing a `Range` header against a file length.
+enum RangeResult {
+    /// Inclusive byte slice to serve with a 206.
+    Slice(u64, u64),
+    /// Well-formed but starts past EOF: 416.
+    Unsatisfiable,
+    /// Absent/malformed/multi-range: serve the full body (200), the
+    /// pre-round-34 behaviour for every request.
+    Ignore,
+}
+
+/// Parse a single-range `Range: bytes=...` header (`start-end`,
+/// `start-`, `-suffix`), clamping the end to the file. Anything more
+/// exotic is ignored rather than guessed at.
+fn parse_range(header: &str, len: u64) -> RangeResult {
+    let Some(spec) = header.trim().strip_prefix("bytes=") else {
+        return RangeResult::Ignore;
+    };
+    if spec.contains(',') || len == 0 {
+        return RangeResult::Ignore;
+    }
+    let Some((start_s, end_s)) = spec.split_once('-') else {
+        return RangeResult::Ignore;
+    };
+    let (start_s, end_s) = (start_s.trim(), end_s.trim());
+    if start_s.is_empty() {
+        // Suffix range: the last N bytes.
+        let Ok(n) = end_s.parse::<u64>() else {
+            return RangeResult::Ignore;
+        };
+        if n == 0 {
+            return RangeResult::Ignore;
+        }
+        return RangeResult::Slice(len.saturating_sub(n), len - 1);
+    }
+    let Ok(start) = start_s.parse::<u64>() else {
+        return RangeResult::Ignore;
+    };
+    if start >= len {
+        return RangeResult::Unsatisfiable;
+    }
+    if end_s.is_empty() {
+        return RangeResult::Slice(start, len - 1);
+    }
+    let Ok(end) = end_s.parse::<u64>() else {
+        return RangeResult::Ignore;
+    };
+    if end < start {
+        return RangeResult::Ignore;
+    }
+    RangeResult::Slice(start, end.min(len - 1))
+}
+
 fn handle_file_connection(mut stream: TcpStream, base: PathBuf) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(60)));
@@ -1657,7 +1710,14 @@ fn handle_file_connection(mut stream: TcpStream, base: PathBuf) {
     if reader.read_line(&mut request_line).is_err() || request_line.is_empty() {
         return;
     }
-    // Consume the remaining request headers (one reused line buffer).
+    // Consume the remaining request headers (one reused line buffer),
+    // keeping Range: the player's storyboard capture asks for the first
+    // bytes of a segment only (partial-fragment loader), and answering
+    // with the whole segment made it transmux megabytes per anchor and
+    // blow its byte budget after a couple of anchors on downloaded
+    // episodes (round 34). Online CDNs honour Range; this server now
+    // does too.
+    let mut range: Option<String> = None;
     let mut line = String::new();
     loop {
         line.clear();
@@ -1667,6 +1727,11 @@ fn handle_file_connection(mut stream: TcpStream, base: PathBuf) {
         }
         if line.trim_end().is_empty() {
             break;
+        }
+        if let Some((k, v)) = line.split_once(':') {
+            if k.trim().eq_ignore_ascii_case("range") {
+                range = Some(v.trim().to_string());
+            }
         }
     }
     drop(reader);
@@ -1709,14 +1774,64 @@ fn handle_file_connection(mut stream: TcpStream, base: PathBuf) {
     });
     match opened {
         Ok((mut file, len)) => {
-            let headers = [
-                ("Content-Type", mime_for(&full)),
-                ("Cache-Control", "no-store"),
-                ("Access-Control-Allow-Origin", "*"),
-            ];
-            crate::proxy::write_response_head(&mut stream, 200, "OK", &headers, len);
-            let _ = std::io::copy(&mut file, &mut stream);
-            let _ = stream.flush();
+            use std::io::{Read, Seek, SeekFrom};
+            // A satisfiable single Range gets a 206 with exactly those
+            // bytes; anything else (absent, malformed, multi-range)
+            // keeps the old full-body 200, and a start past EOF is a
+            // 416 so range clients fail fast instead of re-reading the
+            // whole segment.
+            match range.as_deref().map(|r| parse_range(r, len)) {
+                Some(RangeResult::Slice(start, end)) => {
+                    let count = end - start + 1;
+                    let content_range = format!("bytes {start}-{end}/{len}");
+                    let headers = [
+                        ("Content-Type", mime_for(&full)),
+                        ("Cache-Control", "no-store"),
+                        ("Access-Control-Allow-Origin", "*"),
+                        ("Accept-Ranges", "bytes"),
+                        ("Content-Range", content_range.as_str()),
+                    ];
+                    crate::proxy::write_response_head(
+                        &mut stream,
+                        206,
+                        "Partial Content",
+                        &headers,
+                        count,
+                    );
+                    if file.seek(SeekFrom::Start(start)).is_ok() {
+                        let _ = std::io::copy(&mut file.take(count), &mut stream);
+                    }
+                    let _ = stream.flush();
+                }
+                Some(RangeResult::Unsatisfiable) => {
+                    let content_range = format!("bytes */{len}");
+                    let headers = [
+                        ("Cache-Control", "no-store"),
+                        ("Access-Control-Allow-Origin", "*"),
+                        ("Accept-Ranges", "bytes"),
+                        ("Content-Range", content_range.as_str()),
+                    ];
+                    crate::proxy::write_response_head(
+                        &mut stream,
+                        416,
+                        "Range Not Satisfiable",
+                        &headers,
+                        0,
+                    );
+                    let _ = stream.flush();
+                }
+                _ => {
+                    let headers = [
+                        ("Content-Type", mime_for(&full)),
+                        ("Cache-Control", "no-store"),
+                        ("Access-Control-Allow-Origin", "*"),
+                        ("Accept-Ranges", "bytes"),
+                    ];
+                    crate::proxy::write_response_head(&mut stream, 200, "OK", &headers, len);
+                    let _ = std::io::copy(&mut file, &mut stream);
+                    let _ = stream.flush();
+                }
+            }
         }
         Err(_) => {
             crate::proxy::write_response_head(&mut stream, 404, "Not Found", &[], 0);
@@ -1760,7 +1875,9 @@ fn raw_path_decode(raw_target: &str) -> Option<String> {
 /// process lifetime. Serves `root` only: same MIME map as `downloads.js`,
 /// `Content-Length`, `Cache-Control: no-store`,
 /// `Access-Control-Allow-Origin: *`, traversal guard (403), missing file
-/// (404), bad URL (400).
+/// (404), bad URL (400). Single `Range` requests get a 206 slice
+/// (round 34, for the storyboard partial-fragment loader); a start
+/// past EOF gets 416.
 pub fn start_server(root: PathBuf) -> std::io::Result<u16> {
     let listener = TcpListener::bind("127.0.0.1:0")?;
     let port = listener.local_addr()?.port();
@@ -2425,6 +2542,88 @@ mod tests {
             .send()
             .unwrap();
         assert_eq!(res.status().as_u16(), 403);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn file_server_honours_single_range() {
+        // Round 34: the storyboard partial-fragment loader asks for
+        // bytes=0-<cap> of a segment; before this the server ignored
+        // Range and sent the whole segment every time.
+        let root = temp_root("server-range");
+        let ep = root.join("ep1");
+        fs::create_dir_all(&ep).unwrap();
+        fs::write(ep.join("seg_00000.ts"), b"0123456789").unwrap();
+        let port = start_server(root.clone()).unwrap();
+        let client = reqwest::blocking::Client::new();
+        let url = format!("http://127.0.0.1:{port}/ep1/seg_00000.ts");
+
+        let res = client.get(&url).header("Range", "bytes=0-3").send().unwrap();
+        assert_eq!(res.status().as_u16(), 206);
+        assert_eq!(
+            res.headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes 0-3/10")
+        );
+        assert_eq!(
+            res.headers()
+                .get("accept-ranges")
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
+        assert_eq!(res.bytes().unwrap().as_ref(), b"0123");
+
+        // Open-ended, suffix, and end clamped past EOF.
+        let res = client.get(&url).header("Range", "bytes=7-").send().unwrap();
+        assert_eq!(res.status().as_u16(), 206);
+        assert_eq!(res.bytes().unwrap().as_ref(), b"789");
+        let res = client.get(&url).header("Range", "bytes=-2").send().unwrap();
+        assert_eq!(res.status().as_u16(), 206);
+        assert_eq!(res.bytes().unwrap().as_ref(), b"89");
+        let res = client
+            .get(&url)
+            .header("Range", "bytes=8-999")
+            .send()
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 206);
+        assert_eq!(
+            res.headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes 8-9/10")
+        );
+        assert_eq!(res.bytes().unwrap().as_ref(), b"89");
+
+        // Start past EOF: 416, no body. Malformed/multi-range: the old
+        // full-body 200, never a guess.
+        let res = client
+            .get(&url)
+            .header("Range", "bytes=10-20")
+            .send()
+            .unwrap();
+        assert_eq!(res.status().as_u16(), 416);
+        assert_eq!(
+            res.headers()
+                .get("content-range")
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes */10")
+        );
+        for bad in ["bytes=0-1,4-5", "items=0-3", "bytes=abc-def", "bytes=5-2"] {
+            let res = client.get(&url).header("Range", bad).send().unwrap();
+            assert_eq!(res.status().as_u16(), 200, "range {bad}");
+            assert_eq!(res.bytes().unwrap().as_ref(), b"0123456789", "range {bad}");
+        }
+        // No Range at all: unchanged full body, now advertising ranges.
+        let res = client.get(&url).send().unwrap();
+        assert_eq!(res.status().as_u16(), 200);
+        assert_eq!(
+            res.headers()
+                .get("accept-ranges")
+                .and_then(|v| v.to_str().ok()),
+            Some("bytes")
+        );
+        assert_eq!(res.bytes().unwrap().as_ref(), b"0123456789");
         let _ = fs::remove_dir_all(&root);
     }
 
