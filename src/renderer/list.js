@@ -245,7 +245,11 @@ export async function listView(view, params) {
     const meta = Array.isArray(resp) ? {} : resp?.meta || resp || {};
     if (reset) clear(grid);
     if (reset && !got.length) grid.append(empty("Nothing here with these filters."));
-    got.forEach((it) => grid.append(card(it)));
+    // One connected append for the page of cards, not one live append
+    // per card (same pattern as the episode list).
+    const frag = document.createDocumentFragment();
+    for (const it of got) frag.append(card(it));
+    grid.append(frag);
     shown += got.length;
     hasMore = !!meta.has_more;
 

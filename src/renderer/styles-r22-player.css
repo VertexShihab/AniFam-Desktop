@@ -258,3 +258,43 @@ body.reduce-motion .p-ambient { transition: none; }
 .pm-volnorm .pm-field .pm-chips,
 .pm-ambient-row .pm-chips { flex-basis: clamp(102px, calc(var(--pm-u) * 17), 124px); }
 .pm-helper { font-size: clamp(10px, calc(var(--pm-u) * 1.62), 11px); }
+
+/* ------------------- Round 39: slim settings sheet -------------------
+   Concept structure in the sheet's existing language (same card, tracks
+   and white selected pills): Speed spans the sheet with its label
+   above, Audio and Quality share a row, Subtitles carries its language
+   select beside the Off/On toggle, and Subtitle style collapses like
+   Keyboard shortcuts. Aspect, volume normalization, ambient glow and
+   thumbnail preview left the sheet (button/A key; app Settings). */
+.pm-field-stack { flex-direction: column; align-items: stretch; gap: calc(var(--pm-u) * 0.7); }
+.pm-field-stack .pm-field-label { flex: none; }
+.pm-field-stack .pm-chips { flex: none; }
+.pm-duo { display: grid; grid-template-columns: 0.82fr 1.18fr; gap: calc(var(--pm-u) * 1.4); }
+.pm-duo .pm-field { margin-bottom: calc(var(--pm-u) * 0.42); min-width: 0; }
+
+.pm-subs-row { margin-top: calc(var(--pm-u) * 0.6); }
+.pm-subs-row .pm-field-label { flex: 1 1 auto; }
+.pm-subs-row .pm-subs-toggle { flex: 0 0 clamp(84px, calc(var(--pm-u) * 13.5), 98px); display: flex; }
+.pm-subs-note { margin-top: calc(var(--pm-u) * 0.6); }
+
+.pm-lang { position: relative; flex: 0 1 clamp(96px, calc(var(--pm-u) * 16), 118px); min-width: 0; }
+.pm-lang-btn {
+  display: flex; align-items: center; gap: 6px; width: 100%;
+  padding: max(5.5px, calc(var(--pm-u) * 0.85)) calc(var(--pm-u) * 1.4);
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--r-sm);
+  color: var(--text); cursor: pointer; font: inherit;
+  font-size: clamp(10px, calc(var(--pm-u) * 1.72), 11.5px); font-weight: 700;
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.pm-lang-btn:hover, .pm-lang-btn.on { background: var(--ov-2); color: var(--text-strong); }
+.pm-lang-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.pm-lang-chev { display: flex; flex: none; color: var(--muted); transition: transform var(--slow) var(--ease); }
+.pm-lang-btn.on .pm-lang-chev { transform: rotate(180deg); }
+.pm-lang-menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 3;
+  width: max(100%, 150px); margin-top: 0;
+  background: var(--card); box-shadow: var(--shadow-lg);
+}
+.pm-lang-menu[hidden] { display: none; }
+
+.pm-substyle-body { margin-top: calc(var(--pm-u) * 1.1); animation: fadein 160ms var(--ease); }

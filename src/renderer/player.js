@@ -128,7 +128,7 @@ const KEYS_GUIDE = () =>
       ["← →", "Back · forward 10s"],
       ["↑ ↓", "Volume"],
       ["M", "Mute"],
-      ["A", "Aspect ratio"],
+      ["A / Shift+A", "Aspect ratio — or the aspect button in the controls"],
       ["+ −", "Speed up · down"],
       ["C", "Subtitles"],
       ["G / H", "Subtitle delay −/+ 50ms"],
@@ -452,6 +452,11 @@ export class Player {
     this.pipOn = false;
     this.menuFocus = "speed";
     this.keysOpen = false;
+    // Round 39: Subtitle style is a collapsible section like Keyboard
+    // shortcuts; expanded by default (the concept), remembered for the
+    // session on this instance.
+    this.subStyleOpen = true;
+    this.langOpen = false;
     // Round 15: Chromecast. `castDevices` is the last scan's result,
     // `castScanning` is true while a scan is running, `castActive` is the
     // name of the TV currently playing this episode (null when local),
@@ -650,7 +655,8 @@ export class Player {
     // minimise). PiP itself stays on the I key.
     this.miniBtn = el("button", { id: "p-mini", class: "pbtn", type: "button", title: "Mini player", "aria-label": "Mini player", html: MINI_SVG(18) });
     // Aspect button (round 36): one click cycles one RVX mode and toasts
-    // its name — settings never opens (the sheet keeps its Aspect row).
+    // its name — settings never opens. Round 39 removed the sheet's
+    // Aspect row; this button and A / Shift+A are the way in now.
     // Sits left of Mini, the Himitsu/VertexTV order (aspect, mini,
     // fullscreen); created here like the mini button, index.html stays
     // untouched. _paintAspect keeps title/aria naming the live mode.
@@ -1373,6 +1379,24 @@ export class Player {
      so the canvas may be tainted; readback is wrapped and a taint falls
      back to the poster's colour (accent.js sampling, read-only) rather
      than risking playback by adding crossorigin to the element. */
+
+  /* Round 39: volume normalization, ambient glow and thumbnail preview
+     moved from this sheet to app Settings > Playback, writing the same
+     prefs keys. The player instance outlives a settings visit, so open()
+     re-reads those three and applies any change made there. VolNorm
+     only flips the flag (the graph still builds on the first gesture,
+     exactly like a remembered "on"); turning it off bypasses at once. */
+  _syncMovedPrefs() {
+    const p = prefs();
+    if ((p.ambient === true) !== this.ambient) this._setAmbient(p.ambient === true);
+    const vn = p.volNorm === true;
+    if (vn !== this.volNorm) {
+      this.volNorm = vn;
+      if (!vn) this._routeAudio();
+    }
+    const sp = p.seekPreview !== false;
+    if (sp !== this.seekPreview) this._setSeekPreview(sp);
+  }
 
   _setAmbient(on) {
     this.ambient = !!on;
@@ -3187,6 +3211,7 @@ export class Player {
       // rather than sitting there frozen until the new stream paints over it.
       this.shell.classList.add("switching");
     }
+    this._syncMovedPrefs();
     this._gen++;
     const gen = this._gen;
     // The outgoing source's URL is stale from here until _loadSource
@@ -3916,10 +3941,6 @@ export class Player {
       this._chip(`${s}`, this.speed === s, () => this._setSpeed(s))
     );
 
-    const aspectChips = ASPECTS.map(([key, text]) =>
-      this._chip(text, this.aspect === key, () => this._setAspect(key))
-    );
-
     const trackChips = this._tracks.map((t) =>
       this._chip(t === "dub" ? "Dub" : "Sub", this.ctx?.track === t, () => this._reloadTrack(t))
     );
@@ -3956,66 +3977,107 @@ export class Player {
       this._chip("On", subsOn, () => this._selectSubtitle(this.subOnIndex), !hasSubs),
     ];
 
-    // Every language the API offers, in a capped scroll box: twenty rows of
-    // chips pushed the rest of the sheet off the screen.
-    const subList = el(
-      "div",
-      { class: "pm-list" },
-      hasSubs
-        ? this.subTracks.map((t, i) =>
-            el(
-              "button",
-              { class: "pm-row" + (this.subIndex === i ? " on" : ""), onclick: () => this._selectSubtitle(i) },
-              el("span", { class: "pm-row-name" }, t.el.label || `Track ${i + 1}`),
-              el("span", { class: "pm-row-check", html: icon("check", 14) })
-            )
-          )
-        : el("div", { class: "pm-empty" }, this.ctx?.epId ? "Loading subtitle tracks…" : "This episode has no subtitles.")
-    );
+    /* Round 39 slim sheet (user-confirmed concept, existing colours and
+       pill language): Aspect left the sheet (aspect button + A /
+       Shift+A remain), volume normalization / ambient glow / thumbnail
+       preview moved to app Settings > Playback (same prefs keys, synced
+       in open()), Audio and Quality share one row, and the subtitle
+       language is a select beside the Off/On toggle instead of a
+       standing list. Subtitles off hides the select and the whole
+       Subtitle style section. */
+    const stackField = (label, chips) => {
+      const f = this._field(label, chips);
+      f.classList.add("pm-field-stack");
+      return f;
+    };
+    const audioField = this._tracks.length > 1 ? stackField("Audio", trackChips) : null;
+    const qualityField = this.levels?.length ? stackField("Quality", qualityChips) : null;
+    const duoRow =
+      audioField && qualityField
+        ? el("div", { class: "pm-duo" }, audioField, qualityField)
+        : audioField || qualityField;
 
-    // Round 22 item 17: below the Subtitles row, with its helper line.
-    const volNormRow = el(
-      "div",
-      { class: "pm-volnorm" },
-      this._field("Volume normalization", [
-        this._chip("Off", !this.volNorm, () => this._setVolNorm(false)),
-        this._chip("On", this.volNorm, () => this._setVolNorm(true)),
-      ]),
-      el("div", { class: "pm-helper" }, "Keeps loud and quiet scenes at the same level")
-    );
-    // Round 22 item 10: ambient glow toggle.
-    const ambientRow = this._field("Ambient glow", [
-      this._chip("Off", !this.ambient, () => this._setAmbient(false)),
-      this._chip("On", this.ambient, () => this._setAmbient(true)),
-    ]);
-    ambientRow.classList.add("pm-ambient-row");
-    // Round 31: seekbar thumbnail preview toggle (default on).
-    const seekPreviewRow = this._field("Thumbnail preview", [
-      this._chip("Off", !this.seekPreview, () => this._setSeekPreview(false)),
-      this._chip("On", this.seekPreview, () => this._setSeekPreview(true)),
-    ]);
-    seekPreviewRow.classList.add("pm-seekpreview-row");
+    // Language select: a button naming the current track, opening the
+    // same capped row list the sheet always had. A native <select>
+    // loses its list in this window (settings.js learned that first),
+    // so the menu is drawn here and closes on pick or re-click.
+    let langSelect = null;
+    if (subsOn && hasSubs) {
+      const current = this.subTracks[this.subIndex];
+      const menu = el(
+        "div",
+        { class: "pm-list pm-lang-menu", role: "listbox" },
+        this.subTracks.map((t, i) =>
+          el(
+            "button",
+            {
+              class: "pm-row" + (this.subIndex === i ? " on" : ""),
+              type: "button",
+              role: "option",
+              "aria-selected": String(this.subIndex === i),
+              onclick: () => {
+                this.langOpen = false;
+                this._selectSubtitle(i);
+              },
+            },
+            el("span", { class: "pm-row-name" }, t.el.label || `Track ${i + 1}`),
+            el("span", { class: "pm-row-check", html: icon("check", 14) })
+          )
+        )
+      );
+      menu.hidden = !this.langOpen;
+      langSelect = el(
+        "div",
+        { class: "pm-lang" },
+        el(
+          "button",
+          {
+            class: "pm-lang-btn" + (this.langOpen ? " on" : ""),
+            type: "button",
+            "aria-haspopup": "listbox",
+            "aria-expanded": String(this.langOpen),
+            title: "Subtitle language",
+            onclick: () => {
+              this.langOpen = !this.langOpen;
+              pick();
+            },
+          },
+          el("span", { class: "pm-lang-name" }, current?.el.label || `Track ${this.subIndex + 1}`),
+          el("span", { class: "pm-lang-chev", html: icon("chevronDown", 14) })
+        ),
+        menu
+      );
+    } else {
+      this.langOpen = false;
+    }
+    const subsRow =
+      this.subTracks.length || this.ctx?.epId
+        ? el(
+            "div",
+            { class: "pm-field pm-subs-row", "data-group": "subs" },
+            el("span", { class: "pm-field-label" }, "Subtitles"),
+            el("div", { class: "pm-chips pm-subs-toggle" }, subToggle),
+            langSelect
+          )
+        : null;
+    const subsNote =
+      !hasSubs && this.ctx?.epId
+        ? el("div", { class: "pm-empty pm-subs-note" }, "Loading subtitle tracks…")
+        : null;
 
     // `append()` would stringify the nulls away as "null", so the groups are
     // assembled as a list and filtered before they reach the DOM.
     const groups = [
-      // One row per setting. Headers over single-line rows said the same thing
-      // twice and pushed the sheet past the window.
       this._group(
         "play",
         null,
-        this._field("Speed", speedChips, "speed"),
-        this._field("Aspect", aspectChips, "aspect"),
-        this._tracks.length > 1 ? this._field("Audio", trackChips) : null,
-        this.levels?.length ? this._field("Quality", qualityChips) : null,
+        stackField("Speed", speedChips),
+        duoRow,
         this.sources.length > 1 ? this._field("Server", serverChips) : null,
-        this.subTracks.length || this.ctx?.epId ? this._field("Subtitles", subToggle, "subs") : null,
-        subsOn && hasSubs ? subList : null,
-        volNormRow,
-        ambientRow,
-        seekPreviewRow
+        subsRow,
+        subsNote
       ),
-      hasSubs ? this._subStyleGroup() : null,
+      subsOn && hasSubs ? this._subStyleGroup() : null,
       this._showCastGroup() ? this._castGroup() : null,
       this._group("keys", null, this._keysToggle(), this.keysOpen ? KEYS_GUIDE() : null),
     ].filter(Boolean);
@@ -4092,14 +4154,37 @@ export class Player {
     ]);
     delayRow.classList.add("pm-field-delay");
 
+    // Round 39: collapsible like Keyboard shortcuts — the toggle is
+    // the section header, the five rows live behind it.
+    const toggle = el(
+      "button",
+      {
+        class: "pm-more" + (this.subStyleOpen ? " on" : ""),
+        type: "button",
+        "aria-expanded": String(this.subStyleOpen),
+        onclick: () => {
+          this.subStyleOpen = !this.subStyleOpen;
+          this._paintMenu();
+        },
+      },
+      el("span", {}, "Subtitle style"),
+      el("span", { class: "pm-more-ico", html: icon("chevronDown", 16) })
+    );
     return this._group(
       "substyle",
-      "Subtitle style",
-      field("Size", SUB_SIZES, "size"),
-      field("Colour", SUB_COLORS, "color"),
-      field("Outline", SUB_EDGES, "edge"),
-      field("Backdrop", SUB_BGS, "bg"),
-      delayRow
+      null,
+      toggle,
+      this.subStyleOpen
+        ? el(
+            "div",
+            { class: "pm-substyle-body" },
+            field("Size", SUB_SIZES, "size"),
+            field("Colour", SUB_COLORS, "color"),
+            field("Outline", SUB_EDGES, "edge"),
+            field("Backdrop", SUB_BGS, "bg"),
+            delayRow
+          )
+        : null
     );
   }
 

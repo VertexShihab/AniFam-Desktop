@@ -693,6 +693,10 @@
   background: var(--bg);
 }
 .pick {
+  /* Round 38: a season picker can hold 1000+ rows in a 5-row window;
+     offscreen rows skip layout/paint (fixed 38px height, exact). */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 38px;
   position: relative; flex: none;
   display: flex; align-items: center; gap: 11px; height: 38px; padding: 0 10px;
   border-radius: var(--r-sm); cursor: pointer;
@@ -768,6 +772,19 @@
 }
 
 .dl-list { display: flex; flex-direction: column; gap: 10px; padding: 4px var(--gutter) 30px; }
+/* Round 38: download rows/tiles get the same offscreen skip as history
+   and episode rows. Heights are uniform (88px thumb drives the tile
+   and progress card content box; the episode row's title+meta is
+   ~40px), so the intrinsic estimates are exact and the scrollbar
+   never jumps. */
+.dl-card, .dl-anime {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 88px;
+}
+.dl-ep {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 42px;
+}
 .dl-card {
   display: flex; gap: 16px; align-items: center;
   background: var(--bg-2); border: 1px solid var(--line); border-radius: var(--r); padding: 12px;

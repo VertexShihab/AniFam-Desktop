@@ -57,6 +57,13 @@ export function allProgress() {
   return read(PKEY, {});
 }
 
+/** Read-only view of the progress map for callers that never mutate it
+    (history, stats, the detail Play target): the shared snapshot,
+    instead of a fresh parse of the whole map on every visit. */
+export function progressSnapshot() {
+  return snapshot(PKEY, {});
+}
+
 export function getProgress(episodeId) {
   return snapshot(PKEY, {})[String(episodeId)] || null;
 }
@@ -198,6 +205,17 @@ export function getSeenCounts() {
 export function markEpisodesSeen(animeId, counts) {
   const db = snapshot(EKEY, {});
   write(EKEY, { ...db, [String(animeId)]: { ...counts, seenAt: Date.now() } });
+}
+
+/** Batch form for acknowledgeEpisodes: one write for the whole list,
+    instead of re-stringifying the growing map once per anime. */
+export function markEpisodesSeenMany(countsById) {
+  const db = { ...snapshot(EKEY, {}) };
+  const seenAt = Date.now();
+  for (const [animeId, counts] of countsById) {
+    db[String(animeId)] = { ...counts, seenAt };
+  }
+  write(EKEY, db);
 }
 
 export function clearSeenCounts() {

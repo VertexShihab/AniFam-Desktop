@@ -604,6 +604,17 @@ button, input, select { font: inherit; color: inherit; }
 }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 16px; padding: 4px var(--gutter) 40px; }
+/* Round 38: poster grids accumulate (Load more, a 120-title My List,
+   search results) — offscreen cards skip layout/paint until scrolled
+   near, like .cw-row/.eprow already do. Card height is uniform for a
+   given column width (2:3 poster, reserved two-line title, one meta
+   line), and `auto` remembers the real height once rendered, so the
+   estimate only has to be close. Shelves (.row-items/.rank-row) are
+   short and horizontal; they keep rendering whole. */
+.grid .card, .fw-grid .card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 330px;
+}
 /* A message dropped into a poster grid spans the row; in one column it stacks
    its own words into a poster-wide strip. */
 .grid > .empty { grid-column: 1 / -1; }

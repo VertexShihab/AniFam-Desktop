@@ -137,7 +137,7 @@ export async function checkNewEpisodes(items) {
  *  the user has now looked at the list. Call after painting the dots, so
  *  this visit still shows them. */
 export function acknowledgeEpisodes(now) {
-  for (const [id, counts] of now) store.markEpisodesSeen(id, counts);
+  store.markEpisodesSeenMany(now);
 }
 
 /** Boot check: how many list anime have new episodes, without marking

@@ -1,17 +1,8 @@
 import * as api from "./api.js";
 import * as auth from "./auth.js";
 import * as library from "./library.js";
-import { animeView, stepEpisode as stepAnimeEpisode } from "./anime.js";
 import { card, rankedRow, row } from "./cards.js";
-import { communityView, stopCommunity } from "./community.js";
 import { continueView } from "./continue.js";
-import {
-  downloadedQueueData,
-  downloadsView,
-  openDownloadOptions,
-  teardown as stopDownloads,
-  withOfflineSource,
-} from "./downloads.js";
 import { downloadedSeries, findDownloaded, stepDownloadedQueue } from "./queue-logic.js";
 import {
   clear,
@@ -33,17 +24,31 @@ import {
 import { icon, winGlyph } from "./icons.js";
 import { listView } from "./list.js";
 import { openSignIn, requireSignIn } from "./modal.js";
-import { Player, prefetchHls } from "./player.js";
 import { initMediaKeys } from "./mediakeys.js";
 import { initGamepad } from "./gamepad.js";
-import { statsSection } from "./stats.js";
-import { profileView } from "./profile.js";
-import { settingsView } from "./settings.js";
 import * as store from "./store.js";
 import { setTheme, resolvedTheme, onThemeChange } from "./theme.js";
 import { applyAnimeAccent, applyDefaultTint, reapplyStoredTint } from "./accent.js";
-import { currentAnime, clearAnimeAccent } from "./anime.js";
 import { paintAppVersion, autoCheckForUpdates } from "./updater.js";
+
+/* Round 38: the heavy route/player modules load on first use, not at
+   boot. Together player+anime+downloads(+comments/watchparty)+
+   community+profile+settings+stats are over half the renderer's JS;
+   parsing them all before the first home paint taxed every cold
+   start for pages the user may not open. The core flows (player,
+   anime, downloads) are prefetched in idle time after boot so the
+   first click is still warm; the rest load on their route. Each
+   loader caches its module, so teardown hooks and the detail page's
+   current-anime state stay reachable exactly as with static imports. */
+let playerMod = null;
+let animeMod = null;
+let downloadsMod = null;
+let communityMod = null;
+const loadPlayer = async () => (playerMod ??= await import("./player.js"));
+const loadAnime = async () => (animeMod ??= await import("./anime.js"));
+const loadDownloads = async () => (downloadsMod ??= await import("./downloads.js"));
+const loadCommunity = async () => (communityMod ??= await import("./community.js"));
+const currentAnime = () => animeMod?.currentAnime() || null;
 
 const view = document.getElementById("view");
 const suggestBox = document.getElementById("suggest");
@@ -301,6 +306,14 @@ function arriveHeaderFor(st, container) {
   return found;
 }
 
+/* Round 38: only the first screenful of a group can be seen arriving —
+   the stagger index already caps at 14, so item 25 and item 778 of a
+   history list animate identically, off screen. Tagging every row of
+   an 800-row list cost a style recalc + animation + cleanup timer per
+   row for nothing visible; cap each group at a generous screenful
+   (a full 22-card shelf still cascades whole). */
+const ARRIVE_MAX_ITEMS = 24;
+
 /* Collect the cascade groups currently in #view: one per container
    (header index 0, items after it), plus the loose standalone blocks
    in document order. A container still holding skeleton/loader
@@ -312,14 +325,30 @@ function collectArriveGroups(st) {
   for (const container of containers) {
     const kind = container.matches(ARRIVE_CARD_CONTAINERS) ? "card" : "row";
     const header = arriveHeaderFor(st, container);
-    const kids = [...container.children].filter(
-      (k) => !k.classList.contains("sk") && !k.classList.contains("loader") && !k.querySelector(".sk")
-    );
-    const pending = kids.length === 0 || kids.length < container.children.length;
     const items = [];
     if (header) items.push({ node: header, kind: "row", index: 0 });
-    kids.forEach((node, i) => items.push({ node, kind, index: i + (header ? 1 : 0) }));
-    groups.push({ anchor: header || container, container, items, pending, hasItems: kids.length > 0 });
+    let realKids = 0;
+    let skeletonKids = 0;
+    for (const k of container.children) {
+      // A skeleton child is either marked itself or is a skeleton
+      // wrapper (a .grid/.eps of .sk rows appended into the real
+      // container); real cards/rows never match a container class,
+      // so the deep check only runs for those wrappers.
+      const isSkeleton =
+        k.classList.contains("sk") ||
+        k.classList.contains("loader") ||
+        (k.matches(ARRIVE_CONTAINERS) && k.querySelector(".sk"));
+      if (isSkeleton) {
+        skeletonKids++;
+        continue;
+      }
+      if (items.length < ARRIVE_MAX_ITEMS) {
+        items.push({ node: k, kind, index: realKids + (header ? 1 : 0) });
+      }
+      realKids++;
+    }
+    const pending = realKids === 0 || skeletonKids > 0;
+    groups.push({ anchor: header || container, container, items, pending, hasItems: realKids > 0 });
   }
   // Loose blocks: walk the page's structure; wrappers that contain a
   // group or a claimed header are recursed into, everything else that
@@ -517,7 +546,7 @@ async function downloadHero(a) {
   try {
     const resp = await api.getEpisodes(a.id);
     const eps = resp?.data || [];
-    if (eps.length) return openDownloadOptions(eps[0], a);
+    if (eps.length) return (await loadDownloads()).openDownloadOptions(eps[0], a);
   } catch {
     /* fall through to the detail page */
   }
@@ -623,7 +652,7 @@ function heroCarousel(items) {
     // playing track's cover. The player overlay sits over home and the hero
     // keeps rotating behind it, so its paint must not steal the playing
     // anime's tint — the close restores the hero slide (see restorePageTint).
-    if (player.root.hidden) applyAnimeAccent(a);
+    if (!player || player.root.hidden) applyAnimeAccent(a);
     dots.forEach((d, i) => d.classList.toggle("on", i === index));
     warm(index + 1);
     warm(index - 1);
@@ -782,39 +811,52 @@ async function homeView() {
 
 /* ------------------------------ player ------------------------------ */
 
-const player = new Player({
-  onClose: () => {
-    mediaKeys.clear();
-    restorePageTint();
-  },
-  onOpen: (ctx) => mediaKeys.update(ctx),
-  onNext: () => stepEpisode(1),
-  onPrev: () => stepEpisode(-1),
-  onEnded: () => onEpisodeEnded(),
-});
-
-// Round 22 item 13: OS media keys / media session. Stepping goes through
-// the same stepEpisode as the Next button and the N key.
-const mediaKeys = initMediaKeys(player, {
-  onNext: () => stepEpisode(1),
-  onPrev: () => stepEpisode(-1),
-});
+/* Round 38: built on first play (or idle prefetch), not at boot — see
+   the lazy-module note at the top. Every path that touches `player`
+   either goes through ensurePlayer() or only runs while an episode
+   is playing, when the player necessarily exists. */
+let player = null;
+let mediaKeys = null;
+let playerReady = null;
+function ensurePlayer() {
+  if (player) return Promise.resolve(player);
+  playerReady ??= loadPlayer().then((mod) => {
+    player = new mod.Player({
+      onClose: () => {
+        mediaKeys?.clear();
+        restorePageTint();
+      },
+      onOpen: (ctx) => mediaKeys?.update(ctx),
+      onNext: () => stepEpisode(1),
+      onPrev: () => stepEpisode(-1),
+      onEnded: () => onEpisodeEnded(),
+    });
+    // Round 22 item 13: OS media keys / media session. Stepping goes
+    // through the same stepEpisode as the Next button and the N key.
+    mediaKeys = initMediaKeys(player, {
+      onNext: () => stepEpisode(1),
+      onPrev: () => stepEpisode(-1),
+    });
+    return player;
+  });
+  return playerReady;
+}
 
 /* Round 22 item 19: gamepad navigation. Browsing focus/A/B live in
    gamepad.js; the player actions are the same ones the keys and buttons
    take. The poll loop only runs while a controller is connected. */
 initGamepad({
-  isPlayerOpen: () => player.isOpen,
-  isMini: () => player.isMini,
-  playerToggle: () => player.togglePlayback(),
-  playerSeek: (sec) => player.nudge(sec),
-  playerVolume: (delta) => player.volumeBy(delta),
+  isPlayerOpen: () => !!player?.isOpen,
+  isMini: () => !!player?.isMini,
+  playerToggle: () => player?.togglePlayback(),
+  playerSeek: (sec) => player?.nudge(sec),
+  playerVolume: (delta) => player?.volumeBy(delta),
   playerNext: () => stepEpisode(1),
   playerPrev: () => stepEpisode(-1),
-  playerFullscreen: () => player.toggleFullscreen(),
-  playerClose: () => player.close(),
-  playerSubs: () => player.toggleSubtitles(),
-  playerSettings: () => player.openSettings(),
+  playerFullscreen: () => player?.toggleFullscreen(),
+  playerClose: () => player?.close(),
+  playerSubs: () => player?.toggleSubtitles(),
+  playerSettings: () => player?.openSettings(),
   goBack: () => history.back(),
 });
 
@@ -853,11 +895,15 @@ let activeCtx = null;
 // Series auto-next has rolled through since the last manual open/step.
 let crossVisited = new Set();
 
-function openPlayerFor(ctx, { viaStep = false } = {}) {
+async function openPlayerFor(ctx, { viaStep = false } = {}) {
   if (!viaStep) crossVisited = new Set();
   activeCtx = ctx;
-  player.serverIndex = 0;
-  player.open(ctx);
+  const p = await ensurePlayer();
+  // A newer manual open may have taken over while the player module
+  // loaded; the stale open must not paint over it.
+  if (activeCtx !== ctx) return;
+  p.serverIndex = 0;
+  p.open(ctx);
   // The theme follows the playing anime's poster, like ytm-rs follows the
   // playing track's cover.
   if (ctx?.poster) applyAnimeAccent({ poster: ctx.poster, title: ctx.animeTitle });
@@ -878,7 +924,7 @@ function restorePageTint() {
 
 function playOffline(entry, opts) {
   const track = entry.track || "sub";
-  openPlayerFor(
+  return openPlayerFor(
     {
       offline: entry.offline,
       animeId: entry.animeId,
@@ -909,7 +955,7 @@ function offlineStep(entry, port, ctx) {
   const cross = sameAnime(entry.animeId, ctx.animeId) ? null : entry.animeTitle;
   return {
     kind: "offline",
-    entry: withOfflineSource(entry, port),
+    entry: downloadsMod.withOfflineSource(entry, port),
     cross,
     label: cross
       ? `${entry.animeTitle} · ${epLabel(entry.epNumber, entry.epTitle)}`
@@ -960,7 +1006,7 @@ async function resolveStep(delta, { auto = false } = {}) {
   const ctx = activeCtx;
   if (!ctx) return { kind: "none", message: null };
   const track = ctx.track || "sub";
-  const { port, queue } = await downloadedQueueData(track);
+  const { port, queue } = await (await loadDownloads()).downloadedQueueData(track);
   const queueNext = stepDownloadedQueue(queue, ctx, delta);
   const sameSeriesDl =
     queueNext && sameAnime(queueNext.animeId, ctx.animeId) ? queueNext : null;
@@ -968,9 +1014,9 @@ async function resolveStep(delta, { auto = false } = {}) {
   // The neighbouring episode of this series, when already known. The
   // detail list only counts when it is THIS anime's page — stepping a
   // download of another show must not read a stale page's episodes.
-  let known = player.sibling(delta);
+  let known = player?.sibling(delta);
   if (!known && sameAnime(currentAnime()?.id, ctx.animeId)) {
-    known = stepAnimeEpisode(delta, ctx);
+    known = animeMod?.stepEpisode(delta, ctx);
   }
   // An exact downloaded neighbour needs no network at all.
   if (
@@ -1121,9 +1167,9 @@ async function crossSeriesStep(delta, { auto, ctx, port, queue, queueNext, known
   };
 }
 
-function playResolvedStep(desc, { auto = false, fromCtx } = {}) {
+async function playResolvedStep(desc, { auto = false, fromCtx } = {}) {
   if (!desc || desc.kind === "none") {
-    if (desc?.message && player.ctx) player.notify(desc.message);
+    if (desc?.message && player?.ctx) player.notify(desc.message);
     return;
   }
   const toAnimeId = desc.kind === "offline" ? desc.entry.animeId : desc.ctx.animeId;
@@ -1139,9 +1185,9 @@ function playResolvedStep(desc, { auto = false, fromCtx } = {}) {
       );
     }
   }
-  if (desc.kind === "offline") playOffline(desc.entry, { viaStep: true });
-  else openPlayerFor(desc.ctx, { viaStep: true });
-  if (desc.cross) player.notify(`Next series: ${desc.cross}`);
+  if (desc.kind === "offline") await playOffline(desc.entry, { viaStep: true });
+  else await openPlayerFor(desc.ctx, { viaStep: true });
+  if (desc.cross) player?.notify(`Next series: ${desc.cross}`);
 }
 
 /* Steps run one at a time: resolution is async now (download library,
@@ -1157,10 +1203,10 @@ function stepEpisode(delta, opts = {}) {
       // The user opened something else by hand while this resolved:
       // their choice wins, the stale step is dropped.
       if (activeCtx !== fromCtx) return;
-      playResolvedStep(desc, { auto: opts.auto, fromCtx });
+      await playResolvedStep(desc, { auto: opts.auto, fromCtx });
     })
     .catch(() => {
-      if (player.ctx) player.notify("Could not load the next episode.");
+      if (player?.ctx) player.notify("Could not load the next episode.");
     });
   return stepChain;
 }
@@ -1329,9 +1375,9 @@ async function myListView() {
    resumes it; a finished episode starts over from the beginning, because
    the player only seeks back into an episode left unfinished. */
 
-function historyView() {
+async function historyView(gen) {
   clear(view);
-  const rows = Object.entries(store.allProgress())
+  const rows = Object.entries(store.progressSnapshot())
     .map(([id, v]) => ({ episodeId: Number(id), ...v }))
     .filter((e) => e.duration > 0 && e.animeId)
     .sort((a, b) => (b.ts || 0) - (a.ts || 0));
@@ -1341,7 +1387,8 @@ function historyView() {
   // Round 22 item 5: watch stats above the history list, computed from
   // the same stored progress. Built once per visit; the empty-history
   // state below already explains itself, so no stats block then.
-  const stats = rows.length ? statsSection() : null;
+  const stats = rows.length ? (await import("./stats.js")).statsSection() : null;
+  if (gen != null && !isNavCurrent(gen)) return;
 
   function paint() {
     clear(view);
@@ -1402,13 +1449,6 @@ function historyView() {
           track: entry.track,
         });
       const remove = histRemoveTemplate().cloneNode(true);
-      remove.onclick = (e) => {
-        e.stopPropagation();
-        store.clearProgress(entry.episodeId);
-        rows.splice(rows.indexOf(entry), 1);
-        paint();
-        toast("Removed from history");
-      };
       const rowEl = el(
         "div",
         {
@@ -1440,6 +1480,24 @@ function historyView() {
         done ? el("span", { class: "hist-done" }, "Watched") : null,
         remove
       );
+      remove.onclick = (e) => {
+        e.stopPropagation();
+        store.clearProgress(entry.episodeId);
+        rows.splice(rows.indexOf(entry), 1);
+        // Round 38: drop just this row. The old paint() rebuilt every
+        // row (800 of them) to remove one; the stats block above was
+        // built once and reused by paint() anyway, so nothing else on
+        // screen changes except the count. The last row falls back to
+        // paint() for the empty state.
+        if (!rows.length) {
+          paint();
+        } else {
+          rowEl.remove();
+          const count = wrap.querySelector(".cw-count");
+          if (count) count.textContent = `${rows.length} episode${rows.length === 1 ? "" : "s"}`;
+        }
+        toast("Removed from history");
+      };
       frag.append(rowEl);
     }
     list.append(frag);
@@ -1548,8 +1606,8 @@ async function runRoute(gen) {
   const params = new URLSearchParams(query);
 
   // The chat poller and download listeners belong to their views alone.
-  if (parts[0] !== "community") stopCommunity();
-  if (parts[0] !== "downloads") stopDownloads();
+  if (parts[0] !== "community") communityMod?.stopCommunity();
+  if (parts[0] !== "downloads") downloadsMod?.teardown();
   closePopovers();
 
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === hash));
@@ -1582,17 +1640,40 @@ async function runRoute(gen) {
   try {
     if (!parts.length) return await homeView();
     if (parts[0] === "continue") return await continueView(view, { play: openPlayerFor });
-    if (parts[0] === "history") return historyView();
+    if (parts[0] === "history") return await historyView(gen);
     if (parts[0] === "genres") return await genresView();
     if (parts[0] === "list") return await listView(view, params);
     if (parts[0] === "browse") return await listView(view, params);
-    if (parts[0] === "community") return await communityView(view);
-    if (parts[0] === "profile") return await profileView(view);
-    if (parts[0] === "settings") return await settingsView(view);
+    // Lazy routes: if the import outlived this navigation, the stale
+    // route must not call the view at all (it would paint over the
+    // page the user actually went to).
+    if (parts[0] === "community") {
+      const mod = await loadCommunity();
+      if (isNavCurrent(gen)) return await mod.communityView(view);
+      return;
+    }
+    if (parts[0] === "profile") {
+      const mod = await import("./profile.js");
+      if (isNavCurrent(gen)) return await mod.profileView(view);
+      return;
+    }
+    if (parts[0] === "settings") {
+      const mod = await import("./settings.js");
+      if (isNavCurrent(gen)) return await mod.settingsView(view);
+      return;
+    }
     if (parts[0] === "mylist") return await myListView();
-    if (parts[0] === "downloads") return await downloadsView(view, { play: playOffline, animeId: parts[1] });
+    if (parts[0] === "downloads") {
+      const mod = await loadDownloads();
+      if (isNavCurrent(gen)) return await mod.downloadsView(view, { play: playOffline, animeId: parts[1] });
+      return;
+    }
     if (parts[0] === "anime") {
-      await animeView(view, parts[1], { openPlayer: openPlayerFor });
+      const anime = await loadAnime();
+      // The import may have outlived this navigation; animeView takes
+      // its own nav token, so a stale route must not call it at all.
+      if (!isNavCurrent(gen)) return;
+      await anime.animeView(view, parts[1], { openPlayer: openPlayerFor });
       if (!isNavCurrent(gen)) return;
       // animeView already applied the accent; re-apply in case the theme
       // flipped while the page was loading.
@@ -1601,8 +1682,9 @@ async function runRoute(gen) {
       // The detail page is where Play lives: warm the 624 KB hls.js
       // fetch+parse in idle time so the first open() does not pay it.
       // Fire-and-forget and idempotent (player.js); no visual change.
-      if (window.requestIdleCallback) requestIdleCallback(() => prefetchHls(), { timeout: 3000 });
-      else setTimeout(prefetchHls, 1000);
+      const warmHls = () => loadPlayer().then((m) => m.prefetchHls()).catch(() => {});
+      if (window.requestIdleCallback) requestIdleCallback(warmHls, { timeout: 3000 });
+      else setTimeout(warmHls, 1000);
       return;
     }
     if (parts[0] === "search") return await searchView(params.get("q") || "");
@@ -1852,7 +1934,26 @@ route();
 // Round 15 item 5: badge the My List icon with new-episode counts once at
 // boot, in the background — it never blocks the first paint, and it marks
 // nothing seen. The counts are only acknowledged when My List is opened.
-library.newEpisodeCount().then((grown) => paintListBadge(grown.length)).catch(() => {});
+// Round 38: for a guest this is one anime fetch per list item (120 items
+// = 120 IPC round trips), which used to compete with the home load for
+// the same backend and main thread. The badge is furniture, not content:
+// run the check in idle time, after the first page has painted.
+const bootBadgeCheck = () =>
+  library.newEpisodeCount().then((grown) => paintListBadge(grown.length)).catch(() => {});
+if (window.requestIdleCallback) requestIdleCallback(bootBadgeCheck, { timeout: 5000 });
+else setTimeout(bootBadgeCheck, 2000);
+
+// Round 38: warm the lazy core modules in idle time, one per idle
+// slice, so the first detail/player/downloads open does not pay the
+// parse the cold start saved. Profile/settings/community/stats stay
+// on-demand — small, and not every session opens them.
+const idlePrefetch = (fn) => {
+  if (window.requestIdleCallback) requestIdleCallback(fn, { timeout: 8000 });
+  else setTimeout(fn, 3000);
+};
+idlePrefetch(() => loadAnime().catch(() => {}));
+idlePrefetch(() => loadDownloads().catch(() => {}));
+idlePrefetch(() => ensurePlayer().catch(() => {}));
 
 /* ------------------------- glass shell wiring ------------------------- */
 /* Sidefix: the sidebar is a fixed narrow icon-only rail (~68px) — no

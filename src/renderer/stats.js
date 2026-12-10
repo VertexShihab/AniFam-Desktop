@@ -328,7 +328,7 @@ function genresBlock(stats) {
  * stored progress and list itself, returns a <section> the caller appends.
  */
 export function statsSection() {
-  const stats = computeStats(store.allProgress(), store.getList());
+  const stats = computeStats(store.progressSnapshot(), store.getList());
   const section = el("section", { class: "st-section", "aria-label": "Watch stats" });
 
   section.append(

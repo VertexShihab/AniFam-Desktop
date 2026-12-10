@@ -140,7 +140,8 @@ function settingsCard(user) {
       { class: "pf-selectrow" },
       el("span", { class: "pf-sw-text" }, el("b", {}, "Preferred audio"), el("em", {}, "Which track the player opens with.")),
       wrap
-    )
+    ),
+    ...playerPrefRows()
   );
 }
 
@@ -157,6 +158,52 @@ function switchRow(checked, onChange, label, hint) {
     el("span", { class: "track" }),
     el("span", { class: "pf-sw-text" }, el("b", {}, label), el("em", {}, hint))
   );
+}
+
+/* Round 39: volume normalization, ambient glow and thumbnail preview
+   moved here from the player's settings sheet. They are device
+   preferences, not account settings, so they read and write the exact
+   prefs object the player uses (anifam.player.prefs) and show for
+   guests too; the player re-reads them on open(), so a change here
+   applies to the next episode played. */
+const PLAYER_PREFS_KEY = "anifam.player.prefs";
+
+function playerPrefs() {
+  try {
+    return JSON.parse(localStorage.getItem(PLAYER_PREFS_KEY)) || {};
+  } catch {
+    return {};
+  }
+}
+
+function savePlayerPref(key, value) {
+  try {
+    localStorage.setItem(PLAYER_PREFS_KEY, JSON.stringify({ ...playerPrefs(), [key]: value }));
+  } catch { /* a full quota is not worth interrupting settings for */ }
+}
+
+function playerPrefRows() {
+  const prefs = playerPrefs();
+  return [
+    switchRow(
+      prefs.volNorm === true,
+      (on) => savePlayerPref("volNorm", on),
+      "Volume normalization",
+      "Keeps loud and quiet scenes at the same level."
+    ),
+    switchRow(
+      prefs.ambient === true,
+      (on) => savePlayerPref("ambient", on),
+      "Ambient glow",
+      "Washes the edges of the picture in the colour of the scene."
+    ),
+    switchRow(
+      prefs.seekPreview !== false,
+      (on) => savePlayerPref("seekPreview", on),
+      "Thumbnail preview",
+      "Shows a frame preview while you hover or drag on the seekbar."
+    ),
+  ];
 }
 
 /* ------------------------------- appearance ------------------------------- */
@@ -462,7 +509,8 @@ export async function settingsView(view) {
                   { class: "pf-note" },
                   "Sign in to change playback settings — your audio and autoplay choices travel with your account."
                 ),
-                el("button", { class: "btn primary", onclick: () => openSignIn() }, "Sign in")
+                el("button", { class: "btn primary", onclick: () => openSignIn() }, "Sign in"),
+                ...playerPrefRows()
               ),
           appearanceCard(),
           backupCard(),

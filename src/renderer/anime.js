@@ -253,7 +253,7 @@ function playTarget(animeId) {
   if (!first) return { ep: null, track: undefined, label: "Play" };
 
   const byEp = new Map();
-  for (const [id, prog] of Object.entries(store.allProgress())) {
+  for (const [id, prog] of Object.entries(store.progressSnapshot())) {
     if (prog && prog.animeId === animeId) byEp.set(String(id), prog);
   }
   const progOf = (ep) => byEp.get(String(ep.id)) || null;

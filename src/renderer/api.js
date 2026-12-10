@@ -202,7 +202,16 @@ async function request(path, opts) {
         localStorage.setItem("anifam.base", m);
       }
       noteReachable(true);
-      if (cacheKey) cacheWrite(cacheKey, data);
+      // Round 38: the cache write stringifies the whole payload (the
+      // home response is the big one) and writes it to localStorage —
+      // work the page render should not wait behind. Defer it to idle;
+      // the cache only exists for a later offline visit, so landing a
+      // beat after the paint changes nothing the user can see.
+      if (cacheKey) {
+        const write = () => cacheWrite(cacheKey, data);
+        if (window.requestIdleCallback) requestIdleCallback(write, { timeout: 3000 });
+        else setTimeout(write, 0);
+      }
       return data;
     } catch (e) {
       lastErr = e;

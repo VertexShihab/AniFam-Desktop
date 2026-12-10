@@ -197,7 +197,9 @@ async function postsTab(container) {
     if (reset) clear(list);
     const items = resp?.data || [];
     if (reset && !items.length) list.append(empty("No posts yet."));
-    items.forEach((p) => list.append(postCard(p, openPost)));
+    const frag = document.createDocumentFragment();
+    for (const p of items) frag.append(postCard(p, openPost));
+    list.append(frag);
     more.hidden = !resp?.meta?.has_more;
   }
 
@@ -247,14 +249,25 @@ async function chatTab(container) {
   container.append(el("div", { class: "chat-shell" }, status, list, el("div", { class: "chat-composer" }, input, send)));
 
   function append(items, replace) {
+    // Round 38: the 8s poll used to end with scrollTop = scrollHeight
+    // unconditionally — a forced layout of the whole chat list every
+    // poll, and a snap to the bottom even when nothing arrived and
+    // the user had scrolled up to read. Only follow the tail when
+    // new messages actually landed and the user was already there
+    // (first load always lands at the bottom, as before).
+    const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
     if (replace) clear(list);
+    let added = 0;
+    const frag = document.createDocumentFragment();
     for (const m of items) {
       if (m.id <= lastId && !replace) continue;
-      list.append(messageNode(m));
+      frag.append(messageNode(m));
       lastId = Math.max(lastId, m.id);
+      added++;
     }
+    if (added) list.append(frag);
     if (replace && !items.length) list.append(empty("No messages yet. Say hello."));
-    list.scrollTop = list.scrollHeight;
+    if (replace || (added && nearBottom)) list.scrollTop = list.scrollHeight;
   }
 
   async function load(first) {
