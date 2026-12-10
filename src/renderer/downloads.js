@@ -3,6 +3,7 @@ import * as auth from "./auth.js";
 import { clear, el, empty, img, skeletonRows, toast } from "./dom.js";
 import { icon } from "./icons.js";
 import { closeModal, openModal, openSignIn } from "./modal.js";
+import { sortDownloadedQueue } from "./queue-logic.js";
 
 const QUALITY = 1080;
 const QUALITIES = [1080, 720, 480, 360];
@@ -771,6 +772,23 @@ async function markAlreadySaved() {
 }
 
 /* ----------------------------------- view ---------------------------------- */
+
+/**
+ * Round 37: the downloaded-episode queue for the player's Next/Previous,
+ * resolved from the local download library — never the online details
+ * page (which may not be loaded, or may name a different series).
+ * Returns { port, queue } with queue in Downloads-page order across
+ * series (see queue-logic.js); empty when the backend is unavailable.
+ */
+export async function downloadedQueueData(trackPref) {
+  const { port, entries } = await fetchEntries().catch(() => ({ port: 0, entries: [] }));
+  return { port, queue: port ? sortDownloadedQueue(entries, trackPref) : [] };
+}
+
+/** A downloaded entry ready for playOffline (loopback source attached). */
+export function withOfflineSource(entry, port) {
+  return { ...entry, offline: offlineSource(entry, port) };
+}
 
 function offlineSource(entry, port) {
   const base = `http://127.0.0.1:${port}/${entry.id}/`;

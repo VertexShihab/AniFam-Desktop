@@ -1,11 +1,18 @@
 import * as api from "./api.js";
 import * as auth from "./auth.js";
 import * as library from "./library.js";
-import { animeView, playEpisode as playAnimeEpisode, stepEpisode as stepAnimeEpisode } from "./anime.js";
+import { animeView, stepEpisode as stepAnimeEpisode } from "./anime.js";
 import { card, rankedRow, row } from "./cards.js";
 import { communityView, stopCommunity } from "./community.js";
 import { continueView } from "./continue.js";
-import { downloadsView, openDownloadOptions, teardown as stopDownloads } from "./downloads.js";
+import {
+  downloadedQueueData,
+  downloadsView,
+  openDownloadOptions,
+  teardown as stopDownloads,
+  withOfflineSource,
+} from "./downloads.js";
+import { downloadedSeries, findDownloaded, stepDownloadedQueue } from "./queue-logic.js";
 import {
   clear,
   el,
@@ -811,42 +818,43 @@ initGamepad({
   goBack: () => history.back(),
 });
 
-/* Round 22 item 3: what ending an episode means. The auto_next setting
-   (signed-in, settings page) is finally consumed: explicitly off means
-   stay on the ended frame; guest/unknown keeps the old behaviour of
-   rolling on — but now through the 5-second countdown, and only when a
-   next episode actually exists. The peek mirrors stepEpisode's own
-   lookup exactly (play-response sibling first, then the detail page's
-   episode list — stepAnimeEpisode is a pure lookup, no side effects),
-   so the countdown can never promise an episode that is not there. */
-function peekNextEpisode() {
-  const sib = player.sibling(1);
-  if (sib) return sib.ep;
-  return stepAnimeEpisode(1, activeCtx)?.ep || null;
-}
-
-function onEpisodeEnded() {
-  if (auth.getUser()?.settings?.auto_next === false) {
-    player.notify("Auto next is off.");
-    return;
-  }
-  const next = peekNextEpisode();
-  if (!next) {
-    // No next episode: the old behaviour, "This is the last episode."
-    stepEpisode(1);
-    return;
-  }
-  const no = next.number ?? "";
-  const named = next.title && next.title !== `Episode ${no}` && next.title !== String(no);
-  player.showAutoNextCountdown(
-    `Episode ${no}${named ? " · " + next.title : ""}`,
-    () => stepEpisode(1)
-  );
-}
+/* Round 37: Next/Previous + auto-next resolution.
+   Before this round, stepping from a downloaded episode was dead unless
+   the show's detail page happened to be loaded: player.sibling() names
+   neighbours only from an online play response (null offline), and the
+   detail-page episode list is empty when playback started from
+   Downloads — so Next on a downloaded episode toasted "This is the
+   last episode." even with the next episode sitting on disk.
+   Resolution order for one step (delta = +1 Next / -1 Previous):
+   1. The neighbouring episode of the same series, when it is known
+      (play-response sibling, the detail page's list for THIS anime, or
+      the downloaded queue): downloaded copy plays offline; otherwise
+      it streams when online. When the network is down and it is not
+      downloaded, the step rolls on to (2)/(3) instead of opening a
+      player that can only error, and toasts clearly if nothing else
+      can play.
+   2. The downloaded queue neighbour (Downloads-page series order,
+      episodes ascending): at a series' last/first downloaded episode
+      this is the next/previous downloaded series. A gap in the
+      downloads (ep1 + ep3 on disk, ep2 missing) streams ep2 when
+      online and plays ep3 when offline — never a dead button.
+   3. At a confirmed series boundary (last episode Next / first
+      episode Previous / auto-next at the end): another series starts.
+      Candidate order: downloaded series (queue order), then Continue
+      Watching (its resume episode), then My List (watching/planning/
+      on-hold/rewatching, from episode 1), first playable in that
+      order for either direction. Auto-next never rolls back into a
+      series already rolled through this session (no A->B->A loop);
+      a manual Next/Previous press is deliberate and may. Opening an
+      episode by hand resets that memory.
+   If nothing can play, the current episode stays and a toast says why. */
 
 let activeCtx = null;
+// Series auto-next has rolled through since the last manual open/step.
+let crossVisited = new Set();
 
-function openPlayerFor(ctx) {
+function openPlayerFor(ctx, { viaStep = false } = {}) {
+  if (!viaStep) crossVisited = new Set();
   activeCtx = ctx;
   player.serverIndex = 0;
   player.open(ctx);
@@ -868,49 +876,322 @@ function restorePageTint() {
   applyDefaultTint();
 }
 
-function playOffline(entry) {
+function playOffline(entry, opts) {
   const track = entry.track || "sub";
-  openPlayerFor({
-    offline: entry.offline,
-    animeId: entry.animeId,
-    animeTitle: entry.animeTitle,
-    poster: entry.poster,
-    slug: entry.slug,
-    epId: entry.epId,
-    epNumber: entry.epNumber,
-    epTitle: entry.epTitle,
-    track,
-    tracks: [track],
-  });
+  openPlayerFor(
+    {
+      offline: entry.offline,
+      animeId: entry.animeId,
+      animeTitle: entry.animeTitle,
+      poster: entry.poster,
+      slug: entry.slug,
+      epId: entry.epId,
+      epNumber: entry.epNumber,
+      epTitle: entry.epTitle,
+      track,
+      tracks: [track],
+    },
+    opts
+  );
 }
 
-function stepEpisode(delta) {
-  // The play response names the episodes either side of the one playing, so
-  // stepping works from anywhere in the app — a Continue Watching tile or a
-  // download — not only from the show's own page, whose episode list is the
-  // fallback for when the server named nothing.
-  const sib = player.sibling(delta);
-  if (sib) {
-    const c = activeCtx || {};
-    openPlayerFor({
-      animeId: c.animeId,
-      animeTitle: c.animeTitle,
-      poster: c.poster,
-      slug: c.slug,
-      epId: sib.ep.id,
-      epNumber: sib.ep.number,
-      epTitle: null,
-      track: sib.track,
-      tracks: c.tracks,
+const sameAnime = (a, b) => a != null && b != null && String(a) === String(b);
+
+function epLabel(no, title) {
+  const named = title && title !== `Episode ${no}` && title !== String(no);
+  return `Episode ${no ?? ""}${named ? " · " + title : ""}`;
+}
+
+/* A resolved step: { kind: "offline", entry, cross, label } |
+   { kind: "online", ctx, cross, label } | { kind: "none", message }.
+   `cross` names the other series when the step leaves this one. */
+function offlineStep(entry, port, ctx) {
+  const cross = sameAnime(entry.animeId, ctx.animeId) ? null : entry.animeTitle;
+  return {
+    kind: "offline",
+    entry: withOfflineSource(entry, port),
+    cross,
+    label: cross
+      ? `${entry.animeTitle} · ${epLabel(entry.epNumber, entry.epTitle)}`
+      : epLabel(entry.epNumber, entry.epTitle),
+  };
+}
+
+function onlineStep(ctx, ep, track, cross = null) {
+  return {
+    kind: "online",
+    cross,
+    label: cross
+      ? `${ctx.animeTitle} · ${epLabel(ep.number, ep.title)}`
+      : epLabel(ep.number, ep.title),
+    ctx: {
+      animeId: ctx.animeId,
+      animeTitle: ctx.animeTitle,
+      poster: ctx.poster,
+      slug: ctx.slug,
+      epId: ep.id,
+      epNumber: ep.number,
+      epTitle: ep.title ?? null,
+      track: track || "sub",
+      tracks:
+        ep.has_sub != null || ep.has_dub != null
+          ? [...(ep.has_sub ? ["sub"] : []), ...(ep.has_dub ? ["dub"] : [])]
+          : ctx.tracks,
+    },
+  };
+}
+
+/* The episode list for one anime, plus whether the network actually
+   answered. api.js serves a cached list when every mirror fails but
+   still marks itself offline, so isOffline() after the call is the
+   reachability probe — a cached list can name the next episode while
+   proving it cannot stream right now. */
+async function fetchEpisodeList(animeId) {
+  if (animeId == null) return { list: null, online: !api.isOffline() };
+  try {
+    const resp = await api.getEpisodes(animeId);
+    return { list: resp?.data || [], online: !api.isOffline() };
+  } catch {
+    return { list: null, online: false };
+  }
+}
+
+async function resolveStep(delta, { auto = false } = {}) {
+  const ctx = activeCtx;
+  if (!ctx) return { kind: "none", message: null };
+  const track = ctx.track || "sub";
+  const { port, queue } = await downloadedQueueData(track);
+  const queueNext = stepDownloadedQueue(queue, ctx, delta);
+  const sameSeriesDl =
+    queueNext && sameAnime(queueNext.animeId, ctx.animeId) ? queueNext : null;
+
+  // The neighbouring episode of this series, when already known. The
+  // detail list only counts when it is THIS anime's page — stepping a
+  // download of another show must not read a stale page's episodes.
+  let known = player.sibling(delta);
+  if (!known && sameAnime(currentAnime()?.id, ctx.animeId)) {
+    known = stepAnimeEpisode(delta, ctx);
+  }
+  // An exact downloaded neighbour needs no network at all.
+  if (
+    sameSeriesDl &&
+    Number(sameSeriesDl.epNumber) === Number(ctx.epNumber) + delta &&
+    (!known || String(sameSeriesDl.epId) === String(known.ep.id))
+  ) {
+    return offlineStep(sameSeriesDl, port, ctx);
+  }
+  if (known) {
+    const dl = findDownloaded(queue, known.ep.id, track, !!ctx.offline);
+    if (dl) return offlineStep(dl, port, ctx);
+    if (!ctx.offline) return onlineStep(ctx, known.ep, known.track);
+    // Downloaded episode, undownloaded neighbour: stream it when the
+    // network is really there, else fall through to the queue/ring.
+    const probe = await fetchEpisodeList(ctx.animeId);
+    if (probe.online) return onlineStep(ctx, known.ep, known.track);
+    return crossSeriesStep(delta, { auto, ctx, port, queue, queueNext, knownEp: known.ep });
+  }
+
+  if (sameSeriesDl) {
+    // A gap in the downloads: the exact neighbour may exist online.
+    const { list, online } = await fetchEpisodeList(ctx.animeId);
+    const exact = list?.find((e) => Number(e.number) === Number(ctx.epNumber) + delta);
+    if (exact && online) {
+      const dl = findDownloaded(queue, exact.id, track, !!ctx.offline);
+      return dl ? offlineStep(dl, port, ctx) : onlineStep(ctx, exact, track);
+    }
+    // Offline (or no such episode): the next downloaded one plays.
+    return offlineStep(sameSeriesDl, port, ctx);
+  }
+
+  // No neighbour known and none downloaded in this series: ask the API
+  // whether this series has another episode before calling it finished.
+  const { list, online } = await fetchEpisodeList(ctx.animeId);
+  if (list?.length) {
+    let i = list.findIndex((e) => String(e.id) === String(ctx.epId));
+    if (i < 0) i = list.findIndex((e) => Number(e.number) === Number(ctx.epNumber));
+    const target = i >= 0 ? list[i + delta] : null;
+    if (target) {
+      const dl = findDownloaded(queue, target.id, track, !!ctx.offline);
+      if (dl) return offlineStep(dl, port, ctx);
+      if (online) return onlineStep(ctx, target, track);
+      return crossSeriesStep(delta, { auto, ctx, port, queue, queueNext, knownEp: target });
+    }
+    if (i >= 0) {
+      // Confirmed boundary: first/last episode of the series.
+      return crossSeriesStep(delta, { auto, ctx, port, queue, queueNext, boundary: true });
+    }
+  }
+  // The list could not be read (offline, nothing cached): a downloaded
+  // neighbour in another series still plays; otherwise say so plainly.
+  return crossSeriesStep(delta, { auto, ctx, port, queue, queueNext, boundary: false });
+}
+
+/* Series-boundary step: downloaded queue neighbour first, then the
+   candidate ring (downloaded series, Continue Watching, My List). */
+async function crossSeriesStep(delta, { auto, ctx, port, queue, queueNext, knownEp = null, boundary = true }) {
+  const blocked = (animeId) =>
+    sameAnime(animeId, ctx.animeId) || (auto && crossVisited.has(String(animeId)));
+  if (queueNext && !sameAnime(queueNext.animeId, ctx.animeId) && !blocked(queueNext.animeId)) {
+    return offlineStep(queueNext, port, ctx);
+  }
+
+  const candidates = [];
+  const seen = new Set();
+  const add = (c) => {
+    if (c.animeId == null || seen.has(String(c.animeId))) return;
+    seen.add(String(c.animeId));
+    candidates.push(c);
+  };
+  for (const s of downloadedSeries(queue)) add({ kind: "downloaded", ...s });
+  try {
+    for (const e of await library.continueWatching(30)) {
+      add({
+        kind: "continue",
+        animeId: e.animeId,
+        title: e.animeTitle,
+        poster: e.poster,
+        slug: e.slug,
+        ep: { id: e.epId, number: e.epNumber, title: e.epTitle },
+        track: e.track,
+      });
+    }
+  } catch {
+    /* Continue Watching unavailable: My List may still answer */
+  }
+  try {
+    const { items } = await library.loadList(1);
+    for (const it of items || []) {
+      if (it.status === "completed" || it.status === "dropped") continue;
+      add({ kind: "mylist", animeId: it.id, title: it.title, poster: it.poster, slug: it.slug });
+    }
+  } catch {
+    /* offline with no local list: downloaded candidates already tried */
+  }
+
+  // Candidates are priority-ordered (downloaded, Continue Watching,
+  // My List), not a spatial ring: both directions take the first
+  // playable series in that order, so Previous on a first episode
+  // prefers a downloaded series over a My List one just as Next does.
+  const order = candidates;
+
+  for (const c of order) {
+    if (!c || blocked(c.animeId)) continue;
+    if (c.kind === "downloaded") return offlineStep(c.first, port, ctx);
+    if (c.kind === "continue") {
+      const dl = findDownloaded(queue, c.ep.id, c.track || ctx.track, true);
+      if (dl) return offlineStep(dl, port, ctx);
+      if (api.isOffline()) continue;
+      return onlineStep(
+        { animeId: c.animeId, animeTitle: c.title, poster: c.poster, slug: c.slug },
+        c.ep,
+        c.track || ctx.track,
+        c.title
+      );
+    }
+    // My List: start that series at episode 1 (a downloaded copy of it
+    // would already have made the series a downloaded candidate).
+    const { list, online } = await fetchEpisodeList(c.animeId);
+    if (!online || !list?.length) continue;
+    const first = list[0];
+    const dl = findDownloaded(queue, first.id, ctx.track, true);
+    if (dl) return offlineStep(dl, port, ctx);
+    return onlineStep(
+      { animeId: c.animeId, animeTitle: c.title, poster: c.poster, slug: c.slug },
+      first,
+      ctx.track,
+      c.title
+    );
+  }
+
+  if (knownEp) {
+    return {
+      kind: "none",
+      message: `Episode ${knownEp.number} isn't downloaded and you're offline.`,
+    };
+  }
+  return {
+    kind: "none",
+    message: boundary
+      ? delta > 0
+        ? "This is the last episode. No other series to start."
+        : "This is the first episode. No other series to start."
+      : delta > 0
+        ? "No next episode available offline."
+        : "No previous episode available offline.",
+  };
+}
+
+function playResolvedStep(desc, { auto = false, fromCtx } = {}) {
+  if (!desc || desc.kind === "none") {
+    if (desc?.message && player.ctx) player.notify(desc.message);
+    return;
+  }
+  const toAnimeId = desc.kind === "offline" ? desc.entry.animeId : desc.ctx.animeId;
+  if (desc.cross) {
+    // Auto-next accumulates the series it rolled through so it can
+    // never bounce back; a manual cross starts that memory fresh.
+    if (auto) {
+      if (fromCtx?.animeId != null) crossVisited.add(String(fromCtx.animeId));
+      crossVisited.add(String(toAnimeId));
+    } else {
+      crossVisited = new Set(
+        [fromCtx?.animeId, toAnimeId].filter((x) => x != null).map(String)
+      );
+    }
+  }
+  if (desc.kind === "offline") playOffline(desc.entry, { viaStep: true });
+  else openPlayerFor(desc.ctx, { viaStep: true });
+  if (desc.cross) player.notify(`Next series: ${desc.cross}`);
+}
+
+/* Steps run one at a time: resolution is async now (download library,
+   maybe the episode list), and a double press must land two episodes
+   on, not resolve both presses against the same starting episode. */
+let stepChain = Promise.resolve();
+function stepEpisode(delta, opts = {}) {
+  stepChain = stepChain
+    .then(async () => {
+      const fromCtx = activeCtx;
+      if (!fromCtx) return;
+      const desc = opts.resolved || (await resolveStep(delta, opts));
+      // The user opened something else by hand while this resolved:
+      // their choice wins, the stale step is dropped.
+      if (activeCtx !== fromCtx) return;
+      playResolvedStep(desc, { auto: opts.auto, fromCtx });
+    })
+    .catch(() => {
+      if (player.ctx) player.notify("Could not load the next episode.");
     });
+  return stepChain;
+}
+
+/* Round 22 item 3: what ending an episode means. The auto_next setting
+   (signed-in, settings page) is finally consumed: explicitly off means
+   stay on the ended frame; guest/unknown keeps the old behaviour of
+   rolling on — through the 5-second countdown, naming what will play
+   (round 37: including the next series at a series boundary, resolved
+   by the same resolveStep the Next button uses, so the countdown can
+   never promise an episode that is not there). Cancel stays put. */
+async function onEpisodeEnded() {
+  if (auth.getUser()?.settings?.auto_next === false) {
+    player.notify("Auto next is off.");
     return;
   }
-  const next = stepAnimeEpisode(delta, activeCtx);
-  if (next) {
-    playAnimeEpisode(next.ep, next.track);
+  const fromCtx = activeCtx;
+  let desc;
+  try {
+    desc = await resolveStep(1, { auto: true });
+  } catch {
+    desc = { kind: "none", message: "This is the last episode." };
+  }
+  if (activeCtx !== fromCtx || !player.ctx) return;
+  if (desc.kind === "none") {
+    if (desc.message) player.notify(desc.message);
     return;
   }
-  if (player.ctx) player.notify(delta > 0 ? "This is the last episode." : "This is the first episode.");
+  player.showAutoNextCountdown(desc.label, () =>
+    stepEpisode(1, { auto: true, resolved: desc })
+  );
 }
 
 /* ------------------------------ search ------------------------------ */

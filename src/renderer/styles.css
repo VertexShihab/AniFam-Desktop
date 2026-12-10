@@ -1116,10 +1116,19 @@ button, input, select { font: inherit; color: inherit; }
 /* Stepping to another episode: the old frame fades out under the spinner
    instead of sitting frozen until the new stream paints over it. */
 .player-shell.switching #video { opacity: 0; }
-/* An aspect override shrinks the element to the chosen shape and centres it, so
-   the rest of the frame reads as letterbox bars: the picture is stretched to the
-   requested ratio instead of being fitted inside it. */
-#player-root[data-aspect] #video {
+/* RVX aspect modes (round 36, VertexTV Android geometry): Fit Screen /
+   Stretch / Crop fill the shell and differ only in object-fit — contain
+   keeps the whole frame (letterbox), fill may distort, cover (Crop) is
+   the only mode that cuts edges. A preset shrinks the element to the
+   largest box of the chosen shape inside the shell and centres it, so
+   the rest of the frame reads as letterbox bars and the picture is never
+   cut or zoomed: the box can never exceed the player area. flex:none so
+   the shell's flex centring cannot stretch the preset box back out. */
+#player-root[data-aspect] #video { flex: none; }
+#player-root[data-aspect="fit"] #video { width: 100%; height: 100%; object-fit: contain; }
+#player-root[data-aspect="stretch"] #video { width: 100%; height: 100%; object-fit: fill; }
+#player-root[data-aspect="crop"] #video { width: 100%; height: 100%; object-fit: cover; }
+#player-root[data-aspect]:not([data-aspect="fit"]):not([data-aspect="stretch"]):not([data-aspect="crop"]) #video {
   width: min(100cqw, calc(100cqh * var(--ar)));
   height: min(100cqh, calc(100cqw / var(--ar)));
   object-fit: fill;
@@ -1523,6 +1532,10 @@ button, input, select { font: inherit; color: inherit; }
 .pm-field:last-child { margin-bottom: 0; }
 .pm-field-label { flex: 0 0 66px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
 .pm-field .pm-chips { flex: 1; display: flex; flex-wrap: nowrap; }
+/* Round 36: eleven RVX aspect modes cannot share one nowrap row without
+   crushing "Fit Screen" — the Aspect row wraps onto two lines instead. */
+.pm-field[data-group="aspect"] .pm-chips { flex-wrap: wrap; }
+.pm-field[data-group="aspect"] .pm-chip { flex: 1 1 54px; }
 .pm-field .pm-chip { flex: 1 1 0; min-width: 0; padding: 8px 2px; text-align: center; font-size: 11px; font-weight: 700; }
 .pm-chips-swatch { flex: 0 0 auto !important; }
 .pm-chip.pm-swatch { flex: 0 0 28px; height: 24px; display: grid; place-items: center; padding: 0; }

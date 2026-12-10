@@ -61,18 +61,37 @@ const SUB_BGS = [
 ];
 const SUB_STYLE = { size: "m", color: "white", edge: "shadow", bg: "soft" };
 
-/* Auto keeps the picture at whatever shape the stream is. The rest pin it to a
-   fixed frame — the same override VLC's aspect menu applies, which reshapes the
-   picture rather than cropping it, so a 4:3 broadcast can be watched the way it
-   was framed. The third value is the width-to-height number the CSS needs. */
+/* RVX (mpvRx) aspect modes, round 36 — the exact list, labels and order
+   VertexTV Android shipped 2026-12-10 (ASPECT_MODES there): Fit Screen /
+   Stretch / Crop, then the preset ratios. Only Crop may cut the picture;
+   Fit and the presets keep the whole frame inside the player box (the
+   preset box is the largest target-ratio box inside the shell, centred,
+   picture stretched into it — VLC's aspect override), Stretch fills the
+   box and may distort. The third value is the width-to-height number the
+   CSS needs for a preset, null for the three box-filling modes. The old
+   "auto" pref migrates to "fit" (same picture), old preset keys survive. */
 const ASPECTS = [
-  ["auto", "Auto", null],
+  ["fit", "Fit Screen", null],
+  ["stretch", "Stretch", null],
+  ["crop", "Crop", null],
+  ["4:3", "4:3", 4 / 3],
   ["16:9", "16:9", 16 / 9],
   ["16:10", "16:10", 16 / 10],
-  ["4:3", "4:3", 4 / 3],
   ["21:9", "21:9", 21 / 9],
+  ["32:9", "32:9", 32 / 9],
   ["1:1", "1:1", 1],
+  ["2.35:1", "2.35:1", 2.35],
+  ["2.39:1", "2.39:1", 2.39],
 ];
+
+/* Aspect button glyph (round 36): VertexTV Android's mAspect — screen
+   frame with a diagonal resize arrow — on AniFam's 24px grid / 1.75
+   stroke like MINI_SVG below (icons.js has no aspect entry). */
+const ASPECT_SVG = (size) =>
+  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" ` +
+  `stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+  `<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M8.5 15.5 15.5 8.5"/>` +
+  `<path d="M11 8.5h4.5V13"/><path d="M13 15.5H8.5V11"/></svg>`;
 
 /* Mini-player glyph (round 35): the picture-in-picture rect-in-rect the
    removed PiP button used to carry, now on the mini button itself — same
@@ -422,7 +441,11 @@ export class Player {
     this.speed = prefs().speed || 1;
     this.subOnIndex = 0;
     this.subStyle = { ...SUB_STYLE, ...(prefs().subStyle || {}) };
-    this.aspect = prefs().aspect || "auto";
+    // Round 36 migration: "auto" (and anything unknown) becomes Fit
+    // Screen — the same whole-frame picture Auto showed. A saved preset
+    // key is still in ASPECTS and carries over untouched.
+    this.aspect = ASPECTS.some((a) => a[0] === prefs().aspect) ? prefs().aspect : "fit";
+    if (prefs().aspect && prefs().aspect !== this.aspect) savePrefs({ aspect: this.aspect });
     this.party = null;
     this.menuOpen = false;
     this.miniMode = false;
@@ -626,7 +649,13 @@ export class Player {
     // rect-in-rect glyph moves onto this button (the dash read as window
     // minimise). PiP itself stays on the I key.
     this.miniBtn = el("button", { id: "p-mini", class: "pbtn", type: "button", title: "Mini player", "aria-label": "Mini player", html: MINI_SVG(18) });
-    $("p-full").before(this.miniBtn);
+    // Aspect button (round 36): one click cycles one RVX mode and toasts
+    // its name — settings never opens (the sheet keeps its Aspect row).
+    // Sits left of Mini, the Himitsu/VertexTV order (aspect, mini,
+    // fullscreen); created here like the mini button, index.html stays
+    // untouched. _paintAspect keeps title/aria naming the live mode.
+    this.aspectBtn = el("button", { id: "p-aspect", class: "pbtn", type: "button", title: "Aspect ratio (A)", "aria-label": "Aspect ratio", html: ASPECT_SVG(18), onclick: () => this._cycleAspect(1) });
+    $("p-full").before(this.aspectBtn, this.miniBtn);
     // Mini bar: the only chrome the floating card keeps. Built here for the
     // same reason — index.html is not this round's file.
     this.miniPlayBtn = el("button", { id: "p-mini-play", class: "pbtn", type: "button", title: "Play/Pause (Space)", "aria-label": "Play or pause", html: icon("play", 17), onclick: () => this._toggle() });
@@ -2980,18 +3009,21 @@ export class Player {
     if (next !== this.speed) this._setSpeed(next);
   }
 
-  /* Auto leaves the element filling the frame, which is what `object-fit`
-     already does with the source ratio. An override gives the element the
-     chosen shape instead, so the picture is stretched into it and the leftover
-     frame shows as black bars — VLC's aspect menu, in CSS. */
+  /* The mode always lands on data-aspect; styles.css owns the geometry.
+     Fit/Stretch/Crop fill the shell and differ only in object-fit
+     (contain/fill/cover — Crop alone cuts). A preset shrinks the element
+     to the largest box of that shape inside the shell and stretches the
+     picture into it, leftover frame as black bars — VLC's aspect menu.
+     The dataset lives on the root, so episode/server switches and
+     fullscreen/mini transitions keep the mode with no re-paint. */
   _paintAspect() {
     const a = ASPECTS.find((x) => x[0] === this.aspect) || ASPECTS[0];
-    if (a[2]) {
-      this.root.dataset.aspect = a[0];
-      this.video.style.setProperty("--ar", a[2]);
-    } else {
-      delete this.root.dataset.aspect;
-      this.video.style.removeProperty("--ar");
+    this.root.dataset.aspect = a[0];
+    if (a[2]) this.video.style.setProperty("--ar", a[2]);
+    else this.video.style.removeProperty("--ar");
+    if (this.aspectBtn) {
+      this.aspectBtn.title = `Aspect ratio: ${a[1]} (A)`;
+      this.aspectBtn.setAttribute("aria-label", `Aspect ratio ${a[1]}`);
     }
   }
 
@@ -3973,7 +4005,7 @@ export class Player {
         "play",
         null,
         this._field("Speed", speedChips, "speed"),
-        this._field("Aspect", aspectChips),
+        this._field("Aspect", aspectChips, "aspect"),
         this._tracks.length > 1 ? this._field("Audio", trackChips) : null,
         this.levels?.length ? this._field("Quality", qualityChips) : null,
         this.sources.length > 1 ? this._field("Server", serverChips) : null,
