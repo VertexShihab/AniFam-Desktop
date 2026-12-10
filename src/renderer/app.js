@@ -2054,6 +2054,32 @@ winMaxBtn?.addEventListener("click", async () => {
   syncWinMaxSoon();
 });
 document.getElementById("win-close")?.addEventListener("click", () => window.desktop?.windowClose?.());
+/* Round 40: F11 toggles WHOLE-WINDOW fullscreen (title bar, sidebar and
+   all), on every page — the player's F key stays element fullscreen on
+   the player root only, so the two never conflict and can stack: F11
+   over player fullscreen fills the screen, F11 again restores the
+   window exactly (size, position, maximised state — the Rust command
+   owns that) with the player still fullscreen inside it, and Esc/F
+   leave the player layer unchanged. Mini-player mode is untouched too:
+   the card is an in-window overlay, so it simply floats over the
+   fullscreen page. Browser-like in inputs: F11 is not a text key, so it
+   toggles while typing in search/forms as well, and preventDefault
+   keeps WebView2 from treating it as its own accelerator. Plain F11
+   only — Ctrl/Alt/Shift+F11 belong to the OS and other shortcuts — and
+   key auto-repeat is ignored so holding F11 does not strobe the window.
+   Capture phase so no page, modal or player handler can swallow it
+   first; nothing is persisted, fullscreen is session state only. */
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.code !== "F11" && e.key !== "F11") return;
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    window.desktop?.windowToggleFullscreen?.().catch(() => {});
+  },
+  true
+);
 let winMaxSyncTimer = null;
 window.addEventListener("resize", () => {
   clearTimeout(winMaxSyncTimer);

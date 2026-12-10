@@ -118,7 +118,10 @@ const CC_SVG = (on) =>
   `stroke-width="1.7" stroke-linecap="round"/></svg>`;
 
 /* The same keys `_key` answers to, listed in the sheet so they can be found
-   without hunting for them. */
+   without hunting for them. F11 (round 40) is answered app-wide in app.js,
+   not by `_key` — it is listed here because this is the only shortcuts
+   list the app has, and it sits beside F so the two fullscreen layers
+   (player vs whole window) read as distinct. */
 const KEYS_GUIDE = () =>
   el(
     "div",
@@ -134,6 +137,7 @@ const KEYS_GUIDE = () =>
       ["G / H", "Subtitle delay −/+ 50ms"],
       ["N / P", "Next · previous episode"],
       ["F", "Fullscreen"],
+      ["F11", "Window fullscreen"],
       ["I", "Picture-in-picture"],
       ["Esc", "Close menu · player"],
     ].flatMap(([k, t]) => [el("kbd", {}, k), el("span", {}, t)])

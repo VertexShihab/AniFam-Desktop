@@ -32,6 +32,7 @@
       windowMaximize: fail,
       windowClose: fail,
       windowIsMaximized: fail,
+      windowToggleFullscreen: fail,
       socialLogin: fail,
       socialCancel: fail,
       // Round 10: no Rust backend outside Tauri — the version badge hides
@@ -119,6 +120,11 @@
     },
     windowIsMaximized: function () {
       return invoke('window_is_maximized', {});
+    },
+    // Round 40: F11 whole-window fullscreen toggle; resolves with the new
+    // state. The Rust side owns the exact size/position/maximised restore.
+    windowToggleFullscreen: function () {
+      return invoke('window_toggle_fullscreen', {});
     },
     // Hands the provider's authorize URL to the default browser and resolves
     // with the code from the redirect back to the app, or { error }.

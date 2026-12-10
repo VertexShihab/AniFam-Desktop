@@ -942,6 +942,13 @@ fn window_minimize(window: Window) {
 
 #[tauri::command]
 fn window_maximize(window: Window) -> bool {
+    // Round 40: in F11 window fullscreen the title bars stay visible, so
+    // the maximise buttons stay clickable — but maximising under
+    // fullscreen would fight the saved placement F11 restores from.
+    // Maximise is a no-op until F11 leaves fullscreen (browser behaviour).
+    if window.is_fullscreen().unwrap_or(false) {
+        return window.is_maximized().unwrap_or(false);
+    }
     let maximized = window.is_maximized().unwrap_or(false);
     if maximized {
         let _ = window.unmaximize();
@@ -959,6 +966,31 @@ fn window_close(window: Window) {
 #[tauri::command]
 fn window_is_maximized(window: Window) -> bool {
     window.is_maximized().unwrap_or(false)
+}
+
+/// F11 window fullscreen (round 40): the WHOLE window goes fullscreen,
+/// title bar, sidebar and all — unlike the player's F key, which is HTML
+/// element fullscreen on the player root only and never touches the OS
+/// window (wry's WebView2 backend has no ContainsFullScreenElementChanged
+/// hook), so the two layers stack without fighting: F11 over player
+/// fullscreen fills the screen, F11 again restores the window with the
+/// player still element-fullscreen inside it, and Esc/F still leave the
+/// player layer exactly as before.
+///
+/// Restore is exact by construction: tao's Windows `set_fullscreen` saves
+/// the WINDOWPLACEMENT (normal rect + show state) before entering and
+/// reapplies it with SetWindowPlacement on exit, so a windowed window
+/// returns to its previous size/position and a maximised window returns
+/// maximised. No size/position bookkeeping belongs here — reapplying our
+/// own rect would only race tao's async placement restore. Returns the
+/// new state, like `window_maximize`; tao flips its fullscreen flag
+/// synchronously, so the readback is the state just requested even though
+/// the window move itself is posted to the window thread.
+#[tauri::command]
+fn window_toggle_fullscreen(window: Window) -> bool {
+    let fullscreen = window.is_fullscreen().unwrap_or(false);
+    let _ = window.set_fullscreen(!fullscreen);
+    window.is_fullscreen().unwrap_or(!fullscreen)
 }
 
 /// Keep the window background the same shade as the page it holds
@@ -1283,6 +1315,7 @@ fn main() {
             window_maximize,
             window_close,
             window_is_maximized,
+            window_toggle_fullscreen,
             set_theme,
             app_version,
             check_update,
