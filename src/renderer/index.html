@@ -22,25 +22,30 @@
            Liquid Glass lives ONLY here and on the top bar — the functional
            layer. Content underneath stays opaque (liquid-glass.md). -->
       <aside id="sidebar" aria-label="Main navigation">
-        <!-- Sidefix: narrow icon-only rail (~68px) — the expanded 248px
-             sidebar with side labels was rejected by the user. The logo
-             sits at the top (click = home, drag guard in app.js), then the
-             six nav icons, then the Settings gear at the bottom. No
-             hamburger, no collapse, no section headers, no version pill. -->
+        <!-- Round 43: collapse/expand toggle, ported from MovieLinkBD
+             (app2). Expanded (default): logo + AniFam + nav labels +
+             Collapse + Settings, 208px. Collapsed: the old 68px
+             icon-only rail, logo mark only, title-attr tooltips.
+             State persists (anifam.sidebar-state, restored pre-paint
+             in theme.js); the toggle is wired in app.js. History is
+             still injected by app.js after My List (round 15). -->
         <div class="side-brand" data-nav="#/" data-tauri-drag-region="deep" title="AniFam — Home">
-          <img class="mark" src="logo-light.png" alt="AniFam" />
+          <img class="mark" src="logo-light.png" alt="AniFam" /><span class="brand-word">AniFam</span>
         </div>
         <nav id="nav" aria-label="Sections">
-          <a href="#/" data-nav="#/" data-icon="home" title="Home"><span class="nav-ico"></span></a>
-          <a href="#/genres" data-nav="#/genres" data-icon="compass" title="Genres"><span class="nav-ico"></span></a>
-          <a href="#/community" data-nav="#/community" data-icon="users" title="Community"><span class="nav-ico"></span></a>
-          <a href="#/mylist" data-nav="#/mylist" data-icon="bookmark" title="My list"><span class="nav-ico"></span></a>
-          <a href="#/downloads" data-nav="#/downloads" data-icon="download" title="Downloads"><span class="nav-ico"></span></a>
-          <a href="#/profile" data-nav="#/profile" data-icon="user" title="Profile"><span class="nav-ico"></span></a>
+          <a href="#/" data-nav="#/" data-icon="home" title="Home"><span class="nav-ico"></span><span class="nav-label">Home</span></a>
+          <a href="#/genres" data-nav="#/genres" data-icon="compass" title="Genres"><span class="nav-ico"></span><span class="nav-label">Genres</span></a>
+          <a href="#/community" data-nav="#/community" data-icon="users" title="Community"><span class="nav-ico"></span><span class="nav-label">Community</span></a>
+          <a href="#/mylist" data-nav="#/mylist" data-icon="bookmark" title="My list"><span class="nav-ico"></span><span class="nav-label">My List</span></a>
+          <a href="#/downloads" data-nav="#/downloads" data-icon="download" title="Downloads"><span class="nav-ico"></span><span class="nav-label">Downloads</span></a>
+          <a href="#/profile" data-nav="#/profile" data-icon="user" title="Profile"><span class="nav-ico"></span><span class="nav-label">Profile</span></a>
         </nav>
         <div class="side-foot">
+          <button id="sidebar-toggle" class="side-settings side-collapse" type="button" title="Collapse sidebar" aria-label="Collapse sidebar" aria-expanded="true">
+            <span class="nav-ico" id="sidebar-toggle-ico"></span><span class="nav-label">Collapse</span>
+          </button>
           <button id="settings-btn" class="side-settings" type="button" title="Settings">
-            <span class="nav-ico" id="settings-ico"></span>
+            <span class="nav-ico" id="settings-ico"></span><span class="nav-label">Settings</span>
           </button>
         </div>
       </aside>

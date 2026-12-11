@@ -2063,12 +2063,13 @@ idlePrefetch(() => loadDownloads().catch(() => {}));
 idlePrefetch(() => ensurePlayer().catch(() => {}));
 
 /* ------------------------- glass shell wiring ------------------------- */
-/* Sidefix: the sidebar is a fixed narrow icon-only rail (~68px) — no
-   collapse, no hamburger, no labels. The logo at the top replaces the
-   hamburger; the six nav icons and the Settings gear sit in the rail.
-   There is no toggle to wire, no stored state to restore, and no
-   narrow-window auto-collapse. A stale "anifam.sidebar" = "collapsed"
-   value left in storage is simply never read. */
+/* Round 43: sidebar collapse/expand, ported from MovieLinkBD (app2).
+   Expanded (default): 208px, logo + AniFam + labels + Collapse +
+   Settings. Collapsed: the old fixed 68px icon-only rail, logo mark
+   only, title-attr tooltips. The state class is html.sidebar-collapsed
+   (theme.js restores it pre-paint from anifam.sidebar-state; the
+   toggle below owns writes). No narrow-window auto-collapse, same as
+   the source. */
 
 // Top-bar navigation: back / forward / reload (Music-app style).
 document.getElementById("nav-back")?.addEventListener("click", () => history.back());
@@ -2112,6 +2113,31 @@ brandEl?.addEventListener("click", (e) => {
   if (brandDown && Math.hypot(e.clientX - brandDown[0], e.clientY - brandDown[1]) > 5) return;
   if (location.hash === "#/") route();
   else location.hash = "#/";
+});
+
+// Round 43: sidebar collapse toggle (MovieLinkBD mechanism). The
+// chevron flips with the state, the label reads Collapse/Expand, and
+// aria-expanded/title/aria-label always name the action's result.
+// The stored value is restored pre-paint in theme.js; this only
+// paints the button to match and handles clicks.
+const sidebarToggle = document.getElementById("sidebar-toggle");
+function paintSidebarToggle() {
+  const collapsed = document.documentElement.classList.contains("sidebar-collapsed");
+  const ico = document.getElementById("sidebar-toggle-ico");
+  if (ico) ico.innerHTML = icon(collapsed ? "chevronRight" : "chevronLeft", 18);
+  if (sidebarToggle) {
+    sidebarToggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+    sidebarToggle.setAttribute("aria-label", collapsed ? "Expand sidebar" : "Collapse sidebar");
+    sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
+    const label = sidebarToggle.querySelector(".nav-label");
+    if (label) label.textContent = collapsed ? "Expand" : "Collapse";
+  }
+}
+paintSidebarToggle();
+sidebarToggle?.addEventListener("click", () => {
+  const collapsed = document.documentElement.classList.toggle("sidebar-collapsed");
+  try { localStorage.setItem("anifam.sidebar-state", collapsed ? "collapsed" : "expanded"); } catch { /* ignore */ }
+  paintSidebarToggle();
 });
 
 // The sidebar gear opens the Settings page now, not the old popover: every
@@ -2204,11 +2230,11 @@ syncWinMax();
 // itself works, proven live.)
 
 /* ------------------------- round 15: history nav + badge ------------------------- */
-/* The rail is icon-only, so History joins it the same way the other pages
-   did — one anchor, one SVG, the native title tooltip. It is built here
-   rather than in index.html so the rail markup itself stays untouched. */
+/* History joins the sidebar the same way the other pages did — one
+   anchor, one SVG, a label (round 43) and the native title tooltip.
+   It is built here rather than in index.html, as before. */
 const myListNav = document.querySelector('#nav a[data-nav="#/mylist"]');
-const historyNav = el("a", { href: "#/history", "data-nav": "#/history", "data-icon": "clock", title: "History" }, el("span", { class: "nav-ico" }));
+const historyNav = el("a", { href: "#/history", "data-nav": "#/history", "data-icon": "clock", title: "History" }, el("span", { class: "nav-ico" }), el("span", { class: "nav-label" }, "History"));
 historyNav.addEventListener("click", () => {
   if (historyNav.getAttribute("href") === location.hash) route();
 });
@@ -2231,7 +2257,7 @@ function paintListBadge(count) {
 }
 
 // Sidebar + top-bar icons (icons.js). data-icon on each nav link.
-// The rail is icon-only, so each link's title attribute is its tooltip.
+// Each link's title attribute is its tooltip (the only label when collapsed).
 document.querySelectorAll("#nav a[data-icon]").forEach((a) => {
   const ico = a.querySelector(".nav-ico");
   if (ico) ico.innerHTML = icon(a.dataset.icon, 20);

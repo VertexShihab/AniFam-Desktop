@@ -48,3 +48,17 @@ system.addEventListener("change", () => {
 });
 
 paint();
+
+// Round 43: restore the sidebar collapse state in this same early
+// module, before app.js loads, so a collapsed sidebar never flashes
+// expanded on startup. The class lives on <html> for exactly this
+// reason (MovieLinkBD keeps it on <body>, restored in app.js); app.js
+// owns the toggle and writes the same key. Default is expanded —
+// only an explicit stored "collapsed" collapses. The key is
+// anifam.sidebar-state, not the stale anifam.sidebar an older build
+// left behind, so that old value cannot override the new default.
+try {
+  if (localStorage.getItem("anifam.sidebar-state") === "collapsed") {
+    document.documentElement.classList.add("sidebar-collapsed");
+  }
+} catch { /* ignore */ }

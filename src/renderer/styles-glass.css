@@ -125,12 +125,10 @@
 [data-theme="light"] #sidebar { --glass-fill: rgba(255, 255, 255, 0.28); }
 [data-theme="dark"] #sidebar { --glass-fill: rgba(0, 0, 0, 0.28); }
 
-/* Sidefix: the brand row is just the logo now — the expanded 248px
-   sidebar with wordmark, version pill and side labels was rejected by
-   the user. The logo (~30px, centred in the 68px rail) replaces the
-   hamburger at the top; clicking it goes home (app.js, >5px drag guard).
-   The row is still a drag region (the frameless window's handle on the
-   left side). */
+/* Brand row: logo (~30px) + AniFam wordmark when expanded, logo only
+   centred in the 68px rail when collapsed (round 43 block below).
+   Clicking it goes home (app.js, >5px drag guard). The row is still a
+   drag region (the frameless window's handle on the left side). */
 .side-brand {
   display: grid;
   place-items: center;
@@ -147,9 +145,9 @@
 /* Dark Plum rail: the logo carries a subtle red glow, as in the mockup. */
 
 
-/* Sidebar nav: a single icon-only column in the 68px rail — one 44px
-   pill per item, centred, no labels, no section headers. The item's
-   title attribute is the tooltip (app.js paints the icons). */
+/* Sidebar nav base = the collapsed 68px rail: one 44px pill per item,
+   centred, title attribute as tooltip (app.js paints the icons). The
+   round 43 block below widens it to labelled rows when expanded. */
 #sidebar #nav {
   display: flex;
   flex-direction: column;
@@ -223,10 +221,88 @@
 .side-settings:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); }
 [data-theme="light"] .side-settings:hover { background: rgba(0, 0, 0, 0.05); }
 
-/* Sidefix: the collapsed-sidebar rules are gone with the collapse
-   behaviour itself. The sidebar is always the narrow 68px icon-only
-   rail — no `sidebar-collapsed` class is ever set, and narrow windows
-   no longer auto-collapse it either. */
+/* Round 43: sidebar collapse/expand, ported from MovieLinkBD
+   (app2 styles-mlbd.css) at the user's word — expanded 208px with
+   logo + AniFam wordmark + nav labels + Collapse/Settings rows,
+   collapsed back to the exact 68px icon rail above (logo mark only,
+   title-attr tooltips). Adaptations from the source: the state class
+   sits on <html> (html.sidebar-collapsed) so theme.js can restore it
+   before first paint, the brand row keeps AniFam's topbar height,
+   and the width morph is 240ms (source: 280ms). The R41 glass panel
+   and white-alpha nav pill above are untouched in both states.
+   Narrow windows do not auto-collapse or overlay (same as source):
+   the sidebar stays in flow and content takes the remaining width. */
+#sidebar {
+  width: 208px;
+  min-width: 208px;
+  padding: 0 12px;
+  transition: width 240ms cubic-bezier(.2,.8,.2,1), min-width 240ms cubic-bezier(.2,.8,.2,1), padding 240ms cubic-bezier(.2,.8,.2,1), background var(--slow) var(--ease);
+}
+.side-brand {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 0 8px;
+}
+.brand-word {
+  font-weight: 700;
+  font-size: 16px;
+  letter-spacing: -0.25px;
+  color: var(--text-strong);
+  white-space: nowrap;
+}
+#sidebar #nav {
+  align-items: stretch;
+  gap: 2px;
+}
+#sidebar #nav a {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 11px;
+  width: auto;
+  height: 42px;
+  padding: 0 11px;
+  font-size: 15px;
+}
+.nav-label {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: left;
+}
+/* My List new-episode badge: inline at the row's right edge when
+   expanded (the MovieLinkBD live/download badge slot), back to the
+   corner pill on the icon when collapsed (styles.css base rule). */
+#sidebar #nav a .nav-badge { position: static; margin-left: auto; }
+.side-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.side-settings {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 11px;
+  width: 100%;
+  height: 42px;
+  padding: 0 11px;
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+}
+html.sidebar-collapsed #sidebar { width: 68px; min-width: 68px; padding: 0; }
+html.sidebar-collapsed .side-brand { justify-content: center; padding: 0; }
+html.sidebar-collapsed .brand-word,
+html.sidebar-collapsed .nav-label { display: none; }
+html.sidebar-collapsed #sidebar #nav { align-items: center; gap: 6px; }
+html.sidebar-collapsed #sidebar #nav a,
+html.sidebar-collapsed .side-settings { width: 44px; justify-content: center; padding: 0; }
+html.sidebar-collapsed .side-foot { align-items: center; }
+html.sidebar-collapsed #sidebar #nav a .nav-badge { position: absolute; top: 2px; right: 2px; margin: 0; }
+body.reduce-motion #sidebar { transition: none; }
 
 /* ------------------------------ glass top bar ------------------------------ */
 
@@ -594,8 +670,8 @@ body.reduce-motion .arrive { animation: none !important; }
   #sidebar #nav a.active { background: var(--ov-3); }
 }
 
-/* Sidefix: the narrow-window auto-collapse is gone with the collapse
-   behaviour itself — the sidebar keeps its 68px rail at any window size. */
+/* Round 43: no narrow-window auto-collapse (same as MovieLinkBD) —
+   the user's toggle choice holds at any window size. */
 
 /* ------------------------------ style polish (both themes) ------------------------------
    Small, tasteful tightening from the 2026-11-28 style pass: section headers
