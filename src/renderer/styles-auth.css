@@ -903,3 +903,42 @@
 .btn.danger { color: var(--danger); }
 .btn.danger:hover { background: rgba(255, 128, 135, 0.16); }
 .btn:disabled { opacity: 0.5; cursor: default; }
+
+/* ---- Round 46: skeletons shaped like the final layout ---- */
+.sk-thumb { width: 58px; height: 82px; flex: 0 0 auto; border-radius: var(--r-sm); background: var(--card); animation: sk-breathe 1.5s ease-in-out infinite; }
+.sk-back { width: 32px; height: 32px; flex: none; border-radius: var(--r-sm); background: var(--card); animation: sk-breathe 1.5s ease-in-out infinite; }
+.sk-chip { width: 92px; height: 34px; border-radius: var(--pill); background: var(--card); animation: sk-breathe 1.5s ease-in-out infinite; }
+.sk-block { min-height: 180px; border-radius: var(--r-lg); background: var(--card); border: 1px solid var(--line); animation: sk-breathe 1.5s ease-in-out infinite; }
+.sk-block.tall { min-height: 220px; margin-bottom: 16px; }
+.sk-menurow { height: 56px; border-radius: var(--r); background: var(--card); animation: sk-breathe 1.5s ease-in-out infinite; }
+.menu.sk { display: grid; gap: 8px; margin-top: 16px; }
+.sk-banner { height: 330px; background: var(--card); animation: sk-breathe 1.5s ease-in-out infinite; }
+.an-hero.sk .an-hero-body { align-items: flex-end; }
+.sk-poster.an-poster { width: 210px; flex: 0 0 auto; }
+.sk-epthumb { width: 48px; height: 48px; flex: 0 0 auto; border-radius: var(--r); background: var(--bg-2); animation: sk-breathe 1.5s ease-in-out infinite; }
+.genre-tile.sk { background: var(--card); display: flex; align-items: center; padding: 0 16px; animation: sk-breathe 1.5s ease-in-out infinite; }
+.genre-tile.sk::after { display: none; }
+.genre-tile.sk .sk-line { width: 55%; margin: 0; }
+.cw-row.sk { cursor: default; }
+.cw-row.sk .sk-line { margin-top: 0; }
+.cw-row.sk .sk-line.short { margin-top: 8px; width: 35%; }
+.post.sk .sk-line { margin-top: 10px; }
+.post.sk .sk-line.short { margin-top: 0; width: 30%; }
+.tabs.sk { gap: 6px; }
+.ml-chip-row.sk { display: flex; gap: 8px; padding: 4px var(--gutter) 16px; flex-wrap: wrap; }
+/* Download modal: language area reserves its loaded height. */
+.opt-langs { min-height: 96px; align-content: start; }
+.opt-lang.sk { min-height: 37px; background: var(--card); animation: sk-breathe 1.5s ease-in-out infinite; }
+.opt-langs .opt-hint { min-height: 16px; }
+/* Genre art fades in over the dark plate (borrowed art included). */
+.gt-bg.img-fade { opacity: 0; }
+.gt-bg.img-fade.loaded { opacity: 0.92; }
+.genre-tile:hover .gt-bg.img-fade.loaded { opacity: 1; }
+/* Menus never run off the viewport edge. */
+.an-menu, .popover { max-height: calc(100vh - 24px); overflow-y: auto; }
+@media (prefers-reduced-motion: reduce) {
+  .sk-thumb, .sk-back, .sk-chip, .sk-block, .sk-menurow, .sk-banner,
+  .sk-epthumb, .genre-tile.sk, .opt-lang.sk { animation: none; }
+}
+body.reduce-motion .sk-thumb, body.reduce-motion .sk-block,
+body.reduce-motion .genre-tile.sk { animation: none; }

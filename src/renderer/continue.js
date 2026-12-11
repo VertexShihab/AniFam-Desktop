@@ -1,7 +1,7 @@
 import * as api from "./api.js";
 import * as auth from "./auth.js";
 import * as library from "./library.js";
-import { clear, el, fmtTime, img, isNavCurrent, navToken, openAt, skeletonRows, toast } from "./dom.js";
+import { clear, el, fmtTime, img, isNavCurrent, navToken, openAt, skeletonContinue, toast } from "./dom.js";
 import { icon } from "./icons.js";
 import { closeModal, openModal, openSignIn } from "./modal.js";
 
@@ -72,8 +72,10 @@ function row(entry, { play, remove }) {
 
 export async function continueView(view, { play }) {
   const gen = navToken();
-  clear(view);
-  view.append(skeletonRows(6));
+  if (!view.firstElementChild?.classList.contains("page-shell")) {
+    clear(view);
+    view.append(skeletonContinue());
+  }
 
   let rows;
   try {

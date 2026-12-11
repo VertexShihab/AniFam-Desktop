@@ -1,6 +1,6 @@
 import * as api from "./api.js";
 import { card } from "./cards.js";
-import { clear, el, empty, isNavCurrent, navToken, skeletonGrid } from "./dom.js";
+import { clear, el, empty, isNavCurrent, navToken, skeletonCards } from "./dom.js";
 import { icon } from "./icons.js";
 import { closeModal, openModal } from "./modal.js";
 
@@ -163,8 +163,8 @@ export async function listView(view, params) {
   const base = build();
   let filters = { ...base };
 
-  clear(view);
-  view.append(skeletonGrid());
+  // The router's shell skeleton stays up while genres load (round
+  // 46: no second, differently-shaped skeleton).
   const genres = (await api.getGenres().catch(() => [])) || [];
   // A newer route may have taken over while the genres were loading.
   if (!isNavCurrent(gen)) return;
@@ -229,7 +229,7 @@ export async function listView(view, params) {
       page = 1;
       shown = 0;
       clear(grid);
-      grid.append(skeletonGrid(12));
+      grid.append(...skeletonCards(16));
       clear(foot);
     }
     let resp;

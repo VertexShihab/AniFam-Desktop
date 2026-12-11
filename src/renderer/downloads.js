@@ -1,6 +1,6 @@
 import * as api from "./api.js";
 import * as auth from "./auth.js";
-import { clear, el, empty, img, skeletonRows, toast } from "./dom.js";
+import { clear, el, empty, img, skeletonRowItems, toast } from "./dom.js";
 import { icon } from "./icons.js";
 import { closeModal, openModal, openSignIn } from "./modal.js";
 import { sortDownloadedQueue } from "./queue-logic.js";
@@ -535,7 +535,14 @@ function openDownloadForm(episodes, anime) {
     clear(langBox);
     if (!subsOn) return;
     if (langs === null) {
-      langBox.append(el("div", { class: "opt-hint" }, "Checking available subtitle languages…"));
+      // Round 46: reserve the loaded list's height (two rows of
+      // language chips) so the dialog does not grow/jump when the
+      // languages land.
+      langBox.append(
+        el("div", { class: "opt-hint" }, "Checking available subtitle languages…"),
+        el("div", { class: "opt-lang sk" }), el("div", { class: "opt-lang sk" }),
+        el("div", { class: "opt-lang sk" }), el("div", { class: "opt-lang sk" })
+      );
       return;
     }
     if (!langs.length) {
@@ -1074,7 +1081,8 @@ export async function downloadsView(target, { play, animeId }) {
     return;
   }
 
-  const headWrap = el("div");
+  const headWrap = el("div", {},
+    el("div", { class: "section head-row" }, el("h2", { style: "margin:0" }, "Downloads")));
   const body = el("div", { class: "dl-list" });
   target.append(headWrap, body);
   subscribe();
@@ -1164,7 +1172,7 @@ export async function downloadsView(target, { play, animeId }) {
     const gen = ++renderGen;
     if (!booted) {
       clear(body);
-      body.append(skeletonRows(4));
+      body.append(...skeletonRowItems(5));
     }
 
     if (full || !cached) {

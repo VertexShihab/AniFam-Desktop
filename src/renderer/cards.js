@@ -1,6 +1,6 @@
 import * as api from "./api.js";
 import * as store from "./store.js";
-import { el } from "./dom.js";
+import { el, img } from "./dom.js";
 
 /** The poster card used by every shelf and grid in the app. */
 export function card(item) {
@@ -28,7 +28,7 @@ export function card(item) {
         }
       },
     },
-    el("div", { class: "art" }, el("img", { src: api.assetUrl(item.poster), loading: "lazy", decoding: "async", alt: "" })),
+    el("div", { class: "art" }, img(api.assetUrl(item.poster), "", "")),
     el("div", { class: "t" }, item.title),
     el("div", { class: "s" }, metaLine),
     pct > 2 ? el("div", { class: "progress" }, el("i", { style: `width:${pct}%` })) : null

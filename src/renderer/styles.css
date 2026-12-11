@@ -1565,10 +1565,6 @@ button, input, select { font: inherit; color: inherit; }
 .pm-field:last-child { margin-bottom: 0; }
 .pm-field-label { flex: 0 0 66px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
 .pm-field .pm-chips { flex: 1; display: flex; flex-wrap: nowrap; }
-/* Round 36: eleven RVX aspect modes cannot share one nowrap row without
-   crushing "Fit Screen" — the Aspect row wraps onto two lines instead. */
-.pm-field[data-group="aspect"] .pm-chips { flex-wrap: wrap; }
-.pm-field[data-group="aspect"] .pm-chip { flex: 1 1 54px; }
 .pm-field .pm-chip { flex: 1 1 0; min-width: 0; padding: 8px 2px; text-align: center; font-size: 11px; font-weight: 700; }
 .pm-chips-swatch { flex: 0 0 auto !important; }
 .pm-chip.pm-swatch { flex: 0 0 28px; height: 24px; display: grid; place-items: center; padding: 0; }
@@ -1792,3 +1788,48 @@ body.reduce-motion *::after {
    broken. The Pause/Resume buttons reuse .btn.small; nothing else here
    needs a rule. */
 .dl-card.paused .bar i { background: var(--muted); }
+
+/* ---- Round 46 ---- */
+/* Poster/genre art fade-in on load, no pop over the plate. */
+img.img-fade { opacity: 0; transition: opacity 320ms var(--ease); }
+img.img-fade.loaded { opacity: 1; }
+.card .art img.img-fade { transition: transform 260ms var(--ease), filter var(--fast) var(--ease), opacity 320ms var(--ease); }
+body.reduce-motion img.img-fade { transition: none; }
+/* Theme flip lands in one frame — no pink wash intermediate. */
+html.theme-switching *, html.theme-switching *::before, html.theme-switching *::after {
+  transition: none !important;
+}
+/* Hero text crossfade: outgoing block fades over the incoming one. */
+.hero-info { position: relative; }
+.hero-in.leaving {
+  position: absolute; left: var(--gutter); right: var(--gutter); bottom: 32px;
+  pointer-events: none; animation: hero-out 320ms var(--ease) both;
+}
+@keyframes hero-out { to { opacity: 0; transform: translateY(-5px); } }
+body.reduce-motion .hero-in.leaving { animation: none; opacity: 0; }
+/* Details rating row: no far-right dead gap. */
+.an-rate { max-width: 560px; }
+.an-rate-hint { min-width: 0; }
+/* Player loading stage: poster backdrop + title + stage label. */
+.p-loading { position: absolute; inset: 0; z-index: 2; pointer-events: none; overflow: hidden; background: #000; }
+.p-loading[hidden] { display: none; }
+.p-load-poster {
+  position: absolute; inset: -40px; background-size: cover; background-position: center 25%;
+  filter: blur(28px) brightness(0.55) saturate(1.2); transform: scale(1.08);
+}
+.p-loading::after {
+  content: ""; position: absolute; inset: 0;
+  background: radial-gradient(ellipse at center, transparent 30%, rgba(0,0,0,0.72) 100%);
+}
+.p-load-card {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  z-index: 1; text-align: center; padding: 96px 24px 0; max-width: min(720px, 90%);
+}
+.p-load-title { font-size: 26px; font-weight: 800; color: #fff; letter-spacing: -0.3px; text-shadow: 0 2px 14px rgba(0,0,0,0.7); }
+.p-load-ep { margin-top: 6px; font-size: 15px; font-weight: 600; color: rgba(255,255,255,0.85); text-shadow: 0 1px 8px rgba(0,0,0,0.7); }
+.p-load-stage { margin-top: 14px; font-size: 13px; font-weight: 700; letter-spacing: 0.4px; text-transform: uppercase; color: rgba(255,255,255,0.75); }
+/* Spinner clearly visible over the stage (was faint on black). */
+.player-spinner { width: 52px; height: 52px; border-width: 4px; border-color: rgba(255,255,255,0.28); border-top-color: #fff; z-index: 5; }
+#player-root.loading-stage .player-spinner { top: -110px; }
+/* Aspect toast raised clear of the subtitle line, compact. */
+.p-toast.aspect { bottom: 168px; padding: 8px 14px; font-size: 12.5px; }

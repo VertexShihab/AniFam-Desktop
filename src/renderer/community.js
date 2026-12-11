@@ -1,6 +1,6 @@
 import * as api from "./api.js";
 import * as auth from "./auth.js";
-import { clear, el, empty, fmtDate, img, loader, toast } from "./dom.js";
+import { clear, el, empty, fmtDate, img, loader, skeletonCommunity, toast } from "./dom.js";
 import { openSignIn } from "./modal.js";
 import { icon } from "./icons.js";
 
@@ -161,7 +161,7 @@ async function openPost(post) {
 async function postsTab(container) {
   const state = { page: 1, sort: "hot", tag: "" };
   const list = el("div", { class: "posts" });
-  const more = el("button", { class: "btn wide" }, "Load more");
+  const more = el("button", { class: "btn wide", hidden: true }, "Load more");
 
   const filters = el(
     "div",
@@ -179,31 +179,51 @@ async function postsTab(container) {
     )
   );
 
+  let loading = false;
+  let loadGen = 0;
   async function load(reset) {
+    // Round 46: "Load more" stayed live while a page was loading, so
+    // a second click skipped a page. Hide/disable it until the load
+    // settles; the click handler also guards on `loading`. A filter
+    // reset still supersedes an in-flight load (generation token).
+    if (loading && !reset) return;
+    const gen = ++loadGen;
+    loading = true;
+    more.hidden = true;
+    more.disabled = true;
     if (reset) {
       state.page = 1;
       clear(list);
-      list.append(loader());
+      // Post-shaped skeletons, same as the route shell (round 46).
+      for (let i = 0; i < 4; i++)
+        list.append(el("div", { class: "post sk" },
+          el("div", { class: "sk-line short" }), el("div", { class: "sk-line wide" }), el("div", { class: "sk-line" })));
     }
     let resp;
     try {
       resp = await api.communityPosts(state.page, state.sort, state.tag || undefined);
     } catch (e) {
+      if (gen !== loadGen) return;
       clear(list);
       list.append(empty("Could not load posts: " + (e.message || e)));
       more.hidden = true;
+      loading = false;
       return;
     }
+    if (gen !== loadGen) return;
     if (reset) clear(list);
     const items = resp?.data || [];
     if (reset && !items.length) list.append(empty("No posts yet."));
     const frag = document.createDocumentFragment();
     for (const p of items) frag.append(postCard(p, openPost));
     list.append(frag);
+    loading = false;
+    more.disabled = false;
     more.hidden = !resp?.meta?.has_more;
   }
 
   more.onclick = () => {
+    if (loading) return;
     state.page++;
     load(false);
   };

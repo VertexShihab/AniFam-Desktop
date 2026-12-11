@@ -36,13 +36,32 @@ export const isNavCurrent = (t) => t === navGen;
 /** The shell painted the instant a nav click lands, before any data loads:
    the new page's heading plus a skeleton, so the switch itself never waits
    on the network. The view replaces it with its own content when ready. */
-export function pageLoading(title) {
-  return el(
-    "div",
-    {},
-    title ? el("div", { class: "section head-row" }, el("h2", { style: "margin:0" }, title)) : null,
-    skeletonGrid(6)
-  );
+/* Round 46: the shell is route-specific from the first frame. The old
+   generic title + 6 poster cards flashed on every route, then the
+   view's own skeleton replaced it — two different loading shapes in
+   a row. Each route now paints the skeleton shaped like its final
+   layout immediately, and the view re-painting the same skeleton is
+   a no-op visually. */
+export function pageLoading(title, kind = "grid") {
+  const head = title
+    ? el("div", { class: "section head-row" }, el("h2", { style: "margin:0" }, title))
+    : null;
+  switch (kind) {
+    case "home": return skeletonHome();
+    case "genres": return el("div", {}, head, skeletonGenres());
+    case "detail": return skeletonDetail();
+    case "rows": return skeletonContinue(title);
+    case "downloads": return el("div", {}, head, skeletonDownloads());
+    case "profile": return skeletonProfile();
+    case "settings": return skeletonSettings();
+    case "community": return skeletonCommunity();
+    case "history": return skeletonContinue(title);
+    case "mylist":
+      return el("div", {}, head,
+        el("div", { class: "ml-chip-row sk" }, Array.from({ length: 7 }, () => sk("sk-chip sk"))),
+        skeletonGrid(16));
+    default: return el("div", {}, head, skeletonGrid(16));
+  }
 }
 
 export function loader(text = "Loading...") {
@@ -68,8 +87,15 @@ export function img(src, alt = "", cls = "", opts = {}) {
     alt,
     class: cls,
   });
-  // A dead image URL should leave the shaped box behind, not a broken glyph.
-  node.addEventListener("error", () => node.classList.add("img-broken"), { once: true });
+  // Round 46: art fades in on load instead of popping over its plate
+  // (poster cards, genre tiles incl. borrowed art). Cached art is
+  // already complete and shows at once; a dead URL leaves the shaped
+  // box behind, not a broken glyph, and must not stay invisible.
+  node.classList.add("img-fade");
+  const done = () => node.classList.add("loaded");
+  node.addEventListener("load", done, { once: true });
+  node.addEventListener("error", () => { node.classList.add("img-broken"); done(); }, { once: true });
+  if (node.complete && node.naturalWidth) done();
   return node;
 }
 
@@ -77,13 +103,17 @@ export function img(src, alt = "", cls = "", opts = {}) {
 
 const sk = (cls) => el("div", { class: cls });
 
+/** Poster cards as direct grid children (round 46: appending a whole
+   skeleton .grid inside the real grid made one narrow column of
+   cards instead of the final 8-across layout). */
+export function skeletonCards(count = 16) {
+  return Array.from({ length: count }, () =>
+    el("div", { class: "card sk" }, sk("sk-poster"), sk("sk-line"), sk("sk-line short")));
+}
+
 /** Poster grid placeholder, shaped like the real cards. */
-export function skeletonGrid(count = 12) {
-  return el(
-    "div",
-    { class: "grid" },
-    Array.from({ length: count }, () => el("div", { class: "card sk" }, sk("sk-poster"), sk("sk-line"), sk("sk-line short")))
-  );
+export function skeletonGrid(count = 16) {
+  return el("div", { class: "grid" }, skeletonCards(count));
 }
 
 /** Horizontal poster shelf placeholder. */
@@ -95,41 +125,92 @@ export function skeletonRow(count = 8) {
   );
 }
 
-/** Episode list placeholder. */
-export function skeletonRows(count = 8) {
-  return el(
-    "div",
-    { class: "eps" },
-    Array.from({ length: count }, () =>
-      el("div", { class: "ep sk" }, sk("sk-num"), el("div", { class: "body" }, sk("sk-line"), sk("sk-line short")))
-    )
-  );
+/** Full-width list rows (Continue Watching / History / Downloads):
+   poster thumb + two lines, the real rows' shape and width. */
+export function skeletonRowItems(count = 6) {
+  return Array.from({ length: count }, () =>
+    el("div", { class: "cw-row sk" }, sk("sk-thumb sk"), el("div", { class: "cw-body" }, sk("sk-line"), sk("sk-line short"))));
 }
 
-/** Mimics the home page while its data is on the way. */
+export function skeletonRows(count = 6) {
+  return el("div", { class: "cw-list" }, skeletonRowItems(count));
+}
+
+/** Continue Watching / History: centred column, header, full rows. */
+export function skeletonContinue(title = "Continue Watching") {
+  return el("div", { class: "cw-wrap" },
+    el("div", { class: "cw-head" }, sk("sk-back sk"),
+      el("div", { class: "cw-heading" }, el("h2", {}, title), sk("sk-line short"))),
+    skeletonRows(6));
+}
+
+/** Downloads: full-width rows inside the real list container. */
+export function skeletonDownloads() {
+  return el("div", { class: "dl-list" }, skeletonRowItems(5));
+}
+
+/** Genre tiles: the real 88px landscape tiles in the real grid. */
+export function skeletonGenres(count = 24) {
+  return el("div", { class: "genre-grid" },
+    Array.from({ length: count }, () => el("div", { class: "genre-tile sk" }, sk("sk-line"))));
+}
+
+/** Mimics the home page while its data is on the way: hero, then a
+   Continue Watching shelf and a poster shelf, so hero + shelves
+   landing together cause no blank gap or pop (round 46). */
 export function skeletonHome() {
   return el(
     "div",
     {},
     el("div", { class: "hero sk" }, el("div", { class: "hero-info" }, sk("sk-line wide"), sk("sk-line"), sk("sk-line short"))),
+    el("div", { class: "section" }, sk("sk-line title"), skeletonRow()),
     el("div", { class: "section" }, sk("sk-line title"), skeletonRow())
   );
 }
 
-/** Mimics an anime page: banner, poster, then the episode list. */
+/** Mimics an anime page: banner area, poster + info overlapping it,
+   then the two-column episode grid (round 46 — was 6 narrow bars). */
 export function skeletonDetail() {
   return el(
     "div",
-    {},
-    el(
-      "div",
-      { class: "detail-hero sk" },
-      sk("sk-poster"),
-      el("div", { class: "info" }, sk("sk-line wide"), sk("sk-line"), sk("sk-line"), sk("sk-line short"))
-    ),
-    el("div", { class: "section" }, sk("sk-line title")),
-    skeletonRows(6)
+    { class: "an-page" },
+    el("div", { class: "an-hero sk" },
+      sk("sk-banner sk"),
+      el("div", { class: "an-hero-body" },
+        sk("sk-poster an-poster"),
+        el("div", { class: "an-info" }, sk("sk-line wide"), sk("sk-line"), sk("sk-line"), sk("sk-line short")))),
+    el("div", { class: "an-section" },
+      sk("sk-line title"),
+      el("div", { class: "an-eps" },
+        Array.from({ length: 8 }, () =>
+          el("div", { class: "eprow sk" }, sk("sk-epthumb sk"),
+            el("div", { class: "eprow-body" }, sk("sk-line"), sk("sk-line short"))))))
   );
+}
+
+/** Profile: hero card, two columns, menu rows — no pop-in. */
+export function skeletonProfile() {
+  return el("div", { class: "section pf" },
+    sk("sk-block tall sk"),
+    el("div", { class: "pf-cols" }, sk("sk-block sk"), sk("sk-block sk")),
+    el("div", { class: "menu sk" }, Array.from({ length: 4 }, () => sk("sk-menurow sk"))));
+}
+
+/** Settings: title, then the card columns. */
+export function skeletonSettings() {
+  return el("div", { class: "section pf" },
+    el("h2", {}, "Settings"),
+    el("div", { class: "pf-cols" }, sk("sk-block sk"), sk("sk-block sk"), sk("sk-block sk"), sk("sk-block sk")));
+}
+
+/** Community: tab pills, filter row, post cards in the centred pane. */
+export function skeletonCommunity() {
+  return el("div", {},
+    el("div", { class: "tabs sk" }, sk("sk-chip sk"), sk("sk-chip sk")),
+    el("div", { class: "pane" },
+      el("div", { class: "posts" },
+        Array.from({ length: 4 }, () =>
+          el("div", { class: "post sk" }, sk("sk-line short"), sk("sk-line wide"), sk("sk-line"))))));
 }
 
 /* ------------------------------ error states ------------------------------- */
@@ -210,6 +291,10 @@ export function openAt(menu, anchor, { width = 252 } = {}) {
   menu.style.position = "fixed";
   menu.style.width = width + "px";
   menu.style.left = Math.max(12, Math.min(r.right - width, window.innerWidth - width - 12)) + "px";
+  // Round 46: a menu taller than the viewport was cut at the edge
+  // with no way to reach its last items; contain it and scroll.
+  menu.style.maxHeight = Math.max(160, window.innerHeight - 24) + "px";
+  menu.style.overflowY = "auto";
   document.body.append(menu);
   menu.style.top = Math.max(12, Math.min(r.bottom + 8, window.innerHeight - menu.offsetHeight - 16)) + "px";
   openMenu = menu;

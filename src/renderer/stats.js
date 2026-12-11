@@ -1,5 +1,6 @@
 import * as api from "./api.js";
 import * as store from "./store.js";
+import * as library from "./library.js";
 import { clear, el, img } from "./dom.js";
 import { icon } from "./icons.js";
 
@@ -355,6 +356,11 @@ export function statsSection() {
         )
       )
     );
+    library.listCount().then((n) => {
+      const span = section.querySelector(".st-empty span");
+      if (span && section.isConnected && n)
+        span.textContent = `You have ${n} anime in My List. Watch an episode and your finished count, watch time and top genres will show up here.`;
+    }).catch(() => {});
     return section;
   }
 
@@ -370,6 +376,13 @@ export function statsSection() {
       statCard(String(stats.listCount), "In My List")
     )
   );
+  // Round 46: the card above starts from the local list; replace it
+  // with the My List page's own source (server when signed in).
+  const listCard = section.querySelector(".st-cards").lastElementChild;
+  library.listCount().then((n) => {
+    const b = listCard?.querySelector(".st-card-value");
+    if (b && listCard.isConnected) b.textContent = String(n);
+  }).catch(() => {});
 
   const columns = el("div", { class: "st-columns" });
   if (stats.topAnime.length) columns.append(topAnimeBlock(stats));

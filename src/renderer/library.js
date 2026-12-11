@@ -33,6 +33,21 @@ export async function loadList(page = 1, status) {
   return { items: resp?.data || [], hasMore: !!resp?.meta?.has_more, page };
 }
 
+/** Total titles in My List, from the same source the My List page
+ *  reads: the server when signed in (all pages), the local list for
+ *  guests. Round 46: History stats counted only the local list, so a
+ *  signed-in user saw "In My List: 0" beside an 8-title list. */
+export async function listCount() {
+  if (!auth.isSignedIn()) return store.getList().length;
+  let total = 0;
+  for (let page = 1; page <= 50; page++) {
+    const resp = await loadList(page);
+    total += resp.items.length;
+    if (!resp.hasMore) break;
+  }
+  return total;
+}
+
 export async function listStatus(animeId) {
   if (!auth.isSignedIn()) return store.getListStatus(animeId) || (store.inList(animeId) ? "watching" : null);
   try {
@@ -183,12 +198,26 @@ function fromServer(e) {
  * one otherwise. Local entries win on ties so an in-flight episode is not
  * clobbered by a round trip that has not landed yet.
  */
+/** Round 46: one Continue Watching row per anime — the latest
+ *  episode only. Four unfinished One Piece episodes used to take
+ *  four slots; History keeps the full per-episode log. Rows arrive
+ *  newest-first, so the first row per anime is the latest. */
+export function dedupeByAnime(rows) {
+  const seen = new Set();
+  return rows.filter((r) => {
+    const key = String(r.animeId ?? r.epId ?? r.episodeId);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 export async function continueWatching(limit = 14) {
-  const cap = (rows) => (limit > 0 ? rows.slice(0, limit) : rows);
+  const cap = (rows) => dedupeByAnime(rows).slice(0, limit > 0 ? limit : rows.length);
   // The store keys episodes as `episodeId`; the server shape calls it `epId`,
   // and the merge below needs one name.
   const local = store
-    .continueWatching(limit > 0 ? limit * 2 : 0)
+    .continueWatching(0)
     .map((e) => ({ ...e, epId: e.episodeId }));
   if (!auth.isSignedIn()) return cap(local);
 

@@ -61,27 +61,25 @@ const SUB_BGS = [
 ];
 const SUB_STYLE = { size: "m", color: "white", edge: "shadow", bg: "soft" };
 
-/* RVX (mpvRx) aspect modes, round 36 — the exact list, labels and order
-   VertexTV Android shipped 2026-12-10 (ASPECT_MODES there): Fit Screen /
-   Stretch / Crop, then the preset ratios. Only Crop may cut the picture;
-   Fit and the presets keep the whole frame inside the player box (the
-   preset box is the largest target-ratio box inside the shell, centred,
-   picture stretched into it — VLC's aspect override), Stretch fills the
-   box and may distort. The third value is the width-to-height number the
-   CSS needs for a preset, null for the three box-filling modes. The old
-   "auto" pref migrates to "fit" (same picture), old preset keys survive. */
+/* RVX (mpvRx) aspect modes, round 36 list trimmed round 45 at the
+   user's word ("too many aspect ratios, keep only the important ones"):
+   Fit Screen / Stretch / Crop, then the three preset ratios that cover
+   real anime (16:9 standard, 4:3 classic, 21:9 ultrawide). Dropped:
+   16:10, 32:9, 1:1, 2.35:1, 2.39:1 — a saved pref naming one of those
+   migrates to Fit Screen (see the constructor). Only Crop may cut the
+   picture; Fit and the presets keep the whole frame inside the player
+   box (the preset box is the largest target-ratio box inside the shell,
+   centred, picture stretched into it — VLC's aspect override), Stretch
+   fills the box and may distort. The third value is the width-to-height
+   number the CSS needs for a preset, null for the three box-filling
+   modes. The old "auto" pref also migrates to "fit" (same picture). */
 const ASPECTS = [
   ["fit", "Fit Screen", null],
   ["stretch", "Stretch", null],
   ["crop", "Crop", null],
-  ["4:3", "4:3", 4 / 3],
   ["16:9", "16:9", 16 / 9],
-  ["16:10", "16:10", 16 / 10],
+  ["4:3", "4:3", 4 / 3],
   ["21:9", "21:9", 21 / 9],
-  ["32:9", "32:9", 32 / 9],
-  ["1:1", "1:1", 1],
-  ["2.35:1", "2.35:1", 2.35],
-  ["2.39:1", "2.39:1", 2.39],
 ];
 
 /* Aspect button glyph (round 36): VertexTV Android's mAspect — screen
@@ -445,9 +443,11 @@ export class Player {
     this.speed = prefs().speed || 1;
     this.subOnIndex = 0;
     this.subStyle = { ...SUB_STYLE, ...(prefs().subStyle || {}) };
-    // Round 36 migration: "auto" (and anything unknown) becomes Fit
-    // Screen — the same whole-frame picture Auto showed. A saved preset
-    // key is still in ASPECTS and carries over untouched.
+    // Round 36/45 migration: "auto", a ratio dropped in the round-45
+    // trim (16:10, 32:9, 1:1, 2.35:1, 2.39:1) and anything unknown
+    // become Fit Screen — the whole-frame picture. A saved key still in
+    // ASPECTS carries over untouched; the migrated value is written back
+    // so the dropped key does not linger in prefs.
     this.aspect = ASPECTS.some((a) => a[0] === prefs().aspect) ? prefs().aspect : "fit";
     if (prefs().aspect && prefs().aspect !== this.aspect) savePrefs({ aspect: this.aspect });
     this.party = null;
@@ -696,6 +696,20 @@ export class Player {
     // chrome — see styles-r22-player.css.
     this.ambientEl = el("div", { class: "p-ambient", "aria-hidden": "true" });
     this.video.after(this.ambientEl);
+    // Round 46: the loading stage. Opening an episode used to be
+    // ~11s of black with a faint spinner and 0:00/0:00. Now the
+    // poster backdrop, title and a stage label ("Loading episode…"
+    // -> "Buffering…") sit over the black until the first frame can
+    // play; the spinner is clearly visible inside it. No fake
+    // progress — the seekbar stays at 0 until real metadata lands.
+    this.loadPoster = el("div", { class: "p-load-poster", "aria-hidden": "true" });
+    this.loadTitle = el("div", { class: "p-load-title" });
+    this.loadEp = el("div", { class: "p-load-ep" });
+    this.loadStage = el("div", { class: "p-load-stage", role: "status" }, "Loading episode…");
+    this.loadEl = el("div", { class: "p-loading", hidden: true },
+      this.loadPoster,
+      el("div", { class: "p-load-card" }, this.loadTitle, this.loadEp, this.loadStage));
+    this.ambientEl.after(this.loadEl);
     this.root.classList.toggle("ambient-on", this.ambient);
 
     // Round 22 item 3: the auto-next countdown card. One element serves
@@ -818,10 +832,11 @@ export class Player {
     // shows the spinner directly.
     v.addEventListener("waiting", () => this._spinnerArm());
     v.addEventListener("playing", () => {
+      this._hasPlayed = true;
       this._spinnerHide();
       this.shell.classList.remove("switching");
     });
-    v.addEventListener("canplay", () => this._spinnerHide());
+    v.addEventListener("canplay", () => { this._hasPlayed = true; this._spinnerHide(); });
     v.addEventListener("loadedmetadata", () => {
       this.dur.textContent = fmt(v.duration);
       this._paintMarks();
@@ -3060,7 +3075,10 @@ export class Player {
     savePrefs({ aspect: key });
     this._paintAspect();
     if (this.menuOpen) this._paintMenu();
-    this._toast(`Aspect ${ASPECTS.find((a) => a[0] === key)[1]}`);
+    // Round 46: short-lived and raised (CSS .p-toast.aspect) so
+    // cycling modes never covers the subtitle line.
+    this.toastEl.classList.add("aspect");
+    this._toast(`Aspect ${ASPECTS.find((a) => a[0] === key)[1]}`, 1400);
   }
 
   _cycleAspect(dir) {
@@ -3247,7 +3265,11 @@ export class Player {
     if (this.miniMode) this._paintMiniTitle();
     // An offline copy is already on disk — there is nothing left to download.
     $("p-dl").hidden = !!ctx.offline;
+    this._hasPlayed = false;
+    this.cur.textContent = "0:00";
+    this.dur.textContent = "--:--";
     this._spinnerShow();
+    this._loadStageShow(ctx.offline ? "Loading download…" : "Loading episode…");
     this.video.playbackRate = this.speed;
     this._paintPlay();
     this._paintParty();
@@ -3308,6 +3330,7 @@ export class Player {
     this._cancelTip();
     this._cancelScrubPaint();
     this._spinnerHide();
+    this._loadStageHide();
     clearTimeout(this._seekGuard);
     this.pendingSeek = null;
     clearTimeout(this._maxTimer);
@@ -3413,6 +3436,7 @@ export class Player {
     this._playUrl = playUrl;
     this._usingMse = false;
 
+    if (!this._hasPlayed) this._loadStageShow("Buffering…");
     this.skipMarkers = normalizeSkip(source.skip);
     this._skipShown = null;
     this.skipBtn.hidden = true;
@@ -3447,7 +3471,8 @@ export class Player {
         this._spSchedulePrewarm();
         this._sbSchedule();
         this._renderQualityMenu();
-        this._spinnerHide();
+        // Round 46: spinner + loading stage stay until canplay/
+        // playing — manifest parsed is not a frame on screen yet.
         v.play().catch(() => this._autoplayBlocked());
         this._prefetchNext();
       });
@@ -4325,6 +4350,9 @@ export class Player {
     this._spinnerTimer = setTimeout(() => {
       this._spinnerTimer = null;
       this.spinner.classList.add("on");
+      // A stall after playback started is buffering, not loading;
+      // the stage card only returns before the first frame.
+      if (!this._hasPlayed) this._loadStageShow("Buffering…");
     }, SPINNER_GRACE_MS);
   }
 
@@ -4338,6 +4366,27 @@ export class Player {
     clearTimeout(this._spinnerTimer);
     this._spinnerTimer = null;
     this.spinner.classList.remove("on");
+    this._loadStageHide();
+  }
+
+  _loadStageShow(stage) {
+    if (!this.loadEl || this.miniMode) return;
+    if (stage) this.loadStage.textContent = stage;
+    const c = this.ctx || {};
+    this.loadTitle.textContent = c.animeTitle || "";
+    const no = c.epNumber ?? "";
+    const named = c.epTitle && c.epTitle !== `Episode ${no}` && c.epTitle !== String(no);
+    this.loadEp.textContent = no === "" ? "" : `Episode ${no}${named ? " · " + c.epTitle : ""}`;
+    const poster = c.poster ? assetUrl(c.poster) : "";
+    this.loadPoster.style.backgroundImage = poster ? `url("${poster.replace(/"/g, "%22")}")` : "";
+    this.loadEl.hidden = false;
+    this.root.classList.add("loading-stage");
+  }
+
+  _loadStageHide() {
+    if (!this.loadEl) return;
+    this.loadEl.hidden = true;
+    this.root.classList.remove("loading-stage");
   }
 
   _error(msg) {
@@ -4348,6 +4397,7 @@ export class Player {
   }
 
   _toast(msg, ms = 3200) {
+    if (!msg.startsWith("Aspect ")) this.toastEl.classList.remove("aspect");
     this.toastEl.textContent = msg;
     this.toastEl.classList.add("on");
     clearTimeout(this._toastTimer);

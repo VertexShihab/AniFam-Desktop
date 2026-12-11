@@ -25,9 +25,20 @@ export function onThemeChange(fn) {
   return () => listeners.delete(fn);
 }
 
+let paintedOnce = false;
 function paint() {
   const theme = resolvedTheme();
-  document.documentElement.dataset.theme = theme;
+  // Round 46: light->dark showed a pink wash frame — every surface
+  // transitioned its background/colour at its own duration through
+  // the tinted intermediate values. Suppress transitions for the
+  // flip itself; the new palette lands in one frame.
+  const root = document.documentElement;
+  if (paintedOnce && root.dataset.theme !== theme) {
+    root.classList.add("theme-switching");
+    requestAnimationFrame(() => requestAnimationFrame(() => root.classList.remove("theme-switching")));
+  }
+  paintedOnce = true;
+  root.dataset.theme = theme;
   // The window behind the page is painted by the main process, so a light page
   // over a dark frame shows dark bands while the window is resized.
   window.desktop?.setTheme?.(theme);

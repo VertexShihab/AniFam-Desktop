@@ -575,9 +575,12 @@ body.reduce-motion #sidebar { transition: none; }
    bar, notch and player bar never animate, and #bg-art's 1.4s poster
    crossfade runs underneath untouched. */
 .page-enter { animation: page-enter 320ms cubic-bezier(0.215, 0.61, 0.355, 1) both; }
+/* Round 46: transform only. The old opacity 0.15 layer multiplied
+   with every cascade item's opacity 0, so the whole page dimmed
+   twice on entry. The cascade owns the fade; this layer only rises. */
 @keyframes page-enter {
-  from { opacity: 0.15; transform: translateY(18px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { transform: translateY(18px); }
+  to { transform: translateY(0); }
 }
 
 /* Layer B, the per-item cascade (arrive.rs): each card / row / header

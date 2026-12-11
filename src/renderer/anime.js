@@ -68,7 +68,8 @@ const SAVE_ITEMS = [
 export async function animeView(host, id, hooks) {
   const gen = navToken();
   openPlayer = hooks.openPlayer;
-  host.replaceChildren(skeletonDetail());
+  if (!host.firstElementChild?.classList.contains("page-shell"))
+    host.replaceChildren(skeletonDetail());
 
   let anime;
   let resp;

@@ -17,6 +17,8 @@ import {
   nextNav,
   offlineState,
   pageLoading,
+  skeletonCards,
+  skeletonGenres,
   skeletonGrid,
   skeletonHome,
   toast,
@@ -58,6 +60,9 @@ const accountBtn = document.getElementById("account");
 /* ------------------------------ helpers ------------------------------ */
 
 function showSkeleton(node) {
+  // Round 46: the router already painted this route's skeleton as
+  // the shell; repainting it would be a second loading shape.
+  if (view.firstElementChild?.classList.contains("page-shell")) return;
   clear(view);
   view.append(node);
 }
@@ -311,8 +316,15 @@ function arriveHeaderFor(st, container) {
    history list animate identically, off screen. Tagging every row of
    an 800-row list cost a style recalc + animation + cleanup timer per
    row for nothing visible; cap each group at a generous screenful
-   (a full 22-card shelf still cascades whole). */
+   (a full 22-card shelf still cascades whole).
+   Round 46: that cap left a hole in the 66-tile genre grid — tiles
+   1-23 were delayed invisible while 24+ showed at once, so rows 2-3
+   were blank with row 4 visible under them. Groups up to 96 items
+   now cascade whole, with the delay counted by ROW (plus a small
+   per-column step) and capped, so nothing below a blank row is
+   visible first. Huge lists (800-row history) keep the 24 cap. */
 const ARRIVE_MAX_ITEMS = 24;
+const ARRIVE_WHOLE_MAX = 96;
 
 /* Collect the cascade groups currently in #view: one per container
    (header index 0, items after it), plus the loose standalone blocks
@@ -329,7 +341,16 @@ function collectArriveGroups(st) {
     if (header) items.push({ node: header, kind: "row", index: 0 });
     let realKids = 0;
     let skeletonKids = 0;
-    for (const k of container.children) {
+    const kids = [...container.children];
+    const whole = kids.length <= ARRIVE_WHOLE_MAX;
+    // Columns in the first row, for the row-based delay below.
+    let cols = 1;
+    if (whole && kids.length > ARRIVE_MAX_ITEMS) {
+      const top0 = kids[0].offsetTop;
+      const firstNextRow = kids.findIndex((k) => k.offsetTop > top0 + 2);
+      cols = firstNextRow > 0 ? firstNextRow : kids.length;
+    }
+    for (const k of kids) {
       // A skeleton child is either marked itself or is a skeleton
       // wrapper (a .grid/.eps of .sk rows appended into the real
       // container); real cards/rows never match a container class,
@@ -342,8 +363,11 @@ function collectArriveGroups(st) {
         skeletonKids++;
         continue;
       }
-      if (items.length < ARRIVE_MAX_ITEMS) {
-        items.push({ node: k, kind, index: realKids + (header ? 1 : 0) });
+      if (whole || items.length < ARRIVE_MAX_ITEMS) {
+        const index = whole && kids.length > ARRIVE_MAX_ITEMS
+          ? Math.min(8, Math.floor(realKids / cols) * 1.1 + (realKids % cols) * 0.08) + (header ? 0.5 : 0)
+          : realKids + (header ? 1 : 0);
+        items.push({ node: k, kind, index });
       }
       realKids++;
     }
@@ -646,7 +670,16 @@ function heroCarousel(items) {
     layers[front].classList.add("on");
     layers[1 - front].classList.remove("on");
     front = 1 - front;
+    // Round 46: crossfade the text — the outgoing block fades over
+    // the incoming one instead of vanishing, then the new text
+    // fading up from a blank gap.
+    const prev = info.querySelector(".hero-in:not(.leaving)");
     info.replaceChildren(slideInfo(a));
+    if (prev && !reduceMotionOn()) {
+      prev.classList.add("leaving");
+      info.append(prev);
+      setTimeout(() => prev.remove(), 340);
+    }
     heroCurrent = a;
     // The page tint follows the slide's poster, like ytm-rs follows the
     // playing track's cover. The player overlay sits over home and the hero
@@ -737,7 +770,14 @@ function heroCarousel(items) {
 async function homeView() {
   const gen = navToken();
   showSkeleton(skeletonHome());
+  // Round 46: hero, Continue Watching and shelves paint in ONE
+  // frame. The old order painted the hero, left a blank gap, then
+  // popped Continue Watching in when its fetch landed. Both fetches
+  // run together and the skeleton (hero + shelf shapes) holds the
+  // space until everything is ready.
+  const contPromise = library.continueWatching(14).catch(() => []);
   const data = await api.getHome();
+  const cont = await contPromise;
   // A newer route may have taken over while this was loading; never paint
   // over the page the user is actually on now.
   if (!isNavCurrent(gen)) return;
@@ -746,9 +786,6 @@ async function homeView() {
   const spot = data.spotlight || [];
   const hero = spot.length ? heroCarousel(spot) : null;
   if (hero) view.append(hero);
-
-  const cont = await library.continueWatching(14);
-  if (!isNavCurrent(gen)) return;
   if (cont.length) {
     view.append(
       el(
@@ -781,7 +818,7 @@ async function homeView() {
                   }
                 },
               },
-              el("div", { class: "art" }, el("img", { src: api.assetUrl(e.poster), loading: "lazy", decoding: "async", alt: "" })),
+              el("div", { class: "art" }, img(api.assetUrl(e.poster), "", "")),
               el("div", { class: "t" }, e.animeTitle),
               el("div", { class: "s" }, `EP ${e.epNumber ?? ""}`),
               el("div", { class: "progress" }, el("i", { style: `width:${Math.min(100, (e.time / e.duration) * 100)}%` }))
@@ -1244,7 +1281,7 @@ async function onEpisodeEnded() {
 
 async function searchView(q) {
   const gen = navToken();
-  showSkeleton(skeletonGrid());
+  showSkeleton(el("div", {}, el("div", { class: "section head-row" }, el("h2", { style: "margin:0" }, "Search")), skeletonGrid(16)));
   const resp = await api.search(q, 1);
   if (!isNavCurrent(gen)) return;
   const items = paged(resp);
@@ -1298,7 +1335,7 @@ async function myListView() {
     if (reset) {
       page = 1;
       clear(grid);
-      grid.append(skeletonGrid(6));
+      grid.append(...skeletonCards(16));
       clear(pager);
     }
     let resp;
@@ -1376,7 +1413,8 @@ async function myListView() {
    the player only seeks back into an episode left unfinished. */
 
 async function historyView(gen) {
-  clear(view);
+  // Keep the router's history skeleton up while the stats module
+  // loads; paint() clears and replaces it in one frame.
   const rows = Object.entries(store.progressSnapshot())
     .map(([id, v]) => ({ episodeId: Number(id), ...v }))
     .filter((e) => e.duration > 0 && e.animeId)
@@ -1610,7 +1648,7 @@ function fillGenreArt(gen, jobs) {
 
 async function genresView() {
   const gen = navToken();
-  showSkeleton(skeletonGrid());
+  showSkeleton(el("div", {}, el("div", { class: "section head-row" }, el("h2", { style: "margin:0" }, "Genres")), skeletonGenres()));
   let genres = [];
   try {
     genres = (await api.getGenres()) || [];
@@ -1738,7 +1776,10 @@ async function runRoute(gen) {
   // the click lands, online or offline. The view replaces the shell with
   // its own content (or an offline state with a retry button) when ready.
   clear(view);
-  const shell = pageLoading(ROUTE_TITLES[parts[0]] ?? "Home");
+  const SHELL_KINDS = { "": "home", genres: "genres", anime: "detail", continue: "rows",
+    history: "history", downloads: "downloads", profile: "profile", settings: "settings",
+    community: "community", mylist: "mylist" };
+  const shell = pageLoading(ROUTE_TITLES[parts[0]] ?? "Home", SHELL_KINDS[parts[0] ?? ""] || "grid");
   // The shell is a loading state, not the page: the page-enter engine
   // ignores it and animates the real content when the view paints it.
   shell.classList.add("page-shell");

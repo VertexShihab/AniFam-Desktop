@@ -415,6 +415,14 @@ export async function applyAnimeAccent(anime) {
   // the detail poster resolve it); the palette follows async below.
   const url = assetUrl(anime.poster || anime.banner || "");
   setBackdrop(url);
+  // Round 46: the tint lagged the hero slide by the palette fetch
+  // (0.5-1s). Paint a synchronous tint in the same frame as the
+  // slide — the cached palette when this poster was sampled before,
+  // otherwise the per-title fallback colour — then let the sampled
+  // palette refine it when it lands.
+  const cached = paletteCache.get(url);
+  if (cached) setTint(cached.accent, cached);
+  else setTint(fallbackColour(anime));
   const palette = await samplePosterMeta(url, anime);
   if (seq !== themeSeq) return;
   setTint(palette.accent, palette);
