@@ -1524,6 +1524,90 @@ function histRemoveTemplate() {
 
 /* ------------------------------ genres ------------------------------ */
 
+/* Round 42: the server's genre list carries curated artwork for most
+   genres, but some come back with image:null (11 of 66 when probed:
+   Adult Cast, Crossdressing, Detective, Educational, Gore,
+   High Stakes Game, Mythology, Performing Arts, Reincarnation,
+   Strategy Game, Urban Fantasy — the newer theme genres, each with
+   only a title or two tagged). Those tiles rendered as plain dark
+   plates next to artwork tiles, which reads as broken thumbnails.
+   The catalogue itself has art for them, though: every one of those
+   genres has at least one tagged anime with a poster. So a tile the
+   server gave no image (or whose image fails to load) borrows the
+   poster of a representative title from that genre's own browse
+   list. The lookup runs after the grid paints — the page never waits
+   on it — a few requests at a time so the mirrors are not stampeded,
+   and the result is remembered so repeat visits paint with art
+   immediately. A genre that later gains curated artwork uses that
+   instead: the fallback only ever fills a tile the server left bare,
+   and a failed lookup is not remembered, so the next visit retries. */
+const GENRE_ART_KEY = "anifam.genre-art";
+
+function readGenreArt() {
+  try {
+    const map = JSON.parse(localStorage.getItem(GENRE_ART_KEY));
+    return map && typeof map === "object" ? map : {};
+  } catch {
+    return {};
+  }
+}
+
+function rememberGenreArt(slug, art) {
+  const map = readGenreArt();
+  if (art) map[slug] = art;
+  else delete map[slug];
+  try {
+    localStorage.setItem(GENRE_ART_KEY, JSON.stringify(map));
+  } catch {
+    /* a full quota just means the lookup repeats next visit */
+  }
+}
+
+/** Paint borrowed artwork into a bare genre tile, trying each
+    candidate poster in turn if one turns out to be dead. */
+function paintGenreArt(tile, genre, candidates, onExhausted) {
+  const [art, ...rest] = candidates;
+  if (!art) {
+    onExhausted?.();
+    return;
+  }
+  const node = img(api.assetUrl(art), genre.name, "gt-bg");
+  node.addEventListener(
+    "error",
+    () => {
+      node.remove();
+      rememberGenreArt(genre.slug, null);
+      paintGenreArt(tile, genre, rest, onExhausted);
+    },
+    { once: true }
+  );
+  node.addEventListener("load", () => rememberGenreArt(genre.slug, art), { once: true });
+  tile.prepend(node);
+}
+
+/** Fill every bare tile in `jobs` ([{ tile, genre }]) from that
+    genre's browse list, three lookups at a time. */
+function fillGenreArt(gen, jobs) {
+  const queue = jobs.filter(({ tile }) => !tile.dataset.artLookup);
+  queue.forEach(({ tile }) => (tile.dataset.artLookup = "1"));
+  const worker = async () => {
+    while (queue.length) {
+      const { tile, genre } = queue.shift();
+      let candidates = [];
+      try {
+        const resp = await api.browse({ genre: genre.slug, page: 1, sort: "popular" });
+        const items = Array.isArray(resp) ? resp : resp?.data || resp?.items || [];
+        candidates = items.map((it) => it.banner || it.poster).filter(Boolean);
+      } catch {
+        /* offline or a dead mirror: the dark plate stays, unremembered */
+      }
+      if (!isNavCurrent(gen) || !tile.isConnected) continue;
+      paintGenreArt(tile, genre, candidates);
+    }
+  };
+  for (let i = 0; i < Math.min(3, queue.length); i++) worker();
+}
+
 async function genresView() {
   const gen = navToken();
   showSkeleton(skeletonGrid());
@@ -1550,20 +1634,43 @@ async function genresView() {
     view.append(empty("No genres returned."));
     return;
   }
+  const remembered = readGenreArt();
+  const bare = [];
   view.append(
     el(
       "div",
       { class: "genre-grid" },
-      genres.map((g) =>
-        el(
+      genres.map((g) => {
+        const tile = el(
           "button",
           { class: "genre-tile", onclick: () => (location.hash = `#/browse?genre=${encodeURIComponent(g.slug)}`) },
-          g.image ? img(api.assetUrl(g.image), g.name, "gt-bg") : null,
           el("span", { class: "gt-name" }, g.name)
-        )
-      )
+        );
+        if (g.image) {
+          const node = img(api.assetUrl(g.image), g.name, "gt-bg");
+          // A curated image that has died on the server leaves the
+          // same bare plate as a missing one — borrow art the same way.
+          node.addEventListener(
+            "error",
+            () => {
+              node.remove();
+              if (isNavCurrent(gen) && tile.isConnected) fillGenreArt(gen, [{ tile, genre: g }]);
+            },
+            { once: true }
+          );
+          tile.prepend(node);
+        } else if (remembered[g.slug]) {
+          paintGenreArt(tile, g, [remembered[g.slug]], () => {
+            if (isNavCurrent(gen) && tile.isConnected) fillGenreArt(gen, [{ tile, genre: g }]);
+          });
+        } else {
+          bare.push({ tile, genre: g });
+        }
+        return tile;
+      })
     )
   );
+  if (bare.length) fillGenreArt(gen, bare);
 }
 
 /* ------------------------------ router ------------------------------ */
