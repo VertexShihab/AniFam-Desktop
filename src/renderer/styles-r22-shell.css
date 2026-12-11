@@ -127,20 +127,9 @@
 }
 body.reduce-motion .ac-sw:hover { transform: none; }
 
-/* The rail's active pill and the My List badge hardcode the logo red in
-   styles-glass.css / styles.css. When a poster/custom accent is live
-   (accent.js stamps data-accent-mode on <html> only then), they follow
-   --accent like everything else; in red mode nothing here applies, so
-   the established look is untouched. */
-html[data-accent-mode][data-theme="light"] #sidebar #nav a.active,
-html[data-accent-mode][data-theme="light"] #sidebar #nav a.active .nav-ico {
-  color: var(--accent);
-}
-html[data-accent-mode][data-theme="dark"] #sidebar #nav a.active {
-  background: var(--accent);
-  box-shadow: 0 2px 10px color-mix(in srgb, var(--accent) 35%, transparent),
-    inset 0 1px 0 rgba(255, 255, 255, 0.2);
-}
+/* Round 41: the rail's active pill is ytm-rs's white 0.10 in every
+   accent mode (styles-glass.css); only the My List badge follows the
+   accent. */
 html[data-accent-mode] .nav-badge {
   /* Deepened like the original #d92b31 so white count text holds up
      even on a bright amber accent. */

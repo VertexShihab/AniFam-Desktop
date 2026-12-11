@@ -1,118 +1,70 @@
 /* ==========================================================================
-   AniFam — Glass redesign (styles-glass.css)
-   Loaded AFTER styles.css, so everything here is an override, not a fork.
-   Design sources (apple-design skill):
-   - liquid-glass.md: glass ONLY on the functional layer (sidebar + top bar).
-     Content stays opaque. Regular variant: blur 20-40px, fill 60-80%,
-     saturation boost ~1.2-1.5x, hairline highlight, scroll-edge fade.
-   - sidebars.md: at most two levels, hideable, no critical action at the
-     bottom, content extends beneath the sidebar.
-   - dark-mode.md: semantic colours, 4.5:1 contrast, soften whites.
-   - color.md › Liquid Glass color: glass has no inherent colour; colour is
-     applied sparingly. Labels stay monochrome over colourful glass.
-   - motion.md: motion purposeful, brief, cancellable; honour reduced motion.
-   Round 4 (2026-12-02): the theme is the REAL ytm-rs v0.4.0 app's own,
-   sampled off the running build (signed out) and the user's signed-in
-   screenshots. Static: near-black plum #0c0a0e with a faint #1e0517
-   glow at the top, sidebar darker than the page (#0e040f), active nav a
-   muted #342932 pill with white text, accent the logo red #ff3048.
-   Playing: the blurred poster cover tints the whole page (24% wash),
-   so a pink poster lands the page centre at #3c0731, and only the
-   playing episode's title goes pink #dc0da5. The player and the detail
-   hero pin their own dark variables (styles.css), so video and key art
-   are never washed out.
+   AniFam — ytm-rs theme layer (styles-glass.css), loaded after styles.css.
+   Round 41 (2026-12-11): rebuilt from ytm-rs code — see
+   THEME_ANALYSIS_YTMRS_R41.md. The blurred poster is the page, the accent
+   is extracted from the poster, chrome is white/black alpha over it,
+   surfaces are never tint-mixed. Player and detail hero pin their own
+   dark variables (styles.css) so video/key art are never washed out.
    ========================================================================== */
 
-/* Round 4 (2026-12-02): the theme is the REAL ytm-rs v0.4.0 app's own,
-   sampled off the running build. The tint is the poster's colour at
-   24% — the same mix the real app's blurred cover makes. With the
-   default tint (#0c0a0e, accent.js) the mix computes back to the static
-   bases, so a fresh home is near-black; with a pink poster the page
-   centre lands at #3c0731, exactly the real app's cover-tinted centre. */
-[data-theme="dark"][data-tinted="1"] {
-  --bg: color-mix(in srgb, rgb(var(--tint-rgb)) 24%, #0c0a0e);
-  --bg-2: color-mix(in srgb, rgb(var(--tint-rgb)) 28%, #141017);
-  --card: color-mix(in srgb, rgb(var(--tint-rgb)) 20%, #1c1820);
-  --raised: color-mix(in srgb, rgb(var(--tint-rgb)) 24%, #26222a);
-}
-/* Light, tinted: the same hue, only a few percent — a pastel wash. Bases
-   are ytm-rs's light tokens: #f6f4f8, #edeaf0, #fcfbfd, #efedf2. */
-[data-theme="light"][data-tinted="1"] {
-  --bg: color-mix(in srgb, rgb(var(--tint-rgb)) 7%, #f6f4f8);
-  --bg-2: color-mix(in srgb, rgb(var(--tint-rgb)) 9%, #edeaf0);
-  --card: color-mix(in srgb, rgb(var(--tint-rgb)) 5%, #fcfbfd);
-  --raised: color-mix(in srgb, rgb(var(--tint-rgb)) 7%, #efedf2);
-}
-/* Round 4, real app: the page background is two layers on #app (full
-   viewport, non-scrolling). The bottom layer is the static near-black
-   gradient — a faint #1e0517 glow at the top holding through the middle
-   and fading into #0c0a0e at the bottom, the real app's nothing-playing
-   look (sampled: top #1e0517, mid #1a0614, bottom #0e0511). The top
-   layer is the cover wash: the poster tint at 19%, centred
-   upper-middle and fading to the edges — the real app's blurred-cover
-   ambient background. (19%, not 24%: solving the two measured states —
-   static mid #1a0614 and pink-cover centre #3c0731 — gives a ~19%
-   mix over this base.) With the default tint (#0c0a0e) the wash layer
-   is invisible, so a fresh home is just the static gradient; with a
-   pink poster the centre lands at #3c0731.
-   #view itself is transparent, so the wash shows through everywhere. */
-[data-theme="dark"] #app {
-  background:
-    radial-gradient(120% 80% at 50% 42%, color-mix(in srgb, rgb(var(--tint-rgb)) 19%, transparent) 0%, color-mix(in srgb, rgb(var(--tint-rgb)) 19%, transparent) 30%, transparent 75%),
-    linear-gradient(180deg, rgb(30 5 23 / .55) 0%, rgb(29 5 21 / .55) 60%, rgb(12 10 14 / .75) 100%);
-}
+/* Round 41 (2026-12-11): the proper ytm-rs theme, from its code
+   (THEME_ANALYSIS_YTMRS_R41.md). Surfaces are NEVER tint-mixed — colour
+   comes from the blurred poster backdrop below and the cover-derived
+   accent (accent.js). The round 4/6 tint mixes and #app radial wash
+   are gone; --bg/--card/--raised stay at their fixed tokens. */
+[data-theme="dark"] #app { background: transparent; }
 [data-theme="dark"] #view { background: transparent; }
 
-/* Round 6 — the blurred-poster backdrop (ytm-rs CoverStatic, see
-   THEME_ANALYSIS_R6.md): the poster image itself, blurred, dimmed and
-   slightly enlarged, behind the whole app. Two layers crossfade over 1.4s
-   when the poster changes, exactly like the hero carousel. #app's own
-   gradient above is translucent and uses the SAME colours as the backdrop's
-   base, so with no poster the composite is exactly the round-4 static
-   gradient above; with a poster the art shows through at the tuned
-   strength. A CSS background-image has no CORS problem, so this shows the
-   poster's real colours even where palette sampling falls back. */
+/* The backdrop: ytm-rs Kawarp page params — blurred poster, saturation
+   x1.35, scale 1.12, dim 0.5 (bright posters dim further via --bg-dim,
+   accent.js readable_dim), 1.4s ease-in-out crossfade, shade gradient
+   black 0.12 -> 0.55 and the shader vignette (corners ~15% darker).
+   The slow drift approximates Kawarp's domain warp in CSS transform
+   only (no layout/paint cost beyond the compositor); it pauses under
+   prefers-reduced-motion. Idle (no poster) the base is ytm-rs's idle()
+   plum/indigo gradient through the same dim+shade. */
 #bg-art {
   position: fixed;
   inset: 0;
   z-index: 0;
   overflow: hidden;
   pointer-events: none;
-  background: linear-gradient(180deg, #1e0517 0%, #1d0515 60%, #0c0a0e 100%);
+  /* idle() corners pre-dimmed x0.5 (the layers carry their own filter;
+     a container filter would double-dim them). */
+  background: linear-gradient(105deg, #14091a 0%, #370916 55%, #140e35 130%);
 }
 #bg-art .bg-layer {
   position: absolute;
   inset: -6%;
   background-size: cover;
   background-position: center 30%;
-  filter: blur(90px) saturate(1.35) brightness(0.5);
+  filter: blur(90px) saturate(1.35) brightness(var(--bg-dim, 0.5));
   transform: scale(1.12);
   opacity: 0;
-  transition: opacity 1.4s ease;
+  transition: opacity 1.4s cubic-bezier(0.42, 0, 0.58, 1);
+  animation: bg-drift 90s ease-in-out infinite alternate;
 }
 #bg-art .bg-layer.on { opacity: 1; }
+@keyframes bg-drift {
+  from { transform: scale(1.12) translate(0, 0) rotate(0deg); }
+  to { transform: scale(1.18) translate(-1.5%, 1%) rotate(0.6deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #bg-art .bg-layer { animation: none; }
+}
 #bg-scrim {
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgb(0 0 0 / .05), rgb(0 0 0 / .25));
+  background:
+    radial-gradient(120% 120% at 50% 50%, transparent 55%, rgba(0, 0, 0, 0.15) 100%),
+    linear-gradient(180deg, rgba(0, 0, 0, 0.12), rgba(0, 0, 0, 0.55));
 }
-/* Light: the art at full strength under the white wash (ytm-rs light does
-   the same: 212/255 white over the art), and the light page base behind it. */
+/* Light: art at full strength, saturation x1.35, under the white wash
+   212/255 (ytm-rs light pages). No shade/vignette. */
 [data-theme="light"] #app { background: transparent; }
 [data-theme="light"] #bg-art { background: #f6f4f8; }
-[data-theme="light"] #bg-art .bg-layer { filter: blur(90px) saturate(1.1) brightness(1); }
-[data-theme="light"] #bg-scrim { background: rgb(255 255 255 / .83); }
-[data-theme="light"][data-tinted="1"] #view {
-  background: radial-gradient(120% 90% at 50% 22%, color-mix(in srgb, rgb(var(--tint-rgb)) 5%, transparent), transparent 72%);
-}
-
-/* Profile page: the old blanket `animation: none` on .pf is gone (round
-   18). It existed because the old `pagein` fade replayed on every
-   in-place repaint (account refresh), which made the page flicker. The
-   round-18 page-enter engine in app.js only animates on a route change
-   and explicitly stands down when a repaint replaces the page, so
-   navigating TO the profile animates like every other page while a
-   refresh repaint stays still. */
+[data-theme="light"] #bg-art .bg-layer { filter: blur(90px) saturate(1.35) brightness(1); }
+[data-theme="light"] #bg-scrim { background: rgb(255 255 255 / .831); }
 
 :root {
   --sidebar-w: 68px;
@@ -161,46 +113,17 @@
   display: flex;
   flex-direction: column;
   z-index: 40;
-  /* Regular Liquid Glass: blur + saturation + translucent fill + hairline. */
+  /* ytm-rs SidebarStyle::Glass = panel(0.28): black 28% over the art
+     in dark, white 28% in light. No blur, no border, no radius. */
   background: var(--glass-fill);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
-  backdrop-filter: blur(24px) saturate(1.4);
-  border-right: 1px solid var(--line);
-  /* A hairline of light along the top edge and a faint falloff below it, so
-     the bar reads as a surface with depth instead of a flat coloured box.
-     The fill is the rail theme pick: frosted white 0.6 in light, flat plum #11040e in dark. */
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 160px);
-  /* A hairline of light along the top edge and a faint falloff below it, so
-     the bar reads as a surface with depth instead of a flat coloured box.
-     The fill is the rail theme pick: frosted white 0.6 in light, flat plum #11040e in dark. */
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 160px);
   transition: width var(--slow) var(--ease), background var(--slow) var(--ease);
   overflow: hidden;
 }
 
-/* Rail theme pick (user, 2026-12-03): Option 1 "Glass Pill" for LIGHT —
-   frosted translucent rail, so the blurred poster behind shows through.
-   0.6 white + the 24px blur/saturate on #sidebar reads as glass, not
-   solid white. The active pill below is soft white with a red icon. */
-[data-theme="light"] #sidebar {
-  --glass-fill: rgba(255, 255, 255, 0.6);
-}
-
-/* Rail theme pick (user, 2026-12-03): Option 2 "Dark Plum" for DARK —
-   flat #11040e, the app's plum sidebar colour from the round-4 real-app
-   measurement. Deliberately NOT tint-mixed: the rail stays plum even
-   when the page behind is tinted by a poster (the tinted rule below
-   keeps the same flat fill). Supersedes the round-4 8% tint mix. */
-[data-theme="dark"] #sidebar {
-  --glass-fill: #11040e;
-}
-
-/* Same flat plum tinted or not. */
-[data-theme="dark"][data-tinted="1"] #sidebar {
-  --glass-fill: #11040e;
-}
+/* Round 41 supersedes the 2026-12-03 rail picks (Glass Pill / Dark
+   Plum) at the user's word for the proper ytm-rs theme: panel(0.28). */
+[data-theme="light"] #sidebar { --glass-fill: rgba(255, 255, 255, 0.28); }
+[data-theme="dark"] #sidebar { --glass-fill: rgba(0, 0, 0, 0.28); }
 
 /* Sidefix: the brand row is just the logo now — the expanded 248px
    sidebar with wordmark, version pill and side labels was rejected by
@@ -222,7 +145,7 @@
    identical, so this changes nothing visually; the swap rule is gone so
    the two themes can never drift apart.) */
 /* Dark Plum rail: the logo carries a subtle red glow, as in the mockup. */
-[data-theme="dark"] .side-brand .mark { filter: drop-shadow(0 0 6px rgba(255, 48, 72, 0.45)); }
+
 
 /* Sidebar nav: a single icon-only column in the 68px rail — one 44px
    pill per item, centred, no labels, no section headers. The item's
@@ -231,7 +154,7 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   padding: 16px 0;
   flex: 1;
   min-height: 0;
@@ -246,53 +169,36 @@
   display: grid;
   place-items: center;
   width: 44px;
-  height: 44px;
+  height: 42px;
   flex: 0 0 auto;
-  border-radius: 12px;
+  /* ytm-rs nav pill radius: (18 x 0.6) = 10.8. */
+  border-radius: 11px;
   text-decoration: none;
   color: var(--muted);
   transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 #sidebar #nav a::after { display: none; }
-#sidebar #nav a:hover { color: var(--text); background: var(--ov-1); }
+#sidebar #nav a:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); }
+[data-theme="light"] #sidebar #nav a:hover { background: rgba(0, 0, 0, 0.05); }
+/* ytm-rs NavStyle::Pill: selected = white 0.10 (black 0.10 in light),
+   icon dim -> text. No accent fill, no shadow. */
 #sidebar #nav a.active {
-  color: var(--text-strong);
-  background: var(--ov-2);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.10);
 }
-/* Rail theme pick (user, 2026-12-03) — Glass Pill, LIGHT: the active
-   item is a soft white pill with a red icon, floating on the frosted
-   rail. */
-[data-theme="light"] #sidebar #nav a.active {
-  background: rgba(255, 255, 255, 0.85);
-  box-shadow: 0 1px 6px rgba(20, 10, 25, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
-  color: #ff3048;
-}
-[data-theme="light"] #sidebar #nav a.active .nav-ico { color: #ff3048; }
-/* Rail theme pick (user, 2026-12-03) — Dark Plum, DARK: the active item
-   is a solid red #ff3048 pill with a WHITE icon. This supersedes the
-   round-4 muted #342932 pill for the nav only — chips elsewhere keep
-   #342932. */
-[data-theme="dark"] #sidebar #nav a.active {
-  background: #ff3048;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 2px 10px rgba(255, 48, 72, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.2);
-  color: #ffffff;
-}
-[data-theme="dark"] #sidebar #nav a.active .nav-ico { color: #ffffff; }
-/* Dark Plum rail: inactive icons (and the settings gear) are #b2acba,
-   the round-4 measured secondary — explicit here so the rail never
-   inherits a future --muted change. Light keeps var(--muted) (#6b6b78). */
+[data-theme="light"] #sidebar #nav a.active { background: rgba(0, 0, 0, 0.10); }
 [data-theme="dark"] #sidebar #nav a { color: #b2acba; }
+[data-theme="dark"] #sidebar #nav a:hover,
+[data-theme="dark"] #sidebar #nav a.active { color: #f2f0f5; }
 [data-theme="dark"] .side-settings { color: #b2acba; }
 .nav-ico {
-  width: 20px;
-  height: 20px;
+  width: 19px;
+  height: 19px;
   flex: 0 0 auto;
   display: grid;
   place-items: center;
 }
-.nav-ico svg { width: 20px; height: 20px; }
+.nav-ico svg { width: 19px; height: 19px; }
 
 .side-foot {
   flex: 0 0 auto;
@@ -305,16 +211,17 @@
   display: grid;
   place-items: center;
   width: 44px;
-  height: 44px;
+  height: 42px;
   padding: 0;
   border: 0;
-  border-radius: 12px;
+  border-radius: 11px;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
   transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.side-settings:hover { color: var(--text); background: var(--ov-1); }
+.side-settings:hover { color: var(--text); background: rgba(255, 255, 255, 0.05); }
+[data-theme="light"] .side-settings:hover { background: rgba(0, 0, 0, 0.05); }
 
 /* Sidefix: the collapsed-sidebar rules are gone with the collapse
    behaviour itself. The sidebar is always the narrow 68px icon-only
@@ -334,11 +241,9 @@
      edge) by 4px instead of sliding under it. */
   padding: 0 154px 0 16px;
   gap: 10px;
-  /* Glass, like the sidebar — the bar floats above scrolling content. */
-  background: var(--glass-fill);
-  -webkit-backdrop-filter: blur(24px) saturate(1.4);
-  backdrop-filter: blur(24px) saturate(1.4);
-  border-bottom: 1px solid var(--line);
+  /* ytm-rs top row: no fill, no border, no blur — the backdrop shows
+     through; search and the notch carry their own fills. */
+  background: transparent;
   /* Frameless window: the bar is the drag handle. Round 14: the real
      cross-platform drag handle is data-tauri-drag-region="deep" on the
      element (Tauri's injected drag script calls start_dragging, which works
@@ -347,14 +252,7 @@
   -webkit-app-region: drag;
   transition: background var(--slow) var(--ease), box-shadow var(--slow) var(--ease);
 }
-[data-theme="light"] #topbar { --glass-fill: rgba(255, 255, 255, 0.72); }
-/* Round 4, real app: the top bar has no visible lift of its own — it is
-   transparent and shows the page gradient/wash behind it, exactly like
-   the real app's top strip. The search field and the window cluster
-   carry their own glass. */
-[data-theme="dark"] #topbar { --glass-fill: transparent; }
-[data-theme="dark"][data-tinted="1"] #topbar { --glass-fill: transparent; }
-#topbar.lifted { box-shadow: var(--shadow); }
+#topbar.lifted { box-shadow: none; }
 
 /* Everything interactive in the bar opts out of dragging. */
 #topbar button, #topbar input, #topbar form, #topbar a { -webkit-app-region: no-drag; }
@@ -371,14 +269,15 @@
   display: grid;
   place-items: center;
   border: 0;
-  border-radius: 9px;
+  border-radius: 50%;
   background: transparent;
   color: var(--muted);
   cursor: pointer;
   transition: background var(--fast) var(--ease), color var(--fast) var(--ease), transform var(--fast) var(--ease);
 }
-.icon-btn:hover { background: var(--ov-2); color: var(--text); }
-.icon-btn:active { transform: scale(0.94); }
+.icon-btn:hover { background: rgba(255, 255, 255, 0.10); color: var(--text); }
+[data-theme="light"] .icon-btn:hover { background: rgba(0, 0, 0, 0.10); }
+.icon-btn:active { transform: scale(0.9); }
 .icon-btn:disabled { opacity: 0.35; cursor: default; }
 .icon-btn svg { width: 18px; height: 18px; }
 
@@ -408,17 +307,6 @@
 
 .nav-arrows { display: flex; gap: 2px; align-items: center; }
 
-/* Search glass (dark): 0.08 fill, thin border, subtle backdrop blur —
-   the real app's search field samples #331b2a, which is exactly white
-   0.08 over the top glow. The field floats on the bar. The fill lives on
-   the form now (the input inside it is transparent), and only while the
-   bar is open — collapsed it is a plain icon button. */
-[data-theme="dark"] #searchform.open {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  -webkit-backdrop-filter: blur(12px) saturate(1.2);
-  backdrop-filter: blur(12px) saturate(1.2);
-}
 
 /* ------------------------------ window controls ------------------------------
    Round 18: the ytm-rs notch, copied at its measured geometry
@@ -698,10 +586,8 @@ body.reduce-motion .arrive { animation: none !important; }
    so the UI stays legible (liquid-glass.md › Review checklist). */
 @media (prefers-reduced-transparency: reduce) {
   #sidebar, #topbar { -webkit-backdrop-filter: none; backdrop-filter: none; }
-  [data-theme="light"] #sidebar, [data-theme="light"] #topbar { background: #fff; }
-  /* Dark rail keeps its plum even with glass off; the top bar is untouched. */
-  [data-theme="dark"] #sidebar { background: #11040e; }
-  [data-theme="dark"] #topbar { background: #0e040f; }
+  [data-theme="light"] #sidebar, [data-theme="light"] #topbar { background: #f6f4f8; }
+  [data-theme="dark"] #sidebar, [data-theme="dark"] #topbar { background: #0c0a0e; }
 }
 @media (prefers-contrast: more) {
   #sidebar, #topbar { border-color: var(--line-2); }
@@ -717,7 +603,7 @@ body.reduce-motion .arrive { animation: none !important; }
    sits on the page instead of floating off it. Nothing structural changes. */
 .section { padding-top: 24px; }
 /* ytm-rs section headings (preset.rs): 24px bold. */
-.section h2 { font-size: 24px; letter-spacing: -0.4px; }
+.section h2 { font-size: 24px; font-weight: 800; letter-spacing: 0; }
 .sec-head { margin-bottom: 2px; }
 .sec-link {
   padding: 4px 10px;
@@ -725,22 +611,15 @@ body.reduce-motion .arrive { animation: none !important; }
   transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .sec-link:hover { background: var(--ov-1); }
-.card:hover {
-  transform: translateY(-4px);
-  filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.28));
-}
+/* ytm-rs cards do not lift or shadow on hover (lift_px 0). */
 .hero { box-shadow: var(--shadow); }
-.hero-info h1 { letter-spacing: -0.8px; }
+.hero-info h1 { letter-spacing: 0; }
 .btn { transition: background var(--fast) var(--ease), transform var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
-.btn:hover { transform: translateY(-1px); }
-.btn.primary { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22); }
-.btn.primary:hover { box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28); }
+.btn.primary { box-shadow: none; }
+
 .grid { gap: 16px; }
-/* Round 4, real app: category chips are translucent dark mauve
-   rgba(255, 255, 255, 0.08) with a subtle backdrop blur and a thin
-   border — the real app's chips sample #2f1b28, which is exactly white
-   0.08 over the page. Covers the hero tag pills, detail sub/dub chips,
-   option pills, filter/sort pills and the small badges. */
+/* Round 41, ytm-rs chips: rest white 0.09, hover 0.15, no border, no
+   blur; selected is the text-colour fill with dark ink (below). */
 [data-theme="dark"] .pill,
 [data-theme="dark"] .an-chip.sub,
 [data-theme="dark"] .an-chip.dub,
@@ -748,45 +627,56 @@ body.reduce-motion .arrive { animation: none !important; }
 [data-theme="dark"] .fw-filter,
 [data-theme="dark"] .cmt-sort,
 [data-theme="dark"] .w2g-tab {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid transparent;
+}
+[data-theme="light"] .pill,
+[data-theme="light"] .opt-pill,
+[data-theme="light"] .fw-filter,
+[data-theme="light"] .cmt-sort,
+[data-theme="light"] .w2g-tab {
+  background: rgba(0, 0, 0, 0.09);
+  border: 1px solid transparent;
 }
 [data-theme="dark"] .eb,
 [data-theme="dark"] .eb.sub,
 [data-theme="dark"] .eb.dub,
 [data-theme="dark"] .eb.fill {
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid transparent;
 }
 /* .eb.watched is NOT in that list: its base rule already paints the
    muted pill (accent-dim fill + accent-soft text). */
 
-/* Round 4, real app: every "on" chip is the same muted pill as the
-   active nav item — #342932 fill, hairline border, white text. The base
-   rules already use --accent-dim/--accent-edge; this only makes the
-   treatment explicit in dark mode. */
-[data-theme="dark"] .pill.accent,
-[data-theme="dark"] .opt-pill.on,
-[data-theme="dark"] .fs-chips .opt-pill.on {
-  background: #342932;
-  border-color: rgba(255, 255, 255, 0.14);
-  color: #f2f0f5;
+/* Selected chip = text-colour fill, on-text ink (ytm-rs ChipStyle::Pill). */
+.opt-pill.on,
+.fs-chips .opt-pill.on,
+.tab.on,
+.av-tab.on {
+  background: var(--text);
+  border-color: transparent;
+  color: #0f0f0f;
+}
+[data-theme="light"] .opt-pill.on,
+[data-theme="light"] .fs-chips .opt-pill.on,
+[data-theme="light"] .tab.on,
+[data-theme="light"] .av-tab.on {
+  background: var(--text);
+  color: #ffffff;
 }
 
 /* Round 4, real app: the "now playing" item — the episode row for the
    episode in progress (.seen = has saved progress) sits on the tinted
-   card surface, and ONLY its title goes pink #dc0da5, the real app's
+   card surface, and ONLY its title takes the cover accent, the real app's
    playing-track pink. Pink appears nowhere else in the UI. */
 [data-theme="dark"] .eprow.seen {
   background: var(--card);
   border: 1px solid var(--line-2);
 }
-[data-theme="dark"] .eprow.seen .eprow-title { color: #dc0da5; }
+[data-theme="dark"] .eprow.seen .eprow-title { color: var(--accent-soft); }
 /* Round 13: same pink title in light theme — a marked-watched episode
    reads as watched in both themes (chip + bar alone are not enough). */
-[data-theme="light"] .eprow.seen .eprow-title { color: #dc0da5; }
+[data-theme="light"] .eprow.seen .eprow-title { color: var(--accent-soft); }
 
 /* Tinted pages: the big surfaces get a hairline highlight so the wash reads
    as glass, not as a flat colour fill. */

@@ -1,7 +1,12 @@
-/* Round 14: DM Sans, bundled locally — one variable woff2
-   (assets/fonts/dm-sans.woff2, opsz 9-40 + wght 100-1000) covers every
-   weight the app uses (400/500/600/700/800/900). No CDN: the file ships
-   inside the app, so the type looks identical offline. */
+/* Round 41: Inter, ytm-rs's default interface face (preset app.font
+   "inter"; theme.rs bundled faces Regular/Medium/SemiBold/ExtraBold,
+   where "bold" is the ExtraBold file). Bundled locally as woff2, no CDN.
+   DM Sans stays bundled as a fallback face only — in ytm-rs it is a
+   lyrics/alternate-theme font, not the UI face. */
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 400; font-display: swap; src: url("assets/fonts/inter-Regular.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 500; font-display: swap; src: url("assets/fonts/inter-Medium.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 600; font-display: swap; src: url("assets/fonts/inter-SemiBold.woff2") format("woff2"); }
+@font-face { font-family: "Inter"; font-style: normal; font-weight: 700 900; font-display: swap; src: url("assets/fonts/inter-ExtraBold.woff2") format("woff2"); }
 @font-face {
   font-family: "DM Sans";
   font-style: normal;
@@ -25,8 +30,10 @@
      "on" chip in the app reads as that pill, white text on top. */
   --accent: #ff3048;
   --accent-soft: #ff3048;
-  --accent-dim: #342932;
-  --accent-edge: rgba(255, 255, 255, 0.14);
+  /* Round 41: selection is the text-colour pill (ytm-rs chip/nav), so
+     --accent-dim is just the accent at wash alpha for tinted states. */
+  --accent-dim: rgba(255, 48, 72, 0.18);
+  --accent-edge: rgba(255, 48, 72, 0.35);
 
   /* Round 4, dark: the real app's static tokens (theme.rs, sampled off
      the running v0.4.0 build) — near-black plum base #0c0a0e, surface
@@ -44,6 +51,9 @@
   /* Body copy that should sit a step under a heading without going grey. */
   --text-2: #b2acba;
   --muted: #b2acba;
+  /* ytm-rs third text tier (theme.rs TEXT_FAINT): counts, hints,
+     placeholders. */
+  --faint: #827c8c;
   --line: rgba(255, 255, 255, 0.08);
   --line-2: rgba(255, 255, 255, 0.14);
 
@@ -62,9 +72,10 @@
      controls 18. In CSS px the art reads too square at 3, so the scale is
      kept one step up from ytm-rs's own — panels 8, cards 8, small 4 — which
      lands the same tight look at this density. */
-  --r-sm: 4px;
+  /* Round 41, ytm-rs preset: card 8, thumb 5, panel/menu 14. */
+  --r-sm: 5px;
   --r: 8px;
-  --r-lg: 12px;
+  --r-lg: 14px;
   --pill: 999px;
 
   /* One page inset for every screen, so content does not step left or right as
@@ -93,9 +104,11 @@
   --ov-5: rgba(255, 255, 255, 0.55);
   --ov-6: rgba(255, 255, 255, 0.92);
 
-  --ease: cubic-bezier(0.22, 0, 0.28, 1);
-  --fast: 130ms;
-  --slow: 190ms;
+  /* ytm-rs motion: ease-out cubic; written hover 0.15s / selected 0.2s
+     run at SPEED 0.65 (theme.rs), so ~98ms / 130ms. */
+  --ease: cubic-bezier(0.215, 0.61, 0.355, 1);
+  --fast: 98ms;
+  --slow: 130ms;
   /* ytm-rs popup shadow (theme.rs › visuals): 0 8px, blur 28, black 50%. */
   --shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
   --shadow-lg: 0 26px 64px rgba(0, 0, 0, 0.62);
@@ -121,6 +134,7 @@
   --text-2: #b2acba;
   --text-strong: #f2f0f5;
   --muted: #b2acba;
+  --faint: #827c8c;
   --line: rgba(255, 255, 255, 0.08);
   --line-2: rgba(255, 255, 255, 0.14);
   --solid: #ffffff;
@@ -162,6 +176,7 @@
   --text-strong: #000000;
   --text-2: #56525e;
   --muted: #6b6b78;
+  --faint: #7c7684;
   --line: rgba(0, 0, 0, 0.08);
   --line-2: rgba(0, 0, 0, 0.14);
 
@@ -194,6 +209,8 @@
    not smear a blue selection over the UI. Fields the user types into keep theirs. */
 * { user-select: none; }
 input, textarea, [contenteditable="true"] { user-select: text; }
+::selection { background: rgba(255, 48, 72, 0.5); }
+[data-theme="light"] ::selection { background: rgba(255, 48, 72, 0.3); }
 
 /* Flex/inline-block rules below would otherwise beat the UA's [hidden] rule. */
 [hidden] { display: none !important; }
@@ -213,7 +230,7 @@ html, body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font: 14px/1.5 "DM Sans", "Segoe UI", system-ui, sans-serif;
+  font: 14px/1.5 "Inter", "DM Sans", "Segoe UI", system-ui, sans-serif;
   overflow: hidden;
 }
 
@@ -222,7 +239,7 @@ button, input, select { font: inherit; color: inherit; }
 /* One scrollbar for every scroller in the app. Anything that did not get its
    own rules — modals, popovers, suggestion lists, subtitle boxes — used to fall
    back to the platform's chunky light one. */
-::-webkit-scrollbar { width: 11px; height: 11px; }
+::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 ::-webkit-scrollbar-thumb {
   background: var(--ov-2);
@@ -303,11 +320,14 @@ button, input, select { font: inherit; color: inherit; }
     background var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 #searchform.open {
-  width: 300px; max-width: 34vw;
-  border-radius: var(--pill);
-  border-color: var(--line); background: var(--ov-1);
+  /* ytm-rs search: 42px tall, radius 21, white 0.09 fill, no border. */
+  width: 300px; max-width: 34vw; height: 42px;
+  border-radius: 21px;
+  border-color: transparent; background: rgba(255, 255, 255, 0.09);
 }
-#searchform.open:focus-within { border-color: var(--accent-edge); background: var(--ov-2); }
+[data-theme="light"] #searchform.open { background: rgba(0, 0, 0, 0.09); }
+#searchform.open:focus-within { border-color: transparent; background: rgba(255, 255, 255, 0.14); }
+[data-theme="light"] #searchform.open:focus-within { background: rgba(0, 0, 0, 0.14); }
 /* The magnifier is a real button now: it opens the bar, and closes it
    again when it is already open. Round, so it reads as a plain icon
    button both collapsed and at the left end of the open pill. */
@@ -315,7 +335,7 @@ button, input, select { font: inherit; color: inherit; }
 #searchbox {
   flex: 1 1 auto; min-width: 0; width: 0; padding: 0;
   border: 0; outline: none; background: transparent;
-  font-size: 12.5px; opacity: 0; pointer-events: none;
+  font-size: 15px; opacity: 0; pointer-events: none;
   transition: opacity 160ms var(--ease) 60ms, padding 240ms var(--ease);
   -webkit-appearance: none; appearance: none;
 }
@@ -323,7 +343,7 @@ button, input, select { font: inherit; color: inherit; }
   width: auto; padding: 8px 4px 8px 2px; opacity: 1; pointer-events: auto;
 }
 #searchbox::-webkit-search-cancel-button { display: none; }
-#searchbox::placeholder { color: var(--muted); }
+#searchbox::placeholder { color: var(--faint); }
 /* The X only exists while the bar is open; it closes the bar (Esc does
    the same). Hidden with width 0 so it takes no space when collapsed. */
 .search-close {
@@ -383,7 +403,7 @@ button, input, select { font: inherit; color: inherit; }
 #view > .loader { min-height: 100%; }
 
 .section { padding: 24px var(--gutter) 4px; }
-.section h2 { font-size: 19px; margin: 0 0 16px; letter-spacing: -0.2px; }
+.section h2 { font-size: 24px; font-weight: 800; margin: 0 0 16px; letter-spacing: 0; }
 
 /* ---------- hero ---------- */
 /* Tall enough to carry a backdrop, short enough that a shelf is still visible
@@ -453,11 +473,13 @@ button, input, select { font: inherit; color: inherit; }
 .hero-dot.on { width: 20px; background: var(--solid); }
 
 .btn {
-  padding: 12px 24px; border-radius: var(--r); border: 1px solid var(--line);
-  background: var(--ov-1); cursor: pointer; font-weight: 700;
+  /* ytm-rs controls: radius 18 (chrome.radius), fill white 0.08,
+     hover 0.14, semibold label. */
+  padding: 10px 20px; border-radius: 18px; border: 1px solid transparent;
+  background: var(--ov-1); cursor: pointer; font-weight: 600;
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
 }
-.btn:hover { background: var(--ov-3); }
+.btn:hover { background: var(--ov-2); }
 .btn.primary { background: var(--solid); border-color: transparent; color: var(--solid-ink); }
 .btn.primary:hover { background: var(--solid-hi); }
 
@@ -480,24 +502,24 @@ button, input, select { font: inherit; color: inherit; }
   width: 100%; aspect-ratio: 2 / 3; object-fit: cover; display: block;
   transition: transform 260ms var(--ease), filter var(--fast) var(--ease);
 }
-.card:hover .art, .card:focus-visible .art { border-color: var(--line-2); }
-.card:hover .art img, .card:focus-visible .art img { transform: scale(1.045); filter: brightness(1.06); }
+/* ytm-rs card hover: image zooms 1.06 and dims 0.28; no border change. */
+.card:hover .art img, .card:focus-visible .art img { transform: scale(1.06); filter: brightness(0.72); }
 .card:active .art img { transform: scale(1.01); }
 
 /* Two lines are always reserved, so a one-line title does not lift its own
    meta line and progress bar above the rest of the shelf. Every value below is
    in em, so the whole caption block stays level whatever the type scale is. */
 .card .t {
-  margin-top: 8px; font-weight: 600; font-size: 13px; line-height: 1.32;
-  min-height: 2.64em; letter-spacing: -0.05px;
+  margin-top: 8px; font-weight: 600; font-size: 14.5px; line-height: 1.32;
+  min-height: 2.64em; letter-spacing: 0;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
 }
 .card .s {
-  color: var(--muted); font-size: 11.5px; line-height: 1.4; min-height: 1.4em;
-  letter-spacing: 0.1px;
+  color: var(--muted); font-size: 13px; line-height: 1.4; min-height: 1.4em;
+  letter-spacing: 0;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.card .progress { height: 3px; background: var(--ov-3); border-radius: var(--pill); margin-top: 8px; }
+.card .progress { height: 3px; background: rgba(255,255,255,0.12); border-radius: var(--pill); margin-top: 8px; }
 .card .progress > i { display: block; height: 100%; background: var(--accent); border-radius: var(--pill); }
 
 /* A section header that carries an action on the far right. */
@@ -586,7 +608,7 @@ button, input, select { font: inherit; color: inherit; }
 .cw-body { flex: 1; min-width: 0; }
 .cw-title { font-weight: 700; font-size: 14.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cw-meta { color: var(--muted); font-size: 12px; margin: 4px 0 8px; }
-.cw-bar { height: 3px; max-width: 440px; border-radius: var(--pill); background: var(--ov-2); }
+.cw-bar { height: 3px; max-width: 440px; border-radius: var(--pill); background: rgba(255,255,255,0.12); }
 .cw-bar i { display: block; height: 100%; border-radius: var(--pill); background: var(--accent); }
 .cw-more {
   width: 34px; height: 34px; flex: 0 0 auto; display: grid; place-items: center;

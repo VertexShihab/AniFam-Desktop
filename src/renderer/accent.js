@@ -47,6 +47,7 @@ const MODE_KEY = "anifam.accent-mode";
 const CUSTOM_KEY = "anifam.accent-custom";
 const ACCENT_MODES = ["poster", "red", "custom"];
 let currentTint = null;
+let currentMeta = null; // { brightness, colour } of the current poster
 
 // Default page tint (no anime open): the static base #0c0a0e (round 4,
 // the real app's nothing-playing colour). At 24% it mixes back to the
@@ -121,65 +122,141 @@ function rgbToHex(r, g, b) {
   return `#${p(r)}${p(g)}${p(b)}`;
 }
 
-// Median-cut-lite: sample a 24x24 canvas, bucket vivid pixels, take the
-// biggest bucket's mean. Near-black / near-white / grey pixels are ignored so
-// a dark poster doesn't just return black.
+// ytm-rs art::analyse, mirrored: vivid pixels (max > 0.45, score =
+// sat^2 * (1-|max-0.75|) * smoothstep(0.45,0.6,max) > 0.05) are bucketed
+// into 12 hue sectors; the strongest 3-bin group covering >= 1.5% of the
+// poster wins, its score-weighted mean is lifted (max channel -> 220,
+// gain cap 3.5) and washed toward white until luma >= 90. Greyscale
+// posters get a neutral accent (210 dark / 140 pale); colourful-but-dull
+// posters get their mean lifted gently and faded toward neutral.
+// `data` is RGBA pixels of a 64x64 centre-square crop, like the sleeve.
+export function analysePixels(data) {
+  const smoothstep = (a, b, x) => {
+    const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
+    return t * t * (3 - 2 * t);
+  };
+  const lift = (c, cap) => {
+    const max = Math.max(c[0], c[1], c[2], 1);
+    const k = Math.min(cap, Math.max(1, 220 / max));
+    return c.map((v) => Math.min(255, Math.trunc(v * k)));
+  };
+  const sum = [0, 0, 0];
+  const bins = Array.from({ length: 12 }, () => [0, 0, 0, 0, 0]);
+  let n = 0, chroma = 0, bucketN = 0, brightness = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const rgb = [data[i] / 255, data[i + 1] / 255, data[i + 2] / 255];
+    sum[0] += rgb[0]; sum[1] += rgb[1]; sum[2] += rgb[2];
+    n += 1;
+    brightness += 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2];
+    const max = Math.max(...rgb), min = Math.min(...rgb);
+    chroma += max - min;
+    if (max <= 0.45) continue;
+    const sat = (max - min) / max;
+    const score = sat * sat * (1 - Math.abs(max - 0.75)) * smoothstep(0.45, 0.6, max);
+    if (score <= 0.05) continue;
+    const d = max - min;
+    let h;
+    if (max === rgb[0]) h = (((rgb[1] - rgb[2]) / d) % 6 + 6) % 6;
+    else if (max === rgb[1]) h = (rgb[2] - rgb[0]) / d + 2;
+    else h = (rgb[0] - rgb[1]) / d + 4;
+    const bin = bins[Math.min(11, Math.trunc(h / 6 * 12))];
+    bin[0] += rgb[0] * score; bin[1] += rgb[1] * score; bin[2] += rgb[2] * score;
+    bin[3] += score; bin[4] += 1;
+    bucketN += 1;
+  }
+  const mean = sum.map((v) => v / n);
+  const raw = Math.min(1, Math.max(0, chroma / n + bucketN / n * 0.35));
+  const colour = smoothstep(0.05, 0.26, raw);
+  const luma = 0.299 * mean[0] + 0.587 * mean[1] + 0.114 * mean[2];
+  const neutral = luma > 0.6 ? 140 : 210;
+  const group = (i) => {
+    const g = [0, 0, 0, 0, 0];
+    for (const d of [11, 0, 1]) {
+      const bin = bins[(i + d) % 12];
+      for (let c = 0; c < 5; c++) g[c] += bin[c];
+    }
+    return g;
+  };
+  let vivid = null;
+  for (let i = 0; i < 12; i++) {
+    const g = group(i);
+    if (bins[i][3] * 4 < g[3] || g[4] / n < 0.015) continue;
+    if (!vivid || g[3] > vivid[3]) vivid = g;
+  }
+  let accent;
+  if (vivid) {
+    accent = lift([vivid[0] / vivid[3] * 255, vivid[1] / vivid[3] * 255, vivid[2] / vivid[3] * 255], 3.5);
+  } else if (colour <= 0) {
+    accent = [neutral, neutral, neutral];
+  } else {
+    accent = lift(mean.map((v) => v * 255), 3.0);
+    const keep = Math.min(1, colour * 2);
+    if (keep < 1) accent = accent.map((v) => Math.trunc(neutral + (v - neutral) * keep));
+  }
+  // readable(): wash toward white until luma >= 90.
+  const al = 0.299 * accent[0] + 0.587 * accent[1] + 0.114 * accent[2];
+  const t = Math.min(1, Math.max(0, (90 - al) / (255 - al)));
+  accent = accent.map((v) => Math.trunc(v + (255 - v) * t));
+  const hex = rgbToHex(...accent);
+  return { accent: hex, dominant: hex, colours: [hex], brightness: brightness / Math.max(1, n), colour };
+}
+
+// Canvas path (Rust unavailable): centre-square crop to 64x64, same math.
+// Returns the palette object, or null when the canvas is CORS-tainted.
 export function dominantFromImage(img) {
   const canvas = document.createElement("canvas");
-  const W = 24;
-  const H = 32;
-  canvas.width = W;
-  canvas.height = H;
+  canvas.width = 64;
+  canvas.height = 64;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return null;
-  ctx.drawImage(img, 0, 0, W, H);
-  let data;
+  const side = Math.min(img.naturalWidth || img.width, img.naturalHeight || img.height);
+  if (!side) return null;
+  ctx.drawImage(img, ((img.naturalWidth || img.width) - side) / 2, ((img.naturalHeight || img.height) - side) / 2, side, side, 0, 0, 64, 64);
   try {
-    data = ctx.getImageData(0, 0, W, H).data;
+    return analysePixels(ctx.getImageData(0, 0, 64, 64).data);
   } catch {
     return null; // CORS-tainted canvas: fall back to the palette map.
   }
-  const buckets = new Map();
-  for (let i = 0; i < data.length; i += 4) {
-    const r = data[i];
-    const g = data[i + 1];
-    const b = data[i + 2];
-    const max = Math.max(r, g, b);
-    const min = Math.min(r, g, b);
-    if (max < 48 || min > 232) continue; // too dark / too washed out
-    if (max - min < 28) continue; // grey
-    const key = `${r >> 5},${g >> 5},${b >> 5}`;
-    const slot = buckets.get(key) || { n: 0, r: 0, g: 0, b: 0 };
-    slot.n += 1;
-    slot.r += r;
-    slot.g += g;
-    slot.b += b;
-    buckets.set(key, slot);
-  }
-  if (!buckets.size) return null;
-  const best = [...buckets.values()].sort((a, b) => b.n - a.n)[0];
-  return rgbToHex(best.r / best.n, best.g / best.n, best.b / best.n);
 }
 
-export function samplePoster(url, anime) {
+// ytm-rs readable_dim: bright art is darkened so shown brightness eases
+// toward a 0.3 cap (knee 0.2); the shade gradient takes ~a third off, so
+// shown = brightness * dim * (1 - 0.335). Returns the page dim to use.
+export function pageDimFor(brightness) {
+  const dim = 0.5;
+  if (!Number.isFinite(brightness)) return dim;
+  const shown = brightness * dim * (1 - 0.335);
+  if (shown <= 0.2) return dim;
+  const room = 0.3 - 0.2;
+  const eased = 0.2 + room * (1 - Math.exp(-(shown - 0.2) / room));
+  return dim * (eased / shown);
+}
+
+// Full palette for the theme: { accent, brightness, colour }.
+export function samplePosterMeta(url, anime) {
   return new Promise((resolve) => {
-    const fallback = () => resolve(fallbackColour(anime));
+    const fallback = () => resolve({ accent: fallbackColour(anime), brightness: null, colour: null });
     if (!url) return fallback();
     // Rust first: it fetches the poster bytes, so the cover host's missing
-    // CORS headers cannot taint anything — this is the path that fixes
-    // sampling for real. A slow or failed fetch falls through to the canvas
-    // path, then to the per-title palette.
-    rustPalette(url).then((colour) => {
-      if (colour) return resolve(colour);
+    // CORS headers cannot taint anything. A slow or failed fetch falls
+    // through to the canvas path, then to the per-title palette.
+    rustPalette(url).then((palette) => {
+      if (palette) return resolve(palette);
       const img = new Image();
       img.crossOrigin = "anonymous";
-      const done = (c) => resolve(c || fallbackColour(anime));
-      img.onload = () => done(dominantFromImage(img));
-      img.onerror = () => done(null);
+      let done = false;
+      const finish = (p) => { if (!done) { done = true; resolve(p || { accent: fallbackColour(anime), brightness: null, colour: null }); } };
+      img.onload = () => finish(dominantFromImage(img));
+      img.onerror = () => finish(null);
       img.src = url;
-      setTimeout(() => done(null), 4000); // never block navigation on a slow poster
+      setTimeout(() => finish(null), 4000); // never block navigation on a slow poster
     });
   });
+}
+
+// Hex-only form, kept for the player's ambient halo.
+export function samplePoster(url, anime) {
+  return samplePosterMeta(url, anime).then((p) => p.accent);
 }
 
 // Rust palette results, per poster URL — a hero that rotates back to a slide
@@ -191,18 +268,17 @@ function rustPalette(url) {
   if (paletteCache.has(url)) return Promise.resolve(paletteCache.get(url));
   const invoke = window.desktop?.posterPalette;
   if (typeof invoke !== "function") return Promise.resolve(null);
-  // The Rust fetch has its own 15s timeout; never let the tint wait that
-  // long — the backdrop is already showing the poster, so a slow palette
-  // just means the flat wash follows a little later (or not at all).
   const done = invoke(url)
-    .then((p) => (p && typeof p.dominant === "string" ? p.dominant : null))
+    .then((p) => (p && typeof (p.accent || p.dominant) === "string"
+      ? { accent: p.accent || p.dominant, brightness: p.brightness ?? null, colour: p.colour ?? null }
+      : null))
     .catch(() => null);
   return Promise.race([
     done,
     new Promise((resolve) => setTimeout(() => resolve(null), 6000)),
-  ]).then((colour) => {
-    paletteCache.set(url, colour);
-    return colour;
+  ]).then((palette) => {
+    paletteCache.set(url, palette);
+    return palette;
   });
 }
 
@@ -268,16 +344,21 @@ export function clearBackdrop() {
 /** Paint the tint. Works in both themes now: dark gets the full wash,
  *  light gets the same hue as a soft pastel wash (see styles-glass.css,
  *  which mixes --tint into --bg/--card at different strengths per theme). */
-export function setTint(colour) {
+export function setTint(colour, meta) {
   const root = document.documentElement;
   currentTint = colour || null;
+  currentMeta = meta || null;
   if (!colour) {
     root.style.removeProperty("--tint");
     root.style.removeProperty("--tint-rgb");
+    root.style.removeProperty("--bg-dim");
     root.removeAttribute("data-tinted");
     applyAccent();
     return;
   }
+  // Bright posters dim further (ytm-rs readable_dim), so white text keeps
+  // its contrast over the backdrop; unknown brightness keeps dim 0.5.
+  root.style.setProperty("--bg-dim", String(pageDimFor(meta?.brightness)));
   root.style.setProperty("--tint", colour);
   // --tint-rgb feeds every color-mix in the theme; it must be derived for
   // every colour form setTint accepts (#rrggbb and hsl(...), the latter
@@ -289,6 +370,8 @@ export function setTint(colour) {
   root.setAttribute("data-tinted", "1");
   try {
     localStorage.setItem(KEY, colour);
+    if (meta && Number.isFinite(meta.brightness)) localStorage.setItem(`${KEY}.meta`, JSON.stringify(meta));
+    else localStorage.removeItem(`${KEY}.meta`);
   } catch {
     /* private mode — tint just won't survive a restart */
   }
@@ -300,8 +383,10 @@ export function setTint(colour) {
 export function clearTint() {
   const root = document.documentElement;
   currentTint = null;
+  currentMeta = null;
   root.style.removeProperty("--tint");
   root.style.removeProperty("--tint-rgb");
+  root.style.removeProperty("--bg-dim");
   root.removeAttribute("data-tinted");
   try {
     localStorage.removeItem(KEY);
@@ -330,9 +415,9 @@ export async function applyAnimeAccent(anime) {
   // the detail poster resolve it); the palette follows async below.
   const url = assetUrl(anime.poster || anime.banner || "");
   setBackdrop(url);
-  const colour = await samplePoster(url, anime);
+  const palette = await samplePosterMeta(url, anime);
   if (seq !== themeSeq) return;
-  setTint(colour);
+  setTint(palette.accent, palette);
 }
 
 // Re-apply the stored tint after a theme flip (theme.js paints first).
@@ -342,7 +427,9 @@ export function reapplyStoredTint() {
   try {
     const colour = localStorage.getItem(KEY);
     if (colour) {
-      setTint(colour);
+      let meta = null;
+      try { meta = JSON.parse(localStorage.getItem(`${KEY}.meta`) || "null"); } catch { meta = null; }
+      setTint(colour, meta);
       const bg = localStorage.getItem(BG_KEY);
       if (bg) setBackdrop(bg);
       return true;
@@ -390,10 +477,10 @@ function stored(key) {
   }
 }
 
-/** "poster" | "red" | "custom" — "red" until the user picks otherwise. */
+/** "poster" | "red" | "custom" — "poster" (ytm-rs "cover") until picked. */
 export function getAccentMode() {
   const mode = stored(MODE_KEY);
-  return ACCENT_MODES.includes(mode) ? mode : "red";
+  return ACCENT_MODES.includes(mode) ? mode : "poster";
 }
 
 /** The user's picked colour as #rrggbb (AniFam red until they pick one). */
@@ -427,48 +514,42 @@ const mix = (rgb, target, t) => rgb.map((v, i) => v + (target[i] - v) * t);
 const rgba = ([r, g, b], a) =>
   `rgba(${Math.round(r)}, ${Math.round(g)}, ${Math.round(b)}, ${a})`;
 
-// A tint can drive the accent only when it actually carries a hue: the
-// default near-black, a near-white poster, or a grey (Death Note's
-// fallback) would paint a dead accent, so those fall back to red.
+// The poster accent drives the theme as ytm-rs derived it — including a
+// neutral grey from a greyscale poster (ytm-rs never invents a hue).
+// Only the idle default tint has no accent: that state is RED.
 function usableAccentSource(colour) {
   if (!colour || colour.toLowerCase() === DEFAULT_TINT) return null;
-  const rgb = parseColour(colour);
-  if (!rgb) return null;
-  const max = Math.max(...rgb);
-  const min = Math.min(...rgb);
-  if (max < 56 || min > 232 || max - min < 24) return null;
-  return rgb;
+  return parseColour(colour);
 }
 
 function deriveAccentVars(rgb, theme) {
-  let accent = rgb;
   if (theme === "light") {
-    // Darken toward black until text-ish uses clear 4.5:1 on white —
-    // the same move the stylesheet makes from #ff3048 to #d92b31.
-    for (let i = 0; i < 40 && contrast(accent, [255, 255, 255]) < 4.5; i++) {
+    // ytm-rs deepens the cover accent to 3:1 on light pages
+    // (accent_color -> deepen 3.0); accent-soft is used as text here, so
+    // it goes further, to 4.5:1 on white.
+    let accent = rgb;
+    for (let i = 0; i < 40 && contrast(accent, [246, 244, 248]) < 3; i++) {
       accent = mix(accent, [0, 0, 0], 0.07);
     }
-    const soft = mix(accent, [0, 0, 0], 0.12);
+    let soft = accent;
+    for (let i = 0; i < 40 && contrast(soft, [255, 255, 255]) < 4.5; i++) {
+      soft = mix(soft, [0, 0, 0], 0.07);
+    }
     return {
       "--accent": rgbToHex(...accent),
       "--accent-soft": rgbToHex(...soft),
-      "--accent-dim": rgba(accent, 0.1),
+      "--accent-dim": rgba(accent, 0.12),
       "--accent-edge": rgba(accent, 0.45),
     };
   }
-  // Dark: lift colours that would sink into the near-black page
-  // (a deep violet poster, say) until they read at ~4:1.
-  for (let i = 0; i < 40 && contrast(accent, [12, 10, 14]) < 4; i++) {
-    accent = mix(accent, [255, 255, 255], 0.07);
-  }
-  const hex = rgbToHex(...accent);
+  // Dark: the accent stands as ytm-rs derived it (lifted + readable
+  // luma >= 90 already); no extra contrast lift.
+  const hex = rgbToHex(...rgb);
   return {
     "--accent": hex,
     "--accent-soft": hex,
-    // Muted selection wash: the colour sunk into the dark base, like the
-    // stylesheet's grey-mauve --accent-dim but carrying the hue.
-    "--accent-dim": `color-mix(in srgb, ${hex} 24%, #141014)`,
-    "--accent-edge": rgba(accent, 0.35),
+    "--accent-dim": rgba(rgb, 0.18),
+    "--accent-edge": rgba(rgb, 0.35),
   };
 }
 
