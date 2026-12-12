@@ -138,7 +138,8 @@
     appVersion: function () {
       return invoke('app_version', {});
     },
-    // Round 10: in-app update check against the public GitHub releases API.
+    // Round 10/50: in-app update check (redirect-first, API fallback;
+    // classified error kinds — see updater.js).
     checkUpdate: function () {
       return invoke('check_update', {});
     },
@@ -146,8 +147,13 @@
     // and close the app. Progress arrives as `update:progress` events.
     // Round 27: async in Rust — the window stays responsive, and
     // cancelUpdateDownload stops an in-flight download.
-    downloadUpdate: function (url, filename) {
-      return invoke('download_update', { url: url, filename: filename });
+    downloadUpdate: function (url, filename, expectedSize, expectedDigest) {
+      return invoke('download_update', {
+        url: url,
+        filename: filename,
+        expectedSize: expectedSize || null,
+        expectedDigest: expectedDigest || null,
+      });
     },
     cancelUpdateDownload: function () {
       return invoke('cancel_update_download', {});

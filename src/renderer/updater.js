@@ -1,10 +1,20 @@
-// In-app update check + app version (round 10).
+// In-app update check + app version (round 10, reworked round 50).
 //
 // The Settings version row reads the real build version from Rust, never
-// a hardcoded string, so the number always matches the build. The update
-// check asks the public GitHub releases API for the latest tag and
-// compares it with semver rules in Rust; a newer release is offered once
-// per launch, in the background, and on demand from Settings.
+// a hardcoded string, so the number always matches the build.
+//
+// Round 50 — the intermittent "Could not check for updates — are you
+// online?": the old checker made ONE attempt against the GitHub API
+// with a 10 s budget, on every launch, with no cache, no retry and no
+// fallback, and this file threw away the real error and blamed the
+// connection for every failure (GitHub 5xx, a dropped connection, a
+// slow TLS handshake, rate limiting — all the same toast), while the
+// next try often worked. Now Rust checks the rate-limit-free
+// releases/latest redirect first, retries transient failures, falls
+// back to the API, and reports a classified error kind; this file
+// caches the last result (auto-check at most every 6 hours, failures
+// back off), shares one in-flight check between the startup and
+// manual paths, and shows a distinct message per failure kind.
 
 import { el, toast } from "./dom.js";
 import { closeModal, openModal } from "./modal.js";
@@ -30,57 +40,186 @@ export async function paintAppVersion() {
   });
 }
 
-let autoChecked = false;
+/* ------------------------- check cache / backoff ------------------------ */
 
-/** Watches for the update dialog being closed mid-download (round 27);
- *  replaced each time a dialog opens so observers never stack. */
-let activeDialogObserver = null;
+const CACHE_KEY = "anifam.update-check.v1";
+const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // auto-check at most every 6 h
+const FAIL_BACKOFF_MS = 60 * 60 * 1000; // first failure: auto waits 1 h
+const FAIL_BACKOFF_MAX_MS = 12 * 60 * 60 * 1000;
+
+function readCache() {
+  try {
+    const raw = localStorage.getItem(CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCache(patch) {
+  try {
+    localStorage.setItem(CACHE_KEY, JSON.stringify({ ...(readCache() || {}), ...patch }));
+  } catch {
+    /* storage unavailable: checks simply run uncached */
+  }
+}
+
+/** Record a check outcome: successes are cached for the auto-check;
+ *  failures arm an exponential backoff (and remember a rate-limit
+ *  reset time so even a manual check waits instead of hammering). */
+function recordOutcome(res) {
+  if (res && !res.error) {
+    writeCache({ at: Date.now(), failCount: 0, nextAutoAt: 0, rateLimitedUntil: 0, result: res });
+  } else {
+    const prev = readCache() || {};
+    const failCount = (prev.failCount || 0) + 1;
+    const backoff = Math.min(FAIL_BACKOFF_MS * 2 ** (failCount - 1), FAIL_BACKOFF_MAX_MS);
+    const patch = { failCount, nextAutoAt: Date.now() + backoff };
+    if (res?.error_kind === "rate_limited" && res.retry_after_secs) {
+      patch.rateLimitedUntil = Date.now() + res.retry_after_secs * 1000;
+      patch.nextAutoAt = Math.max(patch.nextAutoAt, patch.rateLimitedUntil);
+    }
+    writeCache(patch);
+  }
+}
+
+/* ------------------------------ the check ------------------------------- */
+
+let autoChecked = false;
+let inFlight = null;
+
+/** One shared check: the startup auto-check and a manual click during
+ *  it await the same request instead of racing two checks (and two
+ *  dialogs/toasts). Resolves to the Rust result, or `null` when there
+ *  is no backend at all. */
+function runCheck() {
+  if (!inFlight) {
+    inFlight = (async () => {
+      try {
+        const res = await window.desktop?.checkUpdate?.();
+        if (!res) return null;
+        recordOutcome(res);
+        return res;
+      } catch (e) {
+        // The invoke itself rejected: no backend (page outside Tauri)
+        // or the command died. Not a network verdict either way.
+        console.warn("update check unavailable:", e);
+        return null;
+      } finally {
+        inFlight = null;
+      }
+    })();
+  }
+  return inFlight;
+}
+
+function dismissedThisSession(latest) {
+  try {
+    return sessionStorage.getItem("anifam.update-dismissed") === latest;
+  } catch {
+    return false;
+  }
+}
+
+function maybeShowDialog(res) {
+  if (!res || res.error || !res.update_available) return false;
+  if (document.getElementById("modal-root")?.hidden === false) return false;
+  if (dismissedThisSession(res.latest)) return false;
+  showUpdateDialog(res);
+  return true;
+}
 
 /** One background check per launch, a few seconds in so launch stays
- *  fast. A failed check (offline) or an up-to-date build shows nothing;
- *  a newer release opens the update dialog — unless a dialog is already
- *  up, or this release was already dismissed this session. */
+ *  fast — and only when the cached result is stale: a fresh cached
+ *  "update available" shows the dialog with no network at all, a fresh
+ *  cached "up to date" (or a failure backoff) skips the check, so
+ *  restarting the app no longer fires a GitHub request every time.
+ *  A failed check or an up-to-date build shows nothing. */
 export function autoCheckForUpdates() {
   if (autoChecked) return;
   autoChecked = true;
   setTimeout(async () => {
-    let res;
-    try {
-      res = await window.desktop?.checkUpdate?.();
-    } catch {
-      return; // offline or no backend: fail silently
+    const cache = readCache();
+    const now = Date.now();
+    if (cache?.result && now - (cache.at || 0) < CACHE_TTL_MS) {
+      // Trust the cache only for the build it was checked from: after
+      // updating, the old "update available" must not reappear.
+      const current = await appVersion();
+      if (current && cache.result.current === current) {
+        maybeShowDialog(cache.result);
+        return;
+      }
     }
-    if (!res || res.error || !res.update_available) return;
-    if (document.getElementById("modal-root")?.hidden === false) return;
-    try {
-      if (sessionStorage.getItem("anifam.update-dismissed") === res.latest) return;
-    } catch {
-      /* ignore */
-    }
-    showUpdateDialog(res);
+    if (cache?.nextAutoAt && now < cache.nextAutoAt) return; // backing off
+    const res = await runCheck();
+    maybeShowDialog(res);
   }, 4000);
 }
 
-/** The manual check from Settings: the same check, but its outcome is
- *  always reported — "You're up to date", the update dialog, or a clear
- *  message when the check could not run. */
-export async function manualCheckForUpdates() {
-  let res;
+/** The manual check from Settings: always a fresh check (the cache
+ *  never answers a manual click), but its outcome is reported
+ *  truthfully per failure kind — never a blanket "are you online?".
+ *  `btn` is the clicked button, disabled with a Checking state while
+ *  the check runs so repeat clicks cannot stack checks/toasts. */
+export async function manualCheckForUpdates(btn) {
+  const cache = readCache();
+  if (cache?.rateLimitedUntil && Date.now() < cache.rateLimitedUntil && !inFlight) {
+    const mins = Math.max(1, Math.ceil((cache.rateLimitedUntil - Date.now()) / 60000));
+    toast(`GitHub is rate-limiting update checks — please try again in about ${mins} minute${mins === 1 ? "" : "s"}.`);
+    return;
+  }
+  const label = btn?.textContent;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Checking…";
+  } else if (!inFlight) {
+    toast("Checking for updates…");
+  }
   try {
-    res = await window.desktop?.checkUpdate?.();
-  } catch {
-    toast("Could not check for updates — are you online?");
-    return;
+    const res = await runCheck();
+    if (!res) {
+      toast("Update check is not available in this build.");
+      return;
+    }
+    if (res.error) {
+      console.warn("update check failed:", res.error_kind, res.error);
+      toast(updateErrorMessage(res), 5200);
+      return;
+    }
+    if (!res.update_available) {
+      toast(`You're up to date — AniFam ${res.current}`);
+      return;
+    }
+    showUpdateDialog(res);
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = label || "Check for updates";
+    }
   }
-  if (!res || res.error) {
-    toast("Could not check for updates — are you online?");
-    return;
+}
+
+/** Distinct, truthful message per failure kind (round 50). Only the
+ *  offline kind may mention the user's connection. */
+export function updateErrorMessage(res) {
+  switch (res?.error_kind) {
+    case "offline":
+      return res.error || "Could not reach GitHub — check your connection and try again.";
+    case "rate_limited": {
+      const secs = res.retry_after_secs;
+      if (secs) {
+        const mins = Math.max(1, Math.ceil(secs / 60));
+        return `GitHub is rate-limiting update checks — please try again in about ${mins} minute${mins === 1 ? "" : "s"}.`;
+      }
+      return "GitHub is rate-limiting update checks — please try again later.";
+    }
+    case "server":
+      return res.error || "GitHub is having problems right now — please try again later.";
+    case "not_found":
+      return "No AniFam release was found on GitHub.";
+    default:
+      return res?.error || "The update check failed — please try again later.";
   }
-  if (!res.update_available) {
-    toast(`You're up to date — AniFam ${res.current}`);
-    return;
-  }
-  showUpdateDialog(res);
 }
 
 function dismissForSession(latest) {
@@ -91,6 +230,8 @@ function dismissForSession(latest) {
   }
 }
 
+let activeDialogObserver = null;
+
 export function showUpdateDialog(res) {
   const current = res.current || "";
   const latest = res.latest || "";
@@ -98,6 +239,11 @@ export function showUpdateDialog(res) {
   const filename = (res.download_url || "").split("/").pop() || "";
 
   const status = el("p", { class: "m-sub" }, `AniFam ${latest} is available — you're on ${current}.`);
+  // Round 50: What's new from the release notes, when the check could
+  // fetch them. Plain text (cleaned in Rust), existing dialog styling.
+  const notes = res.notes
+    ? el("p", { class: "m-sub", style: "white-space:pre-line;margin-top:-12px" }, res.notes)
+    : null;
   const bar = el("div", { class: "upd-bar", hidden: true }, el("div", { class: "upd-fill" }));
   const prog = el("p", { class: "upd-status", hidden: true });
   const err = el("p", { class: "form-error", hidden: true });
@@ -172,7 +318,7 @@ export function showUpdateDialog(res) {
             if (pct >= 100) prog.textContent = "Launching installer…";
           });
           try {
-            await window.desktop?.downloadUpdate?.(res.download_url, filename);
+            await window.desktop?.downloadUpdate?.(res.download_url, filename, res.download_size || null, res.download_digest || null);
             // The app closes itself once the installer launches; reaching
             // here means the launch already happened.
             prog.textContent = "Launching installer…";
@@ -189,10 +335,14 @@ export function showUpdateDialog(res) {
             } else {
               prog.hidden = true;
               console.warn("update download failed:", e);
+              // Round 50: Rust's message says what actually happened
+              // (404 / rate limit / server / dropped connection /
+              // integrity); only fall back to generic when absent.
               err.textContent =
-                "The download failed. Check your connection and try again.";
+                message || "The download failed. Please try again.";
               err.hidden = false;
               updateBtn.textContent = "Retry";
+              if (releaseBtn) releaseBtn.hidden = false;
             }
             updateBtn.disabled = false;
             laterBtn.disabled = false;
@@ -221,16 +371,37 @@ export function showUpdateDialog(res) {
     );
   }
 
+  // Shown only after a failed download, so a missing/renamed asset
+  // still leaves a way to update by hand instead of a Retry loop.
+  const releaseBtn =
+    isWindows && res.download_url && res.release_url
+      ? el(
+          "button",
+          {
+            class: "btn",
+            type: "button",
+            hidden: true,
+            onclick: () => {
+              window.desktop?.openExternal?.(res.release_url);
+              dismissForSession(latest);
+              closeModal();
+            },
+          },
+          "View release"
+        )
+      : null;
+
   openModal(
     el(
       "div",
       { class: "modal small", role: "dialog", "aria-modal": "true" },
       el("h2", { class: "m-title" }, "Update available"),
       status,
+      notes,
       bar,
       prog,
       err,
-      el("div", { class: "m-row" }, updateBtn, laterBtn)
+      el("div", { class: "m-row" }, updateBtn, releaseBtn, laterBtn)
     )
   );
 }

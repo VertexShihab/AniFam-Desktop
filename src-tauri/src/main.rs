@@ -1018,7 +1018,12 @@ fn app_version() -> String {
 
 /// What the update check resolves to (round 10). `latest` / `download_url`
 /// are only set when an update is actually available; `error` is set
-/// instead when the check could not run (offline, API down, bad payload).
+/// instead when the check could not run. Round 50: `error_kind`
+/// (offline / rate_limited / server / not_found / bad_payload / http)
+/// and `retry_after_secs` ride along so the renderer can tell the user
+/// what really happened instead of always asking "are you online?";
+/// `notes` / `download_size` / `download_digest` carry the release's
+/// What's new and the installer's expected size + SHA-256.
 #[derive(Serialize)]
 struct UpdateCheckResult {
     current: String,
@@ -1029,27 +1034,48 @@ struct UpdateCheckResult {
     download_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     release_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    download_size: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    download_digest: Option<String>,
     os: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_secs: Option<u64>,
 }
 
-/// Check the public GitHub releases API for the latest release and compare
-/// it with this build (round 10). No auth, no secrets. A failure returns
-/// `error` instead of rejecting, so the renderer can fail silently on the
-/// automatic check and show a message on the manual one.
+/// Check GitHub for the latest release and compare it with this build
+/// (round 10). No auth, no secrets. A failure returns `error` +
+/// `error_kind` instead of rejecting, so the renderer can fail silently
+/// on the automatic check and show the real cause on the manual one.
 ///
-/// Round 14: async + `spawn_blocking` (see `api_request`): the auto-check
-/// fires 4 s after boot, and its 10 s GitHub timeout used to block the
-/// main thread right in the middle of loading.
+/// Round 14: async + `spawn_blocking` (see `api_request`).
+/// Round 50: the check itself is redirect-first with a retry and an
+/// API fallback (see `anifam_core::update`); the old one-shot API call
+/// failed intermittently on any transient network/GitHub hiccup and
+/// the renderer blamed the user's connection for all of them.
 #[tauri::command]
 async fn check_update() -> UpdateCheckResult {
     let current = env!("CARGO_PKG_VERSION").to_string();
     let os = std::env::consts::OS.to_string();
-    let checked = tokio::task::spawn_blocking(anifam_core::update::check_latest)
-        .await
-        .map_err(|e| format!("update check task failed: {e}"))
-        .and_then(|r| r);
+    let current_for_check = current.clone();
+    let checked = tokio::task::spawn_blocking(move || {
+        anifam_core::update::check_latest(&current_for_check)
+    })
+    .await;
+    let checked = match checked {
+        Ok(r) => r,
+        Err(e) => Err(anifam_core::update::UpdateCheckError {
+            kind: "http",
+            message: format!("The update check failed ({e}). Please try again later."),
+            retry_after_secs: None,
+        }),
+    };
     match checked {
         Ok(info) => {
             let update_available = anifam_core::update::is_newer(&current, &info.tag);
@@ -1063,8 +1089,21 @@ async fn check_update() -> UpdateCheckResult {
                     None
                 },
                 release_url: Some(info.html_url),
+                notes: if update_available { info.notes } else { None },
+                download_size: if update_available {
+                    info.asset_size
+                } else {
+                    None
+                },
+                download_digest: if update_available {
+                    info.asset_digest
+                } else {
+                    None
+                },
                 os,
                 error: None,
+                error_kind: None,
+                retry_after_secs: None,
             }
         }
         Err(e) => UpdateCheckResult {
@@ -1073,8 +1112,13 @@ async fn check_update() -> UpdateCheckResult {
             update_available: false,
             download_url: None,
             release_url: None,
+            notes: None,
+            download_size: None,
+            download_digest: None,
             os,
-            error: Some(e),
+            error: Some(e.message),
+            error_kind: Some(e.kind.to_string()),
+            retry_after_secs: e.retry_after_secs,
         },
     }
 }
@@ -1099,6 +1143,8 @@ async fn download_update(
     state: State<'_, UpdateDownloadState>,
     url: String,
     filename: String,
+    expected_size: Option<u64>,
+    expected_digest: Option<String>,
 ) -> Result<String, String> {
     if !cfg!(windows) {
         return Err("updates install from the Windows setup.exe".to_string());
@@ -1119,11 +1165,22 @@ async fn download_update(
     let file = Path::new(&filename)
         .file_name()
         .ok_or_else(|| "bad installer filename".to_string())?;
+    if !file.to_string_lossy().ends_with("-setup.exe") {
+        return Err("bad installer filename".to_string());
+    }
+    // Round 50: only a well-formed SHA-256 from the check is trusted
+    // as the expected digest; anything else is ignored, not fatal.
+    let expected = anifam_core::update::ExpectedAsset {
+        size: expected_size.filter(|s| *s > 0),
+        sha256: expected_digest
+            .map(|d| d.trim().to_ascii_lowercase())
+            .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit())),
+    };
     let dest = dir.join(file);
     let dest_str = dest.to_string_lossy().into_owned();
     let dest_emit = dest_str.clone();
     let app_emit = app.clone();
-    anifam_core::update::download_asset(&url, &dest, &state.cancel, |done, total| {
+    anifam_core::update::download_asset(&url, &dest, &state.cancel, &expected, |done, total| {
         let _ = app_emit.emit(
             "update:progress",
             serde_json::json!({ "downloaded": done, "total": total, "path": dest_emit }),

@@ -471,7 +471,7 @@ function aboutCard() {
         el("span", {}, "Updates"),
         el(
           "button",
-          { class: "btn small", type: "button", onclick: () => manualCheckForUpdates() },
+          { class: "btn small", type: "button", onclick: (e) => manualCheckForUpdates(e.currentTarget) },
           "Check for updates"
         )
       )
