@@ -706,8 +706,21 @@ export class Player {
     this.loadTitle = el("div", { class: "p-load-title" });
     this.loadEp = el("div", { class: "p-load-ep" });
     this.loadStage = el("div", { class: "p-load-stage", role: "status" }, "Loading episode…");
+    // Round 49: the loading stage gets its own back button. The chrome
+    // back in row 2 can be faded/hit-test-dead while a load is pending
+    // (fullscreen idle, clean mode), leaving a long load with no visible
+    // way out. This one sits in the exact slot the chrome back occupies
+    // (see styles.css) and the chrome back hides while the stage is up,
+    // so there is never a duplicate; when playback starts and the stage
+    // hides, the normal chrome back takes over in the same place. Same
+    // .p-back style — transparent, drop-shadow chevron, hover wash.
+    this.loadBackBtn = el("button", {
+      id: "p-load-back", class: "p-back p-load-back", type: "button",
+      title: "Back (Esc)", "aria-label": "Back", html: icon("chevronLeft", 18),
+    });
     this.loadEl = el("div", { class: "p-loading", hidden: true },
       this.loadPoster,
+      this.loadBackBtn,
       el("div", { class: "p-load-card" }, this.loadTitle, this.loadEp, this.loadStage));
     this.ambientEl.after(this.loadEl);
     this.root.classList.toggle("ambient-on", this.ambient);
@@ -759,6 +772,16 @@ export class Player {
       this.close();
     });
     backBtn.onclick = () => this.close();
+    // Round 49: the loading-stage back answers on pointerdown exactly
+    // like the chrome back. close() is the cancel: it bumps the
+    // generation (every pending load step checks it), destroys hls.js,
+    // pauses and empties the element, and clears the spinner/stage and
+    // prefetch timers — so nothing can start playing after the close.
+    this.loadBackBtn.addEventListener("pointerdown", (e) => {
+      e.stopPropagation();
+      this.close();
+    });
+    this.loadBackBtn.onclick = () => this.close();
 
     this.playBtn.onclick = () => this._toggle();
     $("p-back10").onclick = () => this.nudge(-10);
@@ -3430,6 +3453,10 @@ export class Player {
     // they flow through the proxy automatically. Loopback (offline) URLs pass
     // through urlFor unchanged.
     const playUrl = (await window.__anifamProxy?.urlFor(source.url)) || source.url;
+    // Round 49: closed (loading-stage back / Esc) while the proxy round
+    // trip was in flight — stop here, before any state is mutated or the
+    // loading stage is re-shown on a closed player.
+    if (gen !== this._gen) return;
     // What the element will actually be fed, for the volume-normalization
     // safety check (item 17): MSE blob vs a direct URL are very different
     // answers there.
@@ -3499,6 +3526,9 @@ export class Player {
   }
 
   _autoplayBlocked() {
+    // Round 49: a play() rejected because close() paused/emptied the
+    // element must not retry playback (or toast) on a closed player.
+    if (this.root.hidden) return;
     this.video.muted = true;
     this._paintMute();
     this.video.play().catch(() => {});

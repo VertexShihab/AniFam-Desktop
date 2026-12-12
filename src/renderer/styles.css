@@ -1833,3 +1833,38 @@ body.reduce-motion .hero-in.leaving { animation: none; opacity: 0; }
 #player-root.loading-stage .player-spinner { top: -110px; }
 /* Aspect toast raised clear of the subtitle line, compact. */
 .p-toast.aspect { bottom: 168px; padding: 8px 14px; font-size: 12.5px; }
+
+/* ---- Round 49: player loading-stage back button ----
+   The stage (.p-loading) is pointer-events:none; only this button opts
+   back in. It reuses .p-back (transparent, drop-shadow chevron, hover
+   wash) and sits in the exact slot the chrome back occupies in row 2
+   (row 2 starts at top 40px and centres the 30px button against the
+   two-line title, landing it at top 52px, 12px left — measured in the
+   round-49 harness; fullscreen/maximised row 2 slides to top:0, so
+   12px) — clear of the row-2 title, which starts
+   after that slot, and of the top-right cluster. Specificity note:
+   styles-glass.css loads after this file and sets
+   `#player-root .p-back { position: relative }`, so these selectors
+   carry the extra .p-loading/.loading-stage class to win. The button
+   is not inside .player-sub, so fullscreen-idle and clean-mode chrome
+   hiding never takes the way out away during a load. */
+#player-root .p-loading .p-load-back {
+  position: absolute; top: 52px; left: 12px; z-index: 2;
+  pointer-events: auto;
+}
+#player-root:fullscreen .p-loading .p-load-back,
+#player-root.win-max .p-loading .p-load-back { top: 12px; }
+#player-root .p-loading .p-load-back:focus-visible {
+  outline: 2px solid #fff; outline-offset: 2px; background: var(--ov-2);
+}
+/* No duplicates: while the loading stage is up, the chrome back in
+   row 2 hides (its slot is taken by the loading back above); the
+   moment the stage hides at canplay/playing, the chrome back is the
+   one in that slot again. visibility (not display) keeps row 2's
+   title exactly where it always sits. */
+#player-root.loading-stage .player-sub button.p-back {
+  visibility: hidden; pointer-events: none;
+}
+/* Mini card keeps its own bar (play/title/restore/close) as the only
+   chrome — no second back/close in the card's corner. */
+#player-root.mini .p-loading .p-load-back { display: none; }
