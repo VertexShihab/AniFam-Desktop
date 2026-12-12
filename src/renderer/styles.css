@@ -1868,3 +1868,87 @@ body.reduce-motion .hero-in.leaving { animation: none; opacity: 0; }
 /* Mini card keeps its own bar (play/title/restore/close) as the only
    chrome — no second back/close in the card's corner. */
 #player-root.mini .p-loading .p-load-back { display: none; }
+
+/* ---- Round 52: loading stage = blurred backdrop + sharp poster card ----
+   Both together at the user's word: the round-46 blurred backdrop stays
+   exactly as it was, and a sharp poster card now sits centre with the
+   title, episode and spinner + stage label below it. The card speaks
+   the app's own poster language (2:3 art like .card .art, --r radius,
+   hairline border, the details poster's deep shadow) at a tasteful
+   size — height-driven clamp so a short window shrinks it instead of
+   overflowing, capped so fullscreen never makes it huge. The player
+   subtree pins the dark tokens in both themes, so light is untouched.
+   No emoji anywhere; the fallback is a plate + title initial. */
+.p-load-card {
+  display: flex; flex-direction: column; align-items: center;
+  padding: 0 24px; max-width: min(720px, 92%);
+  animation: p-load-in 340ms var(--ease) both;
+}
+@keyframes p-load-in {
+  from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)); }
+  to { opacity: 1; transform: translate(-50%, -50%); }
+}
+.p-load-art {
+  position: relative; flex: none; overflow: hidden;
+  width: clamp(88px, 19vh, 152px); aspect-ratio: 2 / 3;
+  border-radius: var(--r); border: 1px solid var(--line-2);
+  background: var(--raised);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65), 0 4px 14px rgba(0, 0, 0, 0.45);
+}
+.p-load-art-fallback {
+  position: absolute; inset: 0;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+  background: linear-gradient(160deg, var(--raised), var(--card));
+}
+.p-load-art-initial {
+  font-size: 44px; font-weight: 800; letter-spacing: -0.5px; line-height: 1;
+  color: rgba(255, 255, 255, 0.55);
+}
+.p-load-art-fallback i {
+  width: 28px; height: 3px; border-radius: var(--pill); background: var(--accent);
+}
+/* Sharp art fades over the plate once decoded (round-46 img-fade
+   timing); until then, or if it never arrives, the plate is the card. */
+.p-load-art-img {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: cover; display: block;
+  opacity: 0; transition: opacity 320ms var(--ease);
+}
+.p-load-art.has-art .p-load-art-img { opacity: 1; }
+.p-load-title {
+  margin-top: 18px; max-width: 560px; line-height: 1.2; text-wrap: balance;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.p-load-ep {
+  max-width: min(560px, 88vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.p-load-status {
+  margin-top: 16px; display: flex; align-items: center; justify-content: center; gap: 10px;
+}
+.p-load-status .p-load-stage { margin-top: 0; }
+/* The spinner now lives in the status row under the card (the node
+   moves there in _loadStageShow), so the round-46 raised-centre
+   offset goes; inline it is a touch smaller than the stall spinner. */
+#player-root.loading-stage .player-spinner {
+  position: static; inset: auto; margin: 0; flex: none;
+  width: 20px; height: 20px; border-width: 3px;
+}
+/* Mini: the card is 360x202 with its own title bar — the centre stack
+   would overflow it, so only the blurred backdrop fills the mini card
+   (back button already hidden there, round 49). Exiting mini mid-load
+   brings the stack back untouched. */
+#player-root.mini .p-load-card { display: none; }
+/* Short windows: tighten the stack before it can crowd the chrome. */
+@media (max-height: 560px) {
+  .p-load-art { width: clamp(72px, 17vh, 104px); }
+  .p-load-title { margin-top: 12px; font-size: 21px; }
+  .p-load-status { margin-top: 12px; }
+}
+/* Reduce motion: no entrance rise, no art fade — the stage is simply
+   there (mirrors the global OS/body rules, stated for this stage). */
+@media (prefers-reduced-motion: reduce) {
+  .p-load-card { animation: none; }
+  .p-load-art-img { transition: none; }
+}
+body.reduce-motion .p-load-card { animation: none; }
+body.reduce-motion .p-load-art-img { transition: none; }

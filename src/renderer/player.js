@@ -702,10 +702,44 @@ export class Player {
     // -> "Buffering…") sit over the black until the first frame can
     // play; the spinner is clearly visible inside it. No fake
     // progress — the seekbar stays at 0 until real metadata lands.
+    // Round 52: both together — the blurred backdrop stays, and a
+    // sharp poster card (the app's own 2:3 card art, same radius /
+    // hairline / shadow language as the details poster) sits centre
+    // with title, episode and the spinner + stage label below it.
+    // The spinner node itself moves into the status row while the
+    // stage is up (one spinner, one on/off state — a second copy
+    // would drift) and returns to its home slot when the stage
+    // hides, so a post-playback stall still gets the centred one.
+    this._spinnerHome = this.spinner.nextElementSibling;
     this.loadPoster = el("div", { class: "p-load-poster", "aria-hidden": "true" });
+    // Fallback plate under the sharp art: a missing/dead poster URL
+    // leaves the shaped plate with the title's initial, never a
+    // broken-image glyph, and the stack keeps its height either way.
+    this.loadArtInitial = el("span", { class: "p-load-art-initial" }, "A");
+    this.loadArtImg = el("img", {
+      class: "p-load-art-img", alt: "", "aria-hidden": "true",
+      decoding: "async", draggable: "false",
+    });
+    this.loadArt = el("div", { class: "p-load-art", "aria-hidden": "true" },
+      el("div", { class: "p-load-art-fallback" }, this.loadArtInitial, el("i", {})),
+      this.loadArtImg);
+    this._loadArtSrc = null;
+    this._loadArtFailed = null;
+    this.loadArtImg.addEventListener("load", () => {
+      if (this.loadArtImg.getAttribute("src") === this._loadArtSrc) {
+        this.loadArt.classList.add("has-art");
+      }
+    });
+    this.loadArtImg.addEventListener("error", () => {
+      if (this.loadArtImg.getAttribute("src") === this._loadArtSrc) {
+        this._loadArtFailed = this._loadArtSrc;
+        this.loadArt.classList.remove("has-art");
+      }
+    });
     this.loadTitle = el("div", { class: "p-load-title" });
     this.loadEp = el("div", { class: "p-load-ep" });
     this.loadStage = el("div", { class: "p-load-stage", role: "status" }, "Loading episode…");
+    this.loadStatus = el("div", { class: "p-load-status" }, this.loadStage);
     // Round 49: the loading stage gets its own back button. The chrome
     // back in row 2 can be faded/hit-test-dead while a load is pending
     // (fullscreen idle, clean mode), leaving a long load with no visible
@@ -721,7 +755,8 @@ export class Player {
     this.loadEl = el("div", { class: "p-loading", hidden: true },
       this.loadPoster,
       this.loadBackBtn,
-      el("div", { class: "p-load-card" }, this.loadTitle, this.loadEp, this.loadStage));
+      el("div", { class: "p-load-card" },
+        this.loadArt, this.loadTitle, this.loadEp, this.loadStatus));
     this.ambientEl.after(this.loadEl);
     this.root.classList.toggle("ambient-on", this.ambient);
 
@@ -4400,7 +4435,7 @@ export class Player {
   }
 
   _loadStageShow(stage) {
-    if (!this.loadEl || this.miniMode) return;
+    if (!this.loadEl) return;
     if (stage) this.loadStage.textContent = stage;
     const c = this.ctx || {};
     this.loadTitle.textContent = c.animeTitle || "";
@@ -4409,6 +4444,36 @@ export class Player {
     this.loadEp.textContent = no === "" ? "" : `Episode ${no}${named ? " · " + c.epTitle : ""}`;
     const poster = c.poster ? assetUrl(c.poster) : "";
     this.loadPoster.style.backgroundImage = poster ? `url("${poster.replace(/"/g, "%22")}")` : "";
+    // Round 52 sharp card: same poster, unblurred. Only touch the
+    // <img> when the URL actually changes (show is called again at
+    // "Buffering…"), so the art never re-fades mid-load. A poster
+    // that already failed once stays on the fallback plate instead
+    // of retrying on every show. No poster at all: no src, plate
+    // with the title initial — never a broken glyph.
+    const initial = (c.animeTitle || "").trim().match(/[\p{L}\p{N}]/u)?.[0];
+    this.loadArtInitial.textContent = initial ? initial.toUpperCase() : "A";
+    if (poster !== this._loadArtSrc) {
+      this._loadArtSrc = poster || null;
+      this.loadArt.classList.remove("has-art");
+      if (poster && poster !== this._loadArtFailed) {
+        this.loadArtImg.src = poster;
+        // Cached art (the details page just showed it) paints at
+        // once instead of fading over the plate.
+        if (this.loadArtImg.complete && this.loadArtImg.naturalWidth) {
+          this.loadArt.classList.add("has-art");
+        }
+      } else {
+        this.loadArtImg.removeAttribute("src");
+      }
+    }
+    // The one spinner joins the status row under the card (round
+    // 52); _loadStageHide puts it back. In mini the whole stack is
+    // CSS-hidden and only the blurred backdrop fills the card, so
+    // the stage can stay up across enter/exit-mini and simply
+    // reappear full-size — no mini guard needed here any more.
+    if (this.spinner.parentElement !== this.loadStatus) {
+      this.loadStatus.prepend(this.spinner);
+    }
     this.loadEl.hidden = false;
     this.root.classList.add("loading-stage");
   }
@@ -4417,6 +4482,13 @@ export class Player {
     if (!this.loadEl) return;
     this.loadEl.hidden = true;
     this.root.classList.remove("loading-stage");
+    // Spinner back to its home slot (centred, for post-playback
+    // stalls) in the same synchronous step — no painted frame ever
+    // shows it in the wrong place or duplicated.
+    if (this.spinner.parentElement === this.loadStatus) {
+      if (this._spinnerHome) this._spinnerHome.before(this.spinner);
+      else this.shell.append(this.spinner);
+    }
   }
 
   _error(msg) {
