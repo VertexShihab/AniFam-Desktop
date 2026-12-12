@@ -453,17 +453,16 @@ export function reapplyStoredTint() {
 // to #d92b31 because the bright red is only ~3.3:1 on white). They are
 // overridden here as inline custom properties on <html>, which win over
 // the stylesheet; removing the inline values restores the exact defaults,
-// so "red" mode (and every existing user who never picks anything) sees
-// zero visual change. Modes:
-//   "red"    AniFam default, today's behaviour.
-//   "poster" accent derived from the current poster tint; the default
-//            near-black tint (Home, no anime open) falls back to red
+// so "red" mode sees zero visual change. Modes:
+//   "poster" accent derived from the current poster tint — the default
+//            in both themes since R41 (light restored in R48); the
+//            default near-black tint (no anime open) falls back to red
 //            rather than painting a black accent.
+//   "red"    AniFam red everywhere (explicit pick).
 //   "custom" a colour the user picked in Settings.
-// Derivation mirrors the stylesheet's own light-theme deepening: in the
-// light theme the colour is darkened until it clears ~4.5:1 on white
-// (accent-soft is used as text), in the dark theme it is lightened until
-// it clears ~4:1 on the near-black page.
+// Derivation: in the light theme the colour is darkened until it clears
+// ~4.5:1 on white (accent-soft is used as text, pre-R41 rule); in the
+// dark theme the ytm-rs-derived accent stands as sampled.
 
 const ACCENT_VARS = ["--accent", "--accent-soft", "--accent-dim", "--accent-edge"];
 const DEFAULT_CUSTOM = "#ff3048";
@@ -485,7 +484,17 @@ function stored(key) {
   }
 }
 
-/** "poster" | "red" | "custom" — "poster" (ytm-rs "cover") until picked. */
+/** "poster" | "red" | "custom" — "poster" until picked, in BOTH themes.
+ *  History: pre-R41 the tint wash always followed the poster (pastel in
+ *  light) but the accent defaulted to AniFam red, poster being opt-in;
+ *  R41/v2.3.30 made poster the accent default in both themes; R47's
+ *  light revert put light back to red-by-default. Round 48 (user,
+ *  2026-12-12: "ager update a to chilo? oita dekhe back ano") restores
+ *  poster detection as the light default on top of the R47 light look:
+ *  an unpicked mode reads as "poster" again, the light derivation below
+ *  stays the pre-R41 one (hue gate + darken to 4.5:1), and an explicit
+ *  pick (stored red/custom/poster) is honoured in both themes. Dark is
+ *  unchanged — its unpicked default was already "poster". */
 export function getAccentMode() {
   const mode = stored(MODE_KEY);
   return ACCENT_MODES.includes(mode) ? mode : "poster";
@@ -525,28 +534,35 @@ const rgba = ([r, g, b], a) =>
 // The poster accent drives the theme as ytm-rs derived it — including a
 // neutral grey from a greyscale poster (ytm-rs never invents a hue).
 // Only the idle default tint has no accent: that state is RED.
-function usableAccentSource(colour) {
+// Round 47: light keeps the pre-R41 rule — a tint drives the accent
+// only when it carries a hue; near-black/near-white/grey fall back to
+// red. The hue check runs only for light; dark keeps ytm-rs behaviour.
+function usableAccentSource(colour, theme) {
   if (!colour || colour.toLowerCase() === DEFAULT_TINT) return null;
-  return parseColour(colour);
+  const rgb = parseColour(colour);
+  if (!rgb) return null;
+  if (theme === "light") {
+    const max = Math.max(...rgb);
+    const min = Math.min(...rgb);
+    if (max < 56 || min > 232 || max - min < 24) return null;
+  }
+  return rgb;
 }
 
 function deriveAccentVars(rgb, theme) {
   if (theme === "light") {
-    // ytm-rs deepens the cover accent to 3:1 on light pages
-    // (accent_color -> deepen 3.0); accent-soft is used as text here, so
-    // it goes further, to 4.5:1 on white.
+    // Round 47, pre-R41 derivation: darken toward black until text-ish
+    // uses clear 4.5:1 on white — the same move the stylesheet makes
+    // from #ff3048 to #d92b31. Soft is one step deeper again.
     let accent = rgb;
-    for (let i = 0; i < 40 && contrast(accent, [246, 244, 248]) < 3; i++) {
+    for (let i = 0; i < 40 && contrast(accent, [255, 255, 255]) < 4.5; i++) {
       accent = mix(accent, [0, 0, 0], 0.07);
     }
-    let soft = accent;
-    for (let i = 0; i < 40 && contrast(soft, [255, 255, 255]) < 4.5; i++) {
-      soft = mix(soft, [0, 0, 0], 0.07);
-    }
+    const soft = mix(accent, [0, 0, 0], 0.12);
     return {
       "--accent": rgbToHex(...accent),
       "--accent-soft": rgbToHex(...soft),
-      "--accent-dim": rgba(accent, 0.12),
+      "--accent-dim": rgba(accent, 0.1),
       "--accent-edge": rgba(accent, 0.45),
     };
   }
@@ -565,9 +581,10 @@ function deriveAccentVars(rgb, theme) {
 export function applyAccent() {
   const root = document.documentElement;
   const mode = getAccentMode();
+  const theme = resolvedTheme();
   let source = null;
-  if (mode === "custom") source = usableAccentSource(getCustomAccent()) || parseColour(getCustomAccent());
-  else if (mode === "poster") source = usableAccentSource(currentTint || stored(KEY));
+  if (mode === "custom") source = usableAccentSource(getCustomAccent(), theme) || parseColour(getCustomAccent());
+  else if (mode === "poster") source = usableAccentSource(currentTint || stored(KEY), theme);
   if (!source) {
     // Red mode, or poster mode with no usable tint: no inline vars, so
     // the stylesheet defaults stand exactly as before this round.

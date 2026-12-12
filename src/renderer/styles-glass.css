@@ -870,3 +870,226 @@ body.reduce-motion .arrive { animation: none !important; }
 }
 #player-root.clean .player-sub .p-back { pointer-events: none; }
 #player-root.clean { cursor: none; }
+
+/* ==========================================================================
+   Round 47 (2026-12-12): LIGHT THEME REVERT to pre-Round-41 (v2.3.26).
+   User: dark is proper now, do not touch it; light goes back to how it
+   was before the ytm-rs theme update. Every selector in this block is
+   scoped under [data-theme="light"], so no dark rule or value above is
+   altered — dark computed styles are identical to v2.3.30. Values are
+   the exact pre-R41 ones from .r41/backup/ (Glass Pill sidebar, frosted
+   top bar, pastel tint mixes, mauve/red selection pills, DM Sans).
+   Features added after R41 (sidebar collapse R43, genre art R42,
+   skeletons/player loading R46, aspect trim R45) keep their layout and
+   behaviour; only light appearance reverts. The expanded sidebar has
+   no pre-R41 equivalent (the old rail was icon-only), so it keeps the
+   R43 row geometry wearing the Glass Pill material + soft-white active
+   pill; the collapsed rail returns to the exact old 44px pill / 8px gap.
+   ========================================================================== */
+
+/* Tokens that R41 changed globally, restored for light only: radii
+   (thumb 4 / panel 12), motion (130/190ms, old ease), and the faint
+   text tier collapses back to --muted (pre-R41 had no third tier). */
+[data-theme="light"] {
+  --r-sm: 4px;
+  --r-lg: 12px;
+  --ease: cubic-bezier(0.22, 0, 0.28, 1);
+  --fast: 130ms;
+  --slow: 190ms;
+  --faint: #6b6b78;
+}
+
+/* DM Sans was the pre-R41 UI face; Inter stays in dark. Form controls
+   inherit from body, so this one rule covers the whole light UI. */
+[data-theme="light"] body {
+  font-family: "DM Sans", "Segoe UI", system-ui, sans-serif;
+}
+
+/* Text selection was the browser default before R41 (red alpha is the
+   ytm-rs treatment, kept in dark). */
+[data-theme="light"] ::selection { background: Highlight; color: HighlightText; }
+[data-theme="light"] ::-webkit-scrollbar { width: 11px; height: 11px; }
+
+/* Pastel tint mixes: the poster hue at a few percent into the light
+   surfaces, plus the soft radial wash on #view (pre-R41 verbatim).
+   Bases are the light tokens, which R41 never changed. */
+[data-theme="light"][data-tinted="1"] {
+  --bg: color-mix(in srgb, rgb(var(--tint-rgb)) 7%, #f6f4f8);
+  --bg-2: color-mix(in srgb, rgb(var(--tint-rgb)) 9%, #edeaf0);
+  --card: color-mix(in srgb, rgb(var(--tint-rgb)) 5%, #fcfbfd);
+  --raised: color-mix(in srgb, rgb(var(--tint-rgb)) 7%, #efedf2);
+}
+[data-theme="light"][data-tinted="1"] #view {
+  background: radial-gradient(120% 90% at 50% 22%, color-mix(in srgb, rgb(var(--tint-rgb)) 5%, transparent), transparent 72%);
+}
+
+/* Backdrop: pre-R41 light art was saturate(1.1) under a 0.83 white
+   wash, static (no Kawarp drift), 1.4s plain-ease crossfade. */
+[data-theme="light"] #bg-art .bg-layer {
+  filter: blur(90px) saturate(1.1) brightness(1);
+  transition: opacity 1.4s ease;
+  animation: none;
+}
+[data-theme="light"] #bg-scrim { background: rgb(255 255 255 / .83); }
+
+/* Glass Pill sidebar (user pick 2026-12-03, pre-R41): frosted white
+   0.6 + blur 24 / saturate 1.4, hairline right border, top-edge light
+   and falloff gradient — in both collapse states. */
+[data-theme="light"] #sidebar {
+  --glass-fill: rgba(255, 255, 255, 0.6);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+  border-right: 1px solid var(--line);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 160px);
+}
+[data-theme="light"] #sidebar #nav a,
+[data-theme="light"] .side-settings { border-radius: 12px; }
+[data-theme="light"] #sidebar #nav a:hover,
+[data-theme="light"] .side-settings:hover { background: var(--ov-1); }
+/* Active item: soft white pill, red icon + label, floating shadow. */
+[data-theme="light"] #sidebar #nav a.active {
+  background: rgba(255, 255, 255, 0.85);
+  box-shadow: 0 1px 6px rgba(20, 10, 25, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  color: #ff3048;
+}
+[data-theme="light"] #sidebar #nav a.active .nav-ico { color: #ff3048; }
+/* With a poster/custom accent explicitly picked, the pill follows it
+   (pre-R41 styles-r22-shell rule, restored for light). */
+html[data-accent-mode][data-theme="light"] #sidebar #nav a.active,
+html[data-accent-mode][data-theme="light"] #sidebar #nav a.active .nav-ico {
+  color: var(--accent);
+}
+[data-theme="light"] .nav-ico { width: 20px; height: 20px; }
+[data-theme="light"] .nav-ico svg { width: 20px; height: 20px; }
+/* Collapsed rail: the exact pre-R41 geometry (44px pills, 8px gap). */
+html[data-theme="light"].sidebar-collapsed #sidebar #nav { gap: 8px; }
+html[data-theme="light"].sidebar-collapsed #sidebar #nav a,
+html[data-theme="light"].sidebar-collapsed .side-settings { height: 44px; }
+
+/* Frosted top bar (pre-R41 light): white 0.72 glass, blur, hairline
+   bottom border, shadow when lifted. Dark top bar stays transparent. */
+[data-theme="light"] #topbar {
+  --glass-fill: rgba(255, 255, 255, 0.72);
+  background: var(--glass-fill);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+  border-bottom: 1px solid var(--line);
+}
+[data-theme="light"] #topbar.lifted { box-shadow: var(--shadow); }
+
+/* Search (pre-R41): 34px pill, ov-1 fill, hairline border, accent-edge
+   focus border, 12.5px text, muted placeholder. */
+[data-theme="light"] #searchform.open {
+  height: 34px;
+  border-radius: var(--pill);
+  border-color: var(--line);
+  background: var(--ov-1);
+}
+[data-theme="light"] #searchform.open:focus-within {
+  border-color: var(--accent-edge);
+  background: var(--ov-2);
+}
+[data-theme="light"] #searchbox { font-size: 12.5px; }
+[data-theme="light"] #searchbox::placeholder { color: var(--muted); }
+
+/* Icon buttons (pre-R41): 9px radius, ov-2 hover, 0.94 press. */
+[data-theme="light"] .icon-btn { border-radius: 9px; }
+[data-theme="light"] .icon-btn:hover { background: var(--ov-2); }
+[data-theme="light"] .icon-btn:active { transform: scale(0.94); }
+
+/* Headings (pre-R41): section 24px bold at -0.4 tracking (size was
+   already 24 in the old glass layer), hero title -0.8 tracking. */
+[data-theme="light"] .section h2 { font-weight: 700; letter-spacing: -0.4px; }
+[data-theme="light"] .hero-info h1 { letter-spacing: -0.8px; }
+
+/* Buttons (pre-R41): 12x24, radius 8, hairline border, bold label,
+   ov-3 hover with a 1px lift, primary carries its shadow. */
+[data-theme="light"] .btn {
+  padding: 12px 24px;
+  border-radius: var(--r);
+  border-color: var(--line);
+  font-weight: 700;
+}
+[data-theme="light"] .btn:hover { background: var(--ov-3); transform: translateY(-1px); }
+[data-theme="light"] .btn.primary { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22); }
+[data-theme="light"] .btn.primary:hover { box-shadow: 0 10px 24px rgba(0, 0, 0, 0.28); }
+
+/* Cards (pre-R41): hover lift + drop shadow, art brightens 1.06 at
+   1.045 zoom with a lightening border, 13px title / 11.5px sub,
+   progress track ov-3. */
+[data-theme="light"] .card:hover {
+  transform: translateY(-4px);
+  filter: drop-shadow(0 10px 18px rgba(0, 0, 0, 0.28));
+}
+[data-theme="light"] .card:hover .art,
+[data-theme="light"] .card:focus-visible .art { border-color: var(--line-2); }
+[data-theme="light"] .card:hover .art img,
+[data-theme="light"] .card:focus-visible .art img {
+  transform: scale(1.045);
+  filter: brightness(1.06);
+}
+[data-theme="light"] .card .t { font-size: 13px; letter-spacing: -0.05px; }
+[data-theme="light"] .card .s { font-size: 11.5px; letter-spacing: 0.1px; }
+[data-theme="light"] .card .progress,
+[data-theme="light"] .cw-bar { background: var(--ov-3); }
+
+/* Chips (pre-R41 light): bordered pills on their base fills, and every
+   "on" chip is the accent-dim wash with accent-edge border and strong
+   ink — not the R41 black fill. */
+[data-theme="light"] .pill { background: var(--ov-2); border: 1px solid var(--line); }
+[data-theme="light"] .pill.accent {
+  background: var(--accent-dim);
+  border-color: var(--accent-edge);
+  color: var(--text-strong);
+}
+[data-theme="light"] .opt-pill {
+  min-height: 0;
+  padding: 8px 16px;
+  border-radius: var(--pill);
+  background: transparent;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 12px;
+  letter-spacing: 0.4px;
+}
+[data-theme="light"] .opt-pill:hover:not(.on) {
+  background: transparent;
+  color: var(--text);
+  border-color: var(--line-2);
+}
+[data-theme="light"] .fw-filter { background: transparent; border: 1px solid var(--line-2); }
+[data-theme="light"] .fw-filter:hover { background: var(--raised); }
+[data-theme="light"] .cmt-sort,
+[data-theme="light"] .w2g-tab { background: transparent; border: 1px solid var(--line); }
+[data-theme="light"] .opt-pill.on,
+[data-theme="light"] .fs-chips .opt-pill.on,
+[data-theme="light"] .tab.on,
+[data-theme="light"] .av-tab.on,
+[data-theme="light"] .cmt-sort.on,
+[data-theme="light"] .w2g-tab.on {
+  background: var(--accent-dim);
+  border-color: var(--accent-edge);
+  color: var(--text-strong);
+}
+
+/* Watched episode title was the fixed playing pink in light. */
+[data-theme="light"] .eprow.seen .eprow-title { color: #dc0da5; }
+
+/* Accessibility fallbacks keep their pre-R41 light values and still
+   win over the glass above (this block is later in the file). */
+@media (prefers-reduced-transparency: reduce) {
+  [data-theme="light"] #sidebar,
+  [data-theme="light"] #topbar {
+    background: #fff;
+    background-image: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+@media (prefers-contrast: more) {
+  [data-theme="light"] #sidebar,
+  [data-theme="light"] #topbar { border-color: var(--line-2); }
+  [data-theme="light"] #sidebar #nav a.active { background: var(--ov-3); }
+}

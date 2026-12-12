@@ -248,7 +248,8 @@ function appearanceCard() {
   mark();
 
   /* Round 22 item 14: accent colour. Two mode chips (poster tint follows
-     the anime on screen; AniFam red is the long-standing default) plus a
+     the anime on screen and is the default in both themes — R48; AniFam
+     red pins the classic colour) plus a
      swatch row — picking any swatch or the custom colour pins that colour
      as the accent. Everything applies instantly via accent.js inline vars
      and is kept in localStorage, so guests get it too. */
