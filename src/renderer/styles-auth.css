@@ -646,6 +646,14 @@
 .opt-pill.on { background: var(--text); border-color: transparent; color: #0f0f0f; }
 [data-theme="light"] .opt-pill.on { color: #ffffff; }
 
+/* The total under the chips; height reserved so the estimate landing
+   does not move the fields below it. */
+.dl-size-line {
+  margin-top: 10px; min-height: 16px;
+  font-size: 12px; font-weight: 600; color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
 /* A two-state control: only the track and the knob move. */
 .opt-switch {
   flex: none; position: relative; width: 38px; height: 21px; padding: 0;

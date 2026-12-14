@@ -380,8 +380,7 @@ export async function startDownload(ep, anime, opts = {}) {
 /* --------------------------------- options --------------------------------- */
 
 /** Which subtitle languages the server actually offers for this episode + track. */
-async function availableSubLangs(epId, track) {
-  const resp = await api.play(epId, track);
+function subLangsFrom(resp) {
   const seen = new Map();
   for (const source of resp?.sources || []) {
     for (const s of source.subtitles || []) {
@@ -394,6 +393,127 @@ async function availableSubLangs(epId, track) {
   // English first: it is both the default pick and the one shown during playback.
   all.sort((a, b) => (a.lang === DEFAULT_SUB_LANG ? -1 : b.lang === DEFAULT_SUB_LANG ? 1 : 0));
   return all;
+}
+
+/* --------------------------- size estimate (r53) --------------------------- */
+
+/* What each quality will roughly cost on disk, shown on the quality
+   chips before anything downloads. The download grant is a playback
+   source (see anifam-core downloads.rs), so the estimate reads the
+   same stream the grabber will: the play response the dialog already
+   fetches for subtitle languages names the HLS master, each variant
+   in it declares a BANDWIDTH, and one variant playlist's EXTINF lines
+   sum to the episode's duration. Estimated bytes per quality =
+   bitrate of the variant the grabber would pick for that quality
+   (pick_variant's rule, mirrored below) × duration / 8.
+   BANDWIDTH is a peak rate, so where a master also declares
+   AVERAGE-BANDWIDTH that is used instead — it tracks the real file
+   size far more closely. A variant with no declared bitrate, a
+   master that is really a lone media playlist, or any fetch failure
+   yields no number at all rather than an invented one. */
+const sizeCache = new Map(); // `${epId}:${track}` -> Promise<Map<quality, bytes|null>|null>
+
+/** `KEY=VALUE,KEY="QUOTED VALUE"` attribute lists, as in the grabber. */
+function parseAttrs(line) {
+  const out = {};
+  for (const m of line.matchAll(/([A-Z0-9-]+)=("[^"]*"|[^,]*)/g)) {
+    out[m[1]] = m[2].replace(/^"|"$/g, "");
+  }
+  return out;
+}
+
+/** The variants a master playlist declares, URLs resolved against it. */
+function parseVariants(master, baseUrl) {
+  const lines = master.split("\n").map((l) => l.trim());
+  const variants = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith("#EXT-X-STREAM-INF")) continue;
+    const uri = lines.slice(i + 1).find((l) => l && !l.startsWith("#"));
+    if (!uri) continue;
+    let url;
+    try {
+      url = new URL(uri, baseUrl).href;
+    } catch {
+      continue;
+    }
+    const attrs = parseAttrs(lines[i]);
+    const height = Number((attrs.RESOLUTION || "").split("x")[1]) || 0;
+    const bitrate = Number(attrs["AVERAGE-BANDWIDTH"]) || Number(attrs.BANDWIDTH) || 0;
+    variants.push({ url, height, bitrate });
+  }
+  return variants;
+}
+
+/** The variant the grabber saves for a quality: tallest at or under
+    it, else the tallest there is (anifam-core `pick_variant`). */
+function pickVariantFor(variants, quality) {
+  const under = variants.filter((v) => v.height <= quality);
+  const pool = under.length ? under : variants;
+  return pool.reduce((a, b) => (b.height > a.height ? b : a), pool[0]);
+}
+
+/** Playlist text through the same proxy route playback uses, so the
+    CDN sees the media headers it asked for. Bounded: an estimate
+    that hangs is worse than none. */
+async function fetchPlaylist(url) {
+  const proxied = (await window.__anifamProxy?.urlFor(url)) || url;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), 12000);
+  try {
+    const res = await fetch(proxied, { signal: abort.signal });
+    if (!res.ok) throw new Error(`playlist ${res.status}`);
+    return { text: await res.text(), url: proxied };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Per-quality estimated bytes for one episode, or null. */
+async function estimateFromPlay(resp) {
+  const source = (resp?.sources || []).find((s) => s.kind === "hls" && s.url);
+  if (!source) return null;
+  try {
+    window.desktop?.setMediaHeaders(new URL(source.url).host, source.media_headers || {});
+  } catch {
+    return null;
+  }
+  const master = await fetchPlaylist(source.url);
+  const variants = parseVariants(master.text, master.url);
+  if (!variants.length) return null;
+  // Duration is the same on every rendition; read it off the tallest
+  // one's playlist, falling back to another variant if that fails.
+  let duration = 0;
+  const candidates = [...new Set([pickVariantFor(variants, QUALITY).url, variants[0].url])];
+  for (const url of candidates) {
+    try {
+      const media = await fetchPlaylist(url);
+      duration = [...media.text.matchAll(/#EXTINF:([\d.]+)/g)].reduce((n, m) => n + Number(m[1]), 0);
+      if (duration > 0) break;
+    } catch {
+      /* try the next candidate */
+    }
+  }
+  if (!(duration > 0)) return null;
+  const sizes = new Map();
+  for (const q of QUALITIES) {
+    const v = pickVariantFor(variants, q);
+    sizes.set(q, v.bitrate > 0 ? Math.round((v.bitrate * duration) / 8) : null);
+  }
+  return sizes;
+}
+
+/** Cached estimate for an episode + track; failures are not cached,
+    so reopening the dialog retries instead of remembering a blip. */
+function estimateSizes(epId, track, playPromise) {
+  const key = `${epId}:${track}`;
+  if (!sizeCache.has(key)) {
+    const promise = playPromise.then(estimateFromPlay).catch(() => null);
+    sizeCache.set(key, promise);
+    promise.then((sizes) => {
+      if (!sizes && sizeCache.get(key) === promise) sizeCache.delete(key);
+    });
+  }
+  return sizeCache.get(key);
 }
 
 /** Asks for audio track, quality and subtitle languages before anything downloads. */
@@ -431,15 +551,40 @@ function openDownloadForm(episodes, anime) {
   let subsOn = true;
   let langs = null;
   let askedTrack = null;
+  // Round 53: per-quality size estimate for the current track —
+  // undefined while it is being worked out, null when there is no
+  // honest number, else a Map of quality -> estimated bytes/episode.
+  let sizes = undefined;
   const chosen = new Set(DEFAULTS.subLangs);
   const langCache = new Map();
+  const sizesByTrack = new Map();
+  const playByTrack = new Map();
+
+  /* One episode stands in for the rest: a season carries the same
+     subtitle files and near-identical rendition bitrates on every
+     episode, so the language list and the size estimate both read
+     the first episode that has the chosen track. The play response
+     is fetched once per track and shared by the two. */
+  const sampleFor = (t) => episodes.find((e) => tracksFor(e).includes(t)) || episodes[0];
+  function playFor(t) {
+    if (!playByTrack.has(t)) playByTrack.set(t, api.play(sampleFor(t).id, t));
+    return playByTrack.get(t);
+  }
 
   /** A row of choices where exactly one stays lit. */
   function segmented(items, initial, onPick) {
     const row = el("div", { class: "opt-pills" });
     const btns = new Map();
     for (const it of items) {
-      const b = el("button", { class: `opt-pill${it.value === initial ? " on" : ""}`, type: "button" }, it.label);
+      const b = el(
+        "button",
+        {
+          class: `opt-pill${it.value === initial ? " on" : ""}`,
+          type: "button",
+          "data-value": String(it.value),
+        },
+        el("span", { class: "opt-pill-label" }, it.label)
+      );
       b.onclick = () => {
         if (b.classList.contains("on")) return;
         for (const other of btns.values()) other.classList.remove("on");
@@ -480,6 +625,10 @@ function openDownloadForm(episodes, anime) {
   const error = el("div", { class: "form-error", hidden: true });
   const goBtn = el("button", { class: "btn primary", type: "button" }, "Download");
   const summary = el("div", { class: "dlf-sum" });
+  // Round 53: the estimated-size line under the quality chips. Its
+  // height is reserved from the first paint (round 46 pattern) so the
+  // dialog does not jump when the estimate lands.
+  const sizeLine = el("div", { class: "dl-size-line" }, "Estimating size…");
 
   /** What the queued job will actually be, so the choice is visible before the press. */
   function paintSummary() {
@@ -495,6 +644,48 @@ function openDownloadForm(episodes, anime) {
       bits.push(langs.slice(0, 2).join(" ") + (langs.length > 2 ? " +" : ""));
     }
     summary.textContent = bits.join(" · ");
+    paintSizeLine(on);
+  }
+
+  /** Round 53: what the current choice will roughly cost on disk —
+      per episode, and the total for everything ticked. */
+  function paintSizeLine(on = boxes.filter((b) => b.checked).length) {
+    if (sizes === undefined) {
+      sizeLine.textContent = "Estimating size…";
+      return;
+    }
+    const per = sizes?.get(quality);
+    if (!per) {
+      sizeLine.textContent = "Size estimate unavailable.";
+      return;
+    }
+    if (!many) sizeLine.textContent = `~${fmtBytes(per)} for this episode at ${quality}p`;
+    else if (on === 0) sizeLine.textContent = `${quality}p · ~${fmtBytes(per)} each`;
+    else if (on === 1) sizeLine.textContent = `${quality}p · ~${fmtBytes(per)} each · 1 episode ~${fmtBytes(per)} total`;
+    else sizeLine.textContent = `${quality}p · ~${fmtBytes(per)} each · ${on} episodes ~${fmtBytes(per * on)} total`;
+  }
+
+  /** Round 53: size lives in one place only — the line under the
+      quality chips; the chips themselves stay clean labels. */
+  function paintSizes() {
+    paintSizeLine();
+  }
+
+  /** Round 53: work out the current track's sizes without holding
+      the dialog up; a track switch mid-flight just drops the answer. */
+  async function loadSizes(t) {
+    if (sizesByTrack.has(t)) {
+      sizes = sizesByTrack.get(t);
+      paintSizes();
+      return;
+    }
+    sizes = undefined;
+    paintSizes();
+    const result = await estimateSizes(sampleFor(t).id, t, playFor(t));
+    sizesByTrack.set(t, result);
+    if (track !== t) return;
+    sizes = result;
+    paintSizes();
   }
 
   function paintCount() {
@@ -569,12 +760,9 @@ function openDownloadForm(episodes, anime) {
     }
     langs = null;
     paintLangs();
-    // One episode stands in for the rest: a season carries the same subtitle
-    // files on every episode.
-    const sample = episodes.find((e) => tracksFor(e).includes(t)) || episodes[0];
     let list;
     try {
-      list = await availableSubLangs(sample.id, t);
+      list = subLangsFrom(await playFor(t));
     } catch {
       // Without a language list the English default is still the right guess;
       // the grabber just skips it if this episode has no English track.
@@ -635,26 +823,29 @@ function openDownloadForm(episodes, anime) {
             track,
             (t) => {
               track = t;
-              paintSummary();
               loadLangs(t);
+              loadSizes(t);
+              paintSummary();
             }
           )
         )
       : null;
 
+  const qualityPills = segmented(
+    QUALITIES.map((q) => ({ value: q, label: `${q}p` })),
+    quality,
+    (q) => {
+      quality = q;
+      paintSummary();
+    }
+  );
   const qualityRow = el(
     "div",
     { class: "opt-field" },
     el("div", { class: "opt-label" }, "Quality"),
-    segmented(
-      QUALITIES.map((q) => ({ value: q, label: `${q}p` })),
-      quality,
-      (q) => {
-        quality = q;
-        paintSummary();
-      }
-    ),
-    el("div", { class: "fhint" }, "Saves the best rendition up to this height.")
+    qualityPills,
+    sizeLine,
+    el("div", { class: "fhint" }, "Saves the best rendition up to this height. Sizes are estimates.")
   );
 
   const subsRow = el(
@@ -723,6 +914,7 @@ function openDownloadForm(episodes, anime) {
   openModal(dlg);
 
   loadLangs(track);
+  loadSizes(track);
   paintCount();
   if (many) markAlreadySaved().then(paintCount);
 }
