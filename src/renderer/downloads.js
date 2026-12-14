@@ -275,7 +275,14 @@ export async function resumeEntry(entry) {
     try {
       const grant = await api.requestDownload(entry.epId, meta.track, meta.quality);
       const subLangs = entry.grant?.subLangs || DEFAULTS.subLangs;
-      const res = await window.desktop.downloadStart({ ...grant, subLangs }, meta, id);
+      // The grabber reads the quality off the grant alone (round 54):
+      // if the server ever omits it, the chosen quality rides along so
+      // the rendition saved is the one the size estimate promised.
+      const res = await window.desktop.downloadStart(
+        { ...grant, quality: grant.quality || meta.quality, subLangs },
+        meta,
+        id
+      );
       if (res && res.ok === false) throw new Error(res.error || "could not resume");
       return { ok: true };
     } catch {
@@ -351,9 +358,14 @@ export async function startDownload(ep, anime, opts = {}) {
   repaint?.(false);
   // `subLangs` rides along with the grant: the grabber downloads only those
   // tracks, in this order, and treats the first as the one to show by default.
+  // The chosen quality rides along too when the grant omits it (round 54):
+  // the grabber reads quality off the grant alone, and a missing one means
+  // "no limit" there — the tallest rendition whatever chip was picked,
+  // which is not what the size estimate promised. A quality the server
+  // does send stays authoritative.
   const res = await window.desktop
     .downloadStart(
-      { ...grant, subLangs },
+      { ...grant, quality: grant.quality || quality, subLangs },
       {
         animeId: anime?.id,
         animeTitle: anime?.title,
@@ -410,8 +422,23 @@ function subLangsFrom(resp) {
    AVERAGE-BANDWIDTH that is used instead — it tracks the real file
    size far more closely. A variant with no declared bitrate, a
    master that is really a lone media playlist, or any fetch failure
-   yields no number at all rather than an invented one. */
-const sizeCache = new Map(); // `${epId}:${track}` -> Promise<Map<quality, bytes|null>|null>
+   yields no number at all rather than an invented one.
+
+   Round 54: plenty of sources carry a SINGLE rendition (probed live
+   2026-12-14: e.g. a lone 1080p variant at 5.3 Mbps, ~934 MB an
+   episode — the exact figure in the user's screenshot, identical on
+   the 360p and 720p chips). pick_variant's fallback then saves that
+   same file for every quality, so the estimate was truthful and the
+   label was not: "360p · ~934 MB" reads as a bug. The estimate now
+   also reports WHICH rendition each quality will save and which
+   renditions the source has, so the dialog can say so plainly
+   instead of pretending the chips differ. The same applies in
+   miniature when a chip has no exact rendition (480p saving the
+   360p file, 1080p saving a 720p-only source's file). */
+const sizeCache = new Map(); // `${epId}:${track}` -> Promise<Estimate|null>
+// Estimate: { bytes: Map<quality, bytes|null>,
+//             saved: Map<quality, {height, url}>,
+//             renditions: number[] }  // distinct labelled heights, tallest first
 
 /** `KEY=VALUE,KEY="QUOTED VALUE"` attribute lists, as in the grabber. */
 function parseAttrs(line) {
@@ -468,7 +495,7 @@ async function fetchPlaylist(url) {
   }
 }
 
-/** Per-quality estimated bytes for one episode, or null. */
+/** Per-quality estimate for one episode (see Estimate above), or null. */
 async function estimateFromPlay(resp) {
   const source = (resp?.sources || []).find((s) => s.kind === "hls" && s.url);
   if (!source) return null;
@@ -494,12 +521,17 @@ async function estimateFromPlay(resp) {
     }
   }
   if (!(duration > 0)) return null;
-  const sizes = new Map();
+  const bytes = new Map();
+  const saved = new Map();
   for (const q of QUALITIES) {
     const v = pickVariantFor(variants, q);
-    sizes.set(q, v.bitrate > 0 ? Math.round((v.bitrate * duration) / 8) : null);
+    bytes.set(q, v.bitrate > 0 ? Math.round((v.bitrate * duration) / 8) : null);
+    saved.set(q, { height: v.height, url: v.url });
   }
-  return sizes;
+  const renditions = [...new Set(variants.map((v) => v.height).filter((h) => h > 0))].sort(
+    (a, b) => b - a
+  );
+  return { bytes, saved, renditions };
 }
 
 /** Cached estimate for an episode + track; failures are not cached,
@@ -553,7 +585,8 @@ function openDownloadForm(episodes, anime) {
   let askedTrack = null;
   // Round 53: per-quality size estimate for the current track —
   // undefined while it is being worked out, null when there is no
-  // honest number, else a Map of quality -> estimated bytes/episode.
+  // honest number, else an Estimate (bytes + saved rendition per
+  // quality, round 54).
   let sizes = undefined;
   const chosen = new Set(DEFAULTS.subLangs);
   const langCache = new Map();
@@ -629,6 +662,13 @@ function openDownloadForm(episodes, anime) {
   // height is reserved from the first paint (round 46 pattern) so the
   // dialog does not jump when the estimate lands.
   const sizeLine = el("div", { class: "dl-size-line" }, "Estimating size…");
+  // Round 54: the hint under it names the renditions the source
+  // actually has once the estimate lands (see paintSizes).
+  const qualityHint = el(
+    "div",
+    { class: "fhint" },
+    "Saves the best rendition up to this height. Sizes are estimates."
+  );
 
   /** What the queued job will actually be, so the choice is visible before the press. */
   function paintSummary() {
@@ -648,26 +688,56 @@ function openDownloadForm(episodes, anime) {
   }
 
   /** Round 53: what the current choice will roughly cost on disk —
-      per episode, and the total for everything ticked. */
+      per episode, and the total for everything ticked. Round 54:
+      when the chip has no exact rendition, the line names the file
+      that will really be saved ("360p → saves 1080p file · …"), so
+      identical sizes across chips read as the source's doing, not
+      a bug. */
   function paintSizeLine(on = boxes.filter((b) => b.checked).length) {
     if (sizes === undefined) {
       sizeLine.textContent = "Estimating size…";
       return;
     }
-    const per = sizes?.get(quality);
+    const per = sizes?.bytes.get(quality);
     if (!per) {
       sizeLine.textContent = "Size estimate unavailable.";
       return;
     }
-    if (!many) sizeLine.textContent = `~${fmtBytes(per)} for this episode at ${quality}p`;
-    else if (on === 0) sizeLine.textContent = `${quality}p · ~${fmtBytes(per)} each`;
-    else if (on === 1) sizeLine.textContent = `${quality}p · ~${fmtBytes(per)} each · 1 episode ~${fmtBytes(per)} total`;
-    else sizeLine.textContent = `${quality}p · ~${fmtBytes(per)} each · ${on} episodes ~${fmtBytes(per * on)} total`;
+    const saved = sizes.saved.get(quality);
+    let label = `${quality}p`;
+    if (saved && saved.height !== quality) {
+      label =
+        saved.height > 0
+          ? `${quality}p → saves ${saved.height}p file`
+          : `${quality}p → same file at every quality`;
+    }
+    if (!many) {
+      sizeLine.textContent =
+        label === `${quality}p`
+          ? `~${fmtBytes(per)} for this episode at ${quality}p`
+          : `${label} · ~${fmtBytes(per)} for this episode`;
+    } else if (on === 0) sizeLine.textContent = `${label} · ~${fmtBytes(per)} each`;
+    else if (on === 1) sizeLine.textContent = `${label} · ~${fmtBytes(per)} each · 1 episode ~${fmtBytes(per)} total`;
+    else sizeLine.textContent = `${label} · ~${fmtBytes(per)} each · ${on} episodes ~${fmtBytes(per * on)} total`;
   }
 
   /** Round 53: size lives in one place only — the line under the
-      quality chips; the chips themselves stay clean labels. */
+      quality chips; the chips themselves stay clean labels.
+      Round 54: the hint under it states which renditions this
+      source offers, so a single-rendition source (every quality
+      saving the same file) is explained before the size is read. */
   function paintSizes() {
+    if (sizes) {
+      const r = sizes.renditions;
+      qualityHint.textContent =
+        r.length === 1
+          ? `Only ${r[0]}p is available from this source, so every quality saves the same file. Sizes are estimates.`
+          : r.length > 1
+            ? `Available renditions: ${r.map((h) => `${h}p`).join(" · ")}. Sizes are estimates.`
+            : "This source does not label its renditions, so every quality saves the same file. Sizes are estimates.";
+    } else {
+      qualityHint.textContent = "Saves the best rendition up to this height. Sizes are estimates.";
+    }
     paintSizeLine();
   }
 
@@ -845,7 +915,7 @@ function openDownloadForm(episodes, anime) {
     el("div", { class: "opt-label" }, "Quality"),
     qualityPills,
     sizeLine,
-    el("div", { class: "fhint" }, "Saves the best rendition up to this height. Sizes are estimates.")
+    qualityHint
   );
 
   const subsRow = el(
