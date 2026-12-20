@@ -25,8 +25,23 @@ jobs:
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Tauri CLI
-        run: cargo install tauri-cli --version "^2"
+      # Cache cargo registry + compiled dependencies between runs so repeat
+      # builds skip recompiling every crate from scratch.
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Install Tauri CLI (prebuilt)
+        # Prebuilt binary from the official tauri-apps/tauri release;
+        # `cargo install tauri-cli` compiles from source (~22 min on CI).
+        shell: pwsh
+        run: |
+          $version = "2.13.1"
+          $url = "https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$version/cargo-tauri-x86_64-pc-windows-msvc.zip"
+          Invoke-WebRequest $url -OutFile cargo-tauri.zip
+          Expand-Archive cargo-tauri.zip -DestinationPath "$env:USERPROFILE\.cargo\bin" -Force
+          cargo tauri --version
 
       - name: Build Windows app
         run: cargo tauri build
