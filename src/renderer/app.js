@@ -1999,9 +1999,28 @@ document.querySelectorAll("#nav a").forEach((a) => {
 });
 
 const topbar = document.getElementById("topbar");
+/* Round 60 scroll smoothness: one passive listener, rAF-coalesced.
+   While the page is moving, body.is-scrolling pauses the full-screen
+   blurred backdrop drift and card hover transitions (styles-glass.css)
+   — both repaint/composite work that competes with the scroll itself
+   in WebView2. The class drops 140ms after the last scroll event, so
+   the resting design is byte-for-byte the same. */
+let scrollRaf = 0;
+let scrollIdleTimer = 0;
 view.addEventListener(
   "scroll",
-  () => topbar.classList.toggle("lifted", view.scrollTop > 6),
+  () => {
+    if (!document.body.classList.contains("is-scrolling")) {
+      document.body.classList.add("is-scrolling");
+    }
+    clearTimeout(scrollIdleTimer);
+    scrollIdleTimer = setTimeout(() => document.body.classList.remove("is-scrolling"), 140);
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = 0;
+      topbar.classList.toggle("lifted", view.scrollTop > 6);
+    });
+  },
   { passive: true }
 );
 
@@ -2235,13 +2254,20 @@ else setTimeout(bootBadgeCheck, 2000);
 // slice, so the first detail/player/downloads open does not pay the
 // parse the cold start saved. Profile/settings/community/stats stay
 // on-demand — small, and not every session opens them.
-const idlePrefetch = (fn) => {
-  if (window.requestIdleCallback) requestIdleCallback(fn, { timeout: 8000 });
-  else setTimeout(fn, 3000);
+/* Round 60: stagger the three warm-ups — registering all three idle
+   callbacks at once let them land in the same idle slice and parse
+   ~280 KB of JS in one long task right after first paint. */
+const idlePrefetch = (fn, delay = 0) => {
+  const run = () => {
+    if (window.requestIdleCallback) requestIdleCallback(fn, { timeout: 8000 });
+    else setTimeout(fn, 3000);
+  };
+  if (delay) setTimeout(run, delay);
+  else run();
 };
 idlePrefetch(() => loadAnime().catch(() => {}));
-idlePrefetch(() => loadDownloads().catch(() => {}));
-idlePrefetch(() => ensurePlayer().catch(() => {}));
+idlePrefetch(() => loadDownloads().catch(() => {}), 1500);
+idlePrefetch(() => ensurePlayer().catch(() => {}), 3000);
 
 /* ------------------------- glass shell wiring ------------------------- */
 /* Round 43: sidebar collapse/expand, ported from MovieLinkBD (app2).

@@ -13,7 +13,8 @@
         "resizable": true,
         "title": "AniFam",
         "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        "width": 1440
+        "width": 1440,
+        "backgroundColor": "#0c0a0e"
       }
     ],
     "withGlobalTauri": true
@@ -47,5 +48,5 @@
     }
   },
   "productName": "AniFam",
-  "version": "2.3.37"
+  "version": "2.3.38"
 }

@@ -1519,7 +1519,7 @@ export class Player {
       !this._ambientTainted;
     if (run && !this._ambientTimer) {
       this._sampleAmbient();
-      this._ambientTimer = setInterval(() => this._sampleAmbient(), 500);
+      this._ambientTimer = setInterval(() => this._sampleAmbient(), 1000);
     } else if (!run && this._ambientTimer) {
       clearInterval(this._ambientTimer);
       this._ambientTimer = null;
@@ -3535,6 +3535,17 @@ export class Player {
       const hls = new window.Hls({
         enableWorker: true,
         lowLatencyMode: false,
+        /* Round 60 fast start + smooth buffering: prefetch the first
+           fragment while the level playlist loads, then keep a deep
+           forward buffer (60s goal, 120s cap) so a slow patch of
+           network is absorbed instead of stalling. Back buffer stays
+           90s for instant rewind. Manual quality picks still pin
+           currentLevel exactly as before. */
+        startFragPrefetch: true,
+        capLevelToPlayerSize: true,
+        maxBufferLength: 60,
+        maxMaxBufferLength: 120,
+        maxBufferSize: 120 * 1000 * 1000,
         backBufferLength: 90,
       });
       this.hls = hls;

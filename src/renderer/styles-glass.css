@@ -635,7 +635,7 @@ body.reduce-motion .arrive { animation: none !important; }
 }
 
 /* Cards lift a touch on hover — the one signature motion in the app. */
-.card { transition: transform var(--slow) var(--ease), box-shadow var(--slow) var(--ease); }
+.card { transition: transform var(--slow) var(--ease); } /* r60: box-shadow transition = repaint per frame */
 .card:hover { transform: translateY(-3px); }
 
 /* ------------------------------ detail page tint ------------------------------ */
@@ -1092,4 +1092,41 @@ html[data-theme="light"].sidebar-collapsed .side-settings { height: 44px; }
   [data-theme="light"] #sidebar,
   [data-theme="light"] #topbar { border-color: var(--line-2); }
   [data-theme="light"] #sidebar #nav a.active { background: var(--ov-3); }
+}
+
+/* Round 60 whole-app optimization (no design change):
+   - While #view scrolls, pause the 90s blurred-backdrop drift and
+     card hover transitions; both force repaint/composite work over
+     the moving page in WebView2. Resting look is unchanged.
+   - Offscreen home shelves and settings/profile cards skip layout
+     and paint until scrolled near (same pattern as .cw-row/.grid
+     .card). `auto` intrinsic size remembers the real height after
+     first render, so the scrollbar does not jump.
+   - Scroll chaining stays inside the pane/shelf that owns it. */
+body.is-scrolling #bg-art .bg-layer { animation-play-state: paused; }
+body.is-scrolling .card,
+body.is-scrolling .card .art img,
+body.is-scrolling .rank-item,
+body.is-scrolling .genre-tile { transition: none !important; }
+#view, .row-items, .rank-row, .an-chars { overscroll-behavior: contain; }
+.section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 360px;
+}
+.pf-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 320px;
+}
+
+/* Round 60b (MovieBox parity): contained backdrop layer, drift paused
+   while player open, light glass blur halved during scroll only. */
+#bg-art { contain: strict; }
+#bg-art .bg-layer { will-change: transform, opacity; }
+body:has(#player-root:not([hidden])) #bg-art .bg-layer { animation-play-state: paused; }
+body.is-scrolling[data-theme="light"] #sidebar,
+body.is-scrolling[data-theme="light"] #topbar,
+html[data-theme="light"] body.is-scrolling #sidebar,
+html[data-theme="light"] body.is-scrolling #topbar {
+  -webkit-backdrop-filter: blur(12px) saturate(1.4);
+  backdrop-filter: blur(12px) saturate(1.4);
 }

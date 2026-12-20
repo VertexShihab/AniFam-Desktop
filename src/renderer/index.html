@@ -7,6 +7,11 @@
       content="default-src 'self' tauri: asset:; img-src 'self' https: data: tauri: asset:; media-src 'self' https: blob: http://127.0.0.1:*; connect-src 'self' tauri: asset: ipc: http://ipc.localhost https: blob: http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:;"
     />
     <title>AniFam</title>
+    <link rel="preload" href="assets/fonts/inter-Regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="assets/fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="modulepreload" href="app.js" />
+    <link rel="modulepreload" href="theme.js" />
+    <link rel="modulepreload" href="accent.js" />
     <link rel="stylesheet" href="styles.css" />
     <link rel="stylesheet" href="styles-auth.css" />
     <link rel="stylesheet" href="styles-glass.css" />
