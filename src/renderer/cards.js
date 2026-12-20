@@ -1,9 +1,10 @@
 import * as api from "./api.js";
 import * as store from "./store.js";
+import { familyFilter, familyVerdict, isFamilyMode, needsFamilyCheck } from "./family.js";
 import { el, img } from "./dom.js";
 
 /** The poster card used by every shelf and grid in the app. */
-export function card(item) {
+export function card(item, { familyCheck = true } = {}) {
   const prog = store.animeProgress(item.id);
   const pct = prog && prog.duration ? Math.min(100, (prog.time / prog.duration) * 100) : 0;
   const metaLine = [item.type, item.sub ? `${item.sub} sub` : null, item.dub ? `${item.dub} dub` : null]
@@ -11,7 +12,7 @@ export function card(item) {
     .join(" · ");
   const open = () => (location.hash = `#/anime/${item.id}`);
 
-  return el(
+  const node = el(
     "div",
     {
       class: "card",
@@ -33,10 +34,20 @@ export function card(item) {
     el("div", { class: "s" }, metaLine),
     pct > 2 ? el("div", { class: "progress" }, el("i", { style: `width:${pct}%` })) : null
   );
+  /* Family mode: an R+ title with no genre data in hand might be
+     hentai/erotica (those hide under R+) or plain action (which must
+     stay). Check its detail genres and pull the card only if it is
+     really adult. Own-library cards pass familyCheck:false. */
+  if (familyCheck && needsFamilyCheck(item)) {
+    familyVerdict(item, api.getAnime).then((adult) => {
+      if (adult && isFamilyMode()) node.remove();
+    });
+  }
+  return node;
 }
 
 export function row(items, limit = 22) {
-  return el("div", { class: "row-items" }, items.slice(0, limit).map(card));
+  return el("div", { class: "row-items" }, familyFilter(items).slice(0, limit).map((it) => card(it)));
 }
 
 /** Same shelf, with the chart position drawn behind each poster. */
@@ -44,7 +55,7 @@ export function rankedRow(items, limit = 10) {
   return el(
     "div",
     { class: "rank-row" },
-    items.slice(0, limit).map((item, i) => {
+    familyFilter(items).slice(0, limit).map((item, i) => {
       const rank = String(i + 1);
       return el(
         "div",

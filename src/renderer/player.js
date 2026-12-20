@@ -6,6 +6,14 @@ import { icon } from "./icons.js";
 import { flushProgress, queueProgress } from "./library.js";
 import { getProgress, saveProgress } from "./store.js";
 import { PartySync } from "./watchparty.js";
+import {
+  failPlayback,
+  logError,
+  markPlaybackPlaying,
+  notePlayback,
+  startPlaybackAttempt,
+  updatePlaybackAttempt,
+} from "./diagnostics.js";
 
 const fmt = (s) => {
   if (!isFinite(s) || s < 0) s = 0;
@@ -438,6 +446,12 @@ export class Player {
     // the player mid-load must never let the late stream start audio/video
     // behind the page the user already went back to.
     this._gen = 0;
+    // Diagnostics (Export logs): the current playback attempt's id,
+    // and whether a source has been picked for it yet — a server or
+    // track switch after that starts a fresh attempt.
+    this._diagAttempt = null;
+    this._diagSourced = false;
+    this._diagEpId = null;
     this.sources = [];
     this.serverIndex = 0;
     this.levels = null;
@@ -903,8 +917,21 @@ export class Player {
     v.addEventListener("waiting", () => this._spinnerArm());
     v.addEventListener("playing", () => {
       this._hasPlayed = true;
+      markPlaybackPlaying(this._diagAttempt);
       this._spinnerHide();
       this.shell.classList.remove("switching");
+    });
+    // Diagnostics: a media-element error (network/decode) is a real
+    // playback failure with a code worth exporting. Src-not-supported
+    // during source teardown/close is noise, so it is only noted.
+    v.addEventListener("error", () => {
+      if (this.root.hidden || !this._playUrl || !v.error) return;
+      const { code, message } = v.error;
+      if (code === 2 || code === 3) {
+        failPlayback(this._diagAttempt, `media-error-${code}`, message || "Video element error");
+      } else {
+        notePlayback(this._diagAttempt, "media-error", { code, message: message || "" });
+      }
     });
     v.addEventListener("canplay", () => { this._hasPlayed = true; this._spinnerHide(); });
     v.addEventListener("loadedmetadata", () => {
@@ -3327,6 +3354,16 @@ export class Player {
     loadHls().catch(() => {});
     this._trackRect = null;
     this.ctx = { ...ctx };
+    this._diagAttempt = startPlaybackAttempt({
+      animeId: ctx.animeId ?? null,
+      animeTitle: ctx.animeTitle || "",
+      epId: ctx.epId ?? null,
+      epNumber: ctx.epNumber ?? null,
+      track: ctx.track || "sub",
+      offline: !!ctx.offline,
+    });
+    this._diagSourced = false;
+    this._diagEpId = ctx.epId ?? null;
     this.adjacent = { next: null, prev: null };
     // A new episode answers any countdown still asking about the old one.
     this._dismissCountdown();
@@ -3450,20 +3487,27 @@ export class Player {
       if (track === "dub") {
         try {
           resp = await fetchPlay(epId, "sub");
+          notePlayback(this._diagAttempt, "dub-fallback-to-sub", { status: e?.status ?? null });
         } catch {
           /* fall through to the report below */
         }
       }
       if (!resp) {
-        this._error("Could not load this episode. " + e.message);
+        this._error("Could not load this episode. " + e.message, {
+          code: e?.status ? `http-${e.status}` : "play-request-failed",
+        });
         return;
       }
     }
     if (gen !== this._gen) return; // closed while the play response was in flight
     this.adjacent = { next: resp.next_episode || null, prev: resp.prev_episode || null };
     this.sources = (resp.sources || []).filter((s) => s.kind === "hls" && s.url);
+    notePlayback(this._diagAttempt, "play-response", {
+      sources: this.sources.length,
+      track: resp.track || track || "sub",
+    });
     if (!this.sources.length) {
-      this._error("No playable stream was returned for this episode.");
+      this._error("No playable stream was returned for this episode.", { code: "no-stream" });
       return;
     }
     // Adopt the server's track list either way: a player opened from Continue
@@ -3478,6 +3522,34 @@ export class Player {
   }
 
   async _loadSource(source, gen = this._gen) {
+    // Diagnostics: the open() attempt is reused for its first source;
+    // a later server/track switch is a new attempt of its own. The
+    // stream URL is sanitised on entry (query stripped), so a signed
+    // URL never reaches the exported log.
+    if (!this._diagAttempt || this._diagSourced || this._diagEpId !== (this.ctx?.epId ?? null)) {
+      this._diagAttempt = startPlaybackAttempt({
+        animeId: this.ctx?.animeId ?? null,
+        animeTitle: this.ctx?.animeTitle || "",
+        epId: this.ctx?.epId ?? null,
+        epNumber: this.ctx?.epNumber ?? null,
+        track: this.ctx?.track || "sub",
+        offline: !!this.ctx?.offline,
+        via: "source-switch",
+      });
+      this._diagEpId = this.ctx?.epId ?? null;
+    }
+    this._diagSourced = true;
+    updatePlaybackAttempt(this._diagAttempt, {
+      server: source.server || `Server ${this.serverIndex + 1}`,
+      serverIndex: this.serverIndex,
+      kind: source.kind || (this.ctx?.offline ? "offline" : "hls"),
+      streamUrl: source.url || "",
+      subtitleTracks: source.subtitles?.length || 0,
+      ...(Array.isArray(source.qualities) ? { qualities: source.qualities } : {}),
+    });
+    notePlayback(this._diagAttempt, "source", {
+      server: source.server || `Server ${this.serverIndex + 1}`,
+    });
     // Episode/server/track/quality reload: the preview clone belongs to
     // the outgoing source. Destroy it beside the main hls.js and clear
     // the URL it was built from until the new playUrl is known below.
@@ -3555,6 +3627,12 @@ export class Player {
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
         if (gen !== this._gen) return; // closed before the manifest arrived
         this.levels = hls.levels;
+        notePlayback(this._diagAttempt, "manifest-parsed", {
+          levels: (hls.levels || []).map((l) => ({
+            height: l.height || null,
+            bitrate: l.bitrate || null,
+          })),
+        });
         this._applyQualityCap();
         // Round 32: remember the lowest variant for the preview clones
         // (they load it directly instead of re-fetching the master),
@@ -3573,12 +3651,35 @@ export class Player {
         this._prefetchNext();
       });
       hls.on(window.Hls.Events.ERROR, (_e, data) => {
-        if (!data.fatal) return;
-        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) hls.startLoad();
-        else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) hls.recoverMediaError();
-        else this._error(`Stream error: ${data.details}`);
+        // Diagnostics: every HLS error lands on the attempt with its
+        // type/details/HTTP code (URLs sanitised); only the fatal,
+        // unrecoverable kind also fails the attempt via _error.
+        const diag = {
+          fatal: !!data.fatal,
+          type: data.type || "",
+          details: data.details || "",
+          responseCode: data.response?.code ?? null,
+          url: data.url || data.frag?.url || "",
+        };
+        if (!data.fatal) {
+          notePlayback(this._diagAttempt, "hls-error", diag);
+          return;
+        }
+        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+          notePlayback(this._diagAttempt, "hls-error-recovering", { ...diag, recovery: "startLoad" });
+          hls.startLoad();
+        } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+          notePlayback(this._diagAttempt, "hls-error-recovering", { ...diag, recovery: "recoverMediaError" });
+          hls.recoverMediaError();
+        } else {
+          this._error(`Stream error: ${data.details}`, {
+            code: data.details || "hls-fatal",
+            fields: diag,
+          });
+        }
       });
     } else if (v.canPlayType("application/vnd.apple.mpegurl")) {
+      notePlayback(this._diagAttempt, "native-hls", {});
       v.src = playUrl;
       // Native route: pre-warm the preview clone's metadata once the
       // main stream has its own (storyboard is MSE-only).
@@ -3587,7 +3688,7 @@ export class Player {
       }, { once: true });
       v.play().catch(() => this._autoplayBlocked());
     } else {
-      this._error("HLS playback is not supported in this build.");
+      this._error("HLS playback is not supported in this build.", { code: "hls-unsupported" });
       return;
     }
 
@@ -3687,6 +3788,15 @@ export class Player {
     if (gen !== this._gen) {
       for (const item of loaded) if (item) URL.revokeObjectURL(item.url);
       return;
+    }
+    if (subs.length) {
+      const ok = loaded.filter(Boolean).length;
+      notePlayback(this._diagAttempt, "subtitles", {
+        requested: subs.length,
+        loaded: ok,
+        failed: subs.length - ok,
+        languages: subs.map((s) => s.lang || s.label || "").filter(Boolean),
+      });
     }
     for (const item of loaded) {
       if (!item) continue;
@@ -4033,6 +4143,7 @@ export class Player {
       this._paintPlay();
       this._toast(`Casting to ${device.name}`, 3000);
     } catch (e) {
+      logError("cast", e?.message || String(e));
       this._toast("Could not cast: " + (e?.message || e), 5000);
     }
   }
@@ -4686,8 +4797,11 @@ export class Player {
     }
   }
 
-  _error(msg) {
+  _error(msg, diag = {}) {
     if (this.root.hidden) return; // closed already — nothing to report on
+    // Diagnostics: the failure the user just saw, with its code, on
+    // the attempt and in the app error buffer (Export logs).
+    failPlayback(this._diagAttempt, diag.code, msg, diag.fields || {});
     this._spinnerHide();
     this.shell.classList.remove("switching");
     this._toast(msg, 6000);

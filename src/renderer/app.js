@@ -2,6 +2,7 @@ import * as api from "./api.js";
 import * as auth from "./auth.js";
 import * as library from "./library.js";
 import { card, rankedRow, row } from "./cards.js";
+import { familyFilter, isBlockedGenre, isFamilyMode } from "./family.js";
 import { continueView } from "./continue.js";
 import { downloadedSeries, findDownloaded, stepDownloadedQueue } from "./queue-logic.js";
 import {
@@ -32,6 +33,11 @@ import * as store from "./store.js";
 import { setTheme, resolvedTheme, onThemeChange } from "./theme.js";
 import { applyAnimeAccent, applyDefaultTint, reapplyStoredTint } from "./accent.js";
 import { paintAppVersion, autoCheckForUpdates } from "./updater.js";
+import { installDiagnostics } from "./diagnostics.js";
+
+// Diagnostics ring buffers (Settings → About → Export logs): capture
+// uncaught errors / console error+warn from the first paint on.
+installDiagnostics();
 
 /* Round 38: the heavy route/player modules load on first use, not at
    boot. Together player+anime+downloads(+comments/watchparty)+
@@ -783,7 +789,7 @@ async function homeView() {
   if (!isNavCurrent(gen)) return;
   clear(view);
 
-  const spot = data.spotlight || [];
+  const spot = familyFilter(data.spotlight || []);
   const hero = spot.length ? heroCarousel(spot) : null;
   if (hero) view.append(hero);
   if (cont.length) {
@@ -1305,7 +1311,7 @@ async function searchView(q) {
     api.getGenres().catch(() => []),
   ]);
   if (!isNavCurrent(gen)) return;
-  let items = paged(resp);
+  let items = familyFilter(paged(resp));
   let page = 1;
   let hasMore = !!pagedMeta(resp).has_more;
   const filters = { genre: "", year: "", minScore: 0 };
@@ -1364,7 +1370,7 @@ async function searchView(q) {
     (genres || []).length
       ? chipRow(
           "Genre",
-          [["", "Any"], ...genres.map((g) => [g.slug, g.name])],
+          [["", "Any"], ...genres.filter((g) => !isFamilyMode() || !isBlockedGenre(g)).map((g) => [g.slug, g.name])],
           () => filters.genre,
           (v) => (filters.genre = v)
         )
@@ -1419,7 +1425,7 @@ async function searchView(q) {
           const more = await api.search(q, page + 1);
           if (!isNavCurrent(gen)) return;
           page += 1;
-          items = items.concat(paged(more));
+          items = items.concat(familyFilter(paged(more)));
           hasMore = !!pagedMeta(more).has_more;
           apply();
         } catch {
@@ -1517,7 +1523,7 @@ async function myListView() {
     }
     grid.append(
       ...resp.items.map((it) => {
-        const c = card(it);
+        const c = card(it, { familyCheck: false });
         const g = grownById.get(it.id);
         if (g) {
           // The dot sits on the poster corner, over the art, so it reads at a
@@ -1818,7 +1824,7 @@ async function genresView() {
     el(
       "div",
       { class: "genre-grid" },
-      genres.map((g) => {
+      genres.filter((g) => !isFamilyMode() || !isBlockedGenre(g)).map((g) => {
         const tile = el(
           "button",
           { class: "genre-tile", onclick: () => (location.hash = `#/browse?genre=${encodeURIComponent(g.slug)}`) },
@@ -2134,7 +2140,7 @@ searchBox.addEventListener("input", () => {
         return;
       }
       clear(suggestBox);
-      items.slice(0, 8).forEach((it) =>
+      familyFilter(items).slice(0, 8).forEach((it) =>
         suggestBox.append(
           el(
             "div",

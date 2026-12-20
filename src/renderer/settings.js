@@ -26,20 +26,13 @@ import { icon } from "./icons.js";
 import { openSignIn } from "./modal.js";
 import * as store from "./store.js";
 import * as theme from "./theme.js";
-import { paintAppVersion, manualCheckForUpdates } from "./updater.js";
+import { paintAppVersion, manualCheckForUpdates, appVersion } from "./updater.js";
+import { buildLogReport, diagnosticsCounts, logFileName } from "./diagnostics.js";
 
-/* Family mode is UI only for now: the toggle persists its state on
-   this computer and nothing reads it yet. Filtering arrives when the
-   user says what it should hide; until then the row says so plainly
-   instead of promising protection it does not give. */
-export const FAMILY_MODE_KEY = "anifam.family-mode";
-export const isFamilyMode = () => {
-  try {
-    return localStorage.getItem(FAMILY_MODE_KEY) === "1";
-  } catch {
-    return false;
-  }
-};
+/* Family mode (family.js): on by default, hides hentai/erotica
+   titles from the catalogue; R/R+ action stays. Only an explicit
+   off in this toggle disables it. */
+import { FAMILY_MODE_KEY, isFamilyMode } from "./family.js";
 
 // Where the user left Settings, kept across repaints (a failed account
 // save, the auth refresh landing) so neither resets their place.
@@ -54,6 +47,8 @@ let repaint = null;
 let pendingSettings = {};
 // The backup card's last result line, kept across body rebuilds.
 let backupStatus = null;
+// The Export logs row's last result line, same idea.
+let logStatus = null;
 
 const GROUPS = [
   ["Watching", [
@@ -470,7 +465,7 @@ function contentSections() {
       rows: [
         toggleRow(
           "Family mode",
-          "Saved on this computer. Content filtering is not active yet.",
+          "On by default. Hides hentai and erotica titles; action and other 18+ titles stay.",
           isFamilyMode(),
           (on) => setLocal(FAMILY_MODE_KEY, on ? "1" : "0"),
           { search: "family mode kids children safe filter content" }
@@ -874,7 +869,137 @@ function shortcutSections() {
   ];
 }
 
-function aboutSections() {
+/* The settings state that rides along in an exported log — an
+   allowlist, never raw storage: account identity, the token, the
+   user record, list/progress and caches are not read here at all.
+   diagnostics.js sanitises again on the way out. */
+function diagnosticsSettings(user, signedIn) {
+  const pick = (obj, keys) =>
+    Object.fromEntries(keys.filter((k) => obj?.[k] !== undefined).map((k) => [k, obj[k]]));
+  const stored = (key) => {
+    try {
+      return localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  };
+  let updateCheck = null;
+  try {
+    const c = JSON.parse(stored("anifam.update-check.v1") || "null");
+    if (c) {
+      updateCheck = {
+        checkedAt: c.at ? new Date(c.at).toISOString() : null,
+        failCount: c.failCount || 0,
+        current: c.result?.current || null,
+        latest: c.result?.latest || null,
+        updateAvailable: !!c.result?.update_available,
+        errorKind: c.result?.error_kind || null,
+      };
+    }
+  } catch { /* a corrupt cache is not worth failing the export for */ }
+  return {
+    signedIn: !!signedIn,
+    account: signedIn
+      ? pick(user?.settings || {}, ["auto_play", "auto_next", "auto_skip", "preferred_track"])
+      : null,
+    player: pick(playerPrefs(), [
+      "speed", "aspect", "qualityCap", "volNorm", "ambient", "seekPreview",
+      "subStyle", "subPos", "subDefaultLang", "subLang", "volume", "muted",
+    ]),
+    theme: theme.getTheme(),
+    resolvedTheme: theme.resolvedTheme(),
+    accentMode: getAccentMode(),
+    accentCustom: getCustomAccent(),
+    familyMode: isFamilyMode(),
+    reduceMotion: document.body.classList.contains("reduce-motion"),
+    sidebarCollapsed: document.documentElement.classList.contains("sidebar-collapsed"),
+    episodeOrder: stored("anifam.ep-sort") === "desc" ? "desc" : "asc",
+    startWithWindows: stored("anifam.start-with-windows") === "1",
+    closeToTray: stored("anifam.close-to-tray") === "1",
+    selectedMirror: stored("anifam.base"),
+    updateCheck,
+  };
+}
+
+/* Export logs: one plain-text diagnostics file (app version,
+   OS/WebView, recent playback attempts with error codes, the app
+   error ring buffer, and the allowlisted settings above) saved to
+   Downloads so it can be sent as-is. No token, cookie or password
+   is included and URL query strings are stripped — see
+   diagnostics.js. Outside Tauri it falls back to a browser
+   download, like the backup export. */
+function exportLogsRow(user, signedIn) {
+  const counts = diagnosticsCounts();
+  const status = el(
+    "p",
+    { class: "stg-note" },
+    logStatus ||
+      `${counts.attempts} playback attempt${counts.attempts === 1 ? "" : "s"} and ` +
+        `${counts.errors} error${counts.errors === 1 ? "" : "s"} recorded this session.`
+  );
+  const setStatus = (text) => {
+    logStatus = text;
+    status.textContent = text;
+  };
+  const btn = el("button", { class: "btn", type: "button" }, "Export logs");
+  btn.onclick = async () => {
+    btn.disabled = true;
+    btn.textContent = "Saving…";
+    try {
+      const native = (await window.desktop?.diagnosticsInfo?.().catch(() => null)) || null;
+      const content = buildLogReport({
+        settings: diagnosticsSettings(user, signedIn),
+        native,
+        appVersion: native?.app_version || (await appVersion().catch(() => null)),
+      });
+      const filename = logFileName();
+      try {
+        await window.desktop.saveLogFile(filename, content);
+        setStatus(`Saved to Downloads as ${filename} — send that file with your report.`);
+        toast("Logs saved to Downloads");
+      } catch {
+        // No Rust backend (or the save failed): hand the file over as
+        // a download instead of losing the export.
+        const blob = new Blob([content], { type: "text/plain" });
+        const url = URL.createObjectURL(blob);
+        const a = el("a", { href: url, download: filename });
+        document.body.append(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        setStatus(`Downloaded ${filename} — send that file with your report.`);
+        toast("Logs downloaded");
+      }
+    } catch (e) {
+      toast(e?.message || "Could not export logs");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Export logs";
+    }
+  };
+  const node = el(
+    "div",
+    { class: "stg-row stack" },
+    el(
+      "span",
+      { class: "pf-sw-text" },
+      el("b", {}, "Export logs"),
+      el(
+        "em",
+        {},
+        "Save a diagnostics file to send when something breaks — app version, " +
+          "recent playback attempts and errors. No token, cookie or password is included."
+      )
+    ),
+    el("div", { class: "stg-ctl" }, el("div", { class: "bk-row" }, btn), status)
+  );
+  return {
+    node,
+    hay: "Export logs diagnostics log file debug report error playback send support",
+  };
+}
+
+function aboutSections(user, signedIn) {
   return [
     {
       title: "About",
@@ -900,6 +1025,7 @@ function aboutSections() {
           ),
           { search: "updates check version upgrade" }
         ),
+        exportLogsRow(user, signedIn),
       ],
     },
   ];

@@ -1,5 +1,6 @@
 import * as api from "./api.js";
 import { card } from "./cards.js";
+import { familyFilter } from "./family.js";
 import { clear, el, empty, isNavCurrent, navToken, skeletonCards } from "./dom.js";
 import { icon } from "./icons.js";
 import { closeModal, openModal } from "./modal.js";
@@ -241,7 +242,7 @@ export async function listView(view, params) {
       grid.append(empty("Could not load this list: " + (e?.message || e)));
       return;
     }
-    const got = Array.isArray(resp) ? resp : resp?.data || resp?.items || [];
+    const got = familyFilter(Array.isArray(resp) ? resp : resp?.data || resp?.items || []);
     const meta = Array.isArray(resp) ? {} : resp?.meta || resp || {};
     if (reset) clear(grid);
     if (reset && !got.length) grid.append(empty("Nothing here with these filters."));

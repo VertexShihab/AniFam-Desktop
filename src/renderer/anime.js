@@ -799,11 +799,11 @@ function moreLikeThis(anime) {
 
   if (rec.length) {
     wrap.append(el("h3", { class: "an-sub" }, "Recommended"));
-    wrap.append(el("div", { class: "grid an-grid" }, rec.map(card)));
+    wrap.append(el("div", { class: "grid an-grid" }, rec.map((it) => card(it))));
   }
   if (related.length) {
     wrap.append(el("h3", { class: "an-sub" }, "Related"));
-    wrap.append(el("div", { class: "grid an-grid" }, related.map(card)));
+    wrap.append(el("div", { class: "grid an-grid" }, related.map((it) => card(it))));
   }
   if (!rec.length && !related.length) wrap.append(empty("Nothing similar was found for this title."));
   return wrap;

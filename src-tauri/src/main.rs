@@ -1166,6 +1166,69 @@ fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
+/* ------------------------- diagnostics export --------------------------- */
+
+/// Native facts for the exported diagnostics log (Settings → About →
+/// Export logs): the build version and the OS/arch this binary runs
+/// on. The WebView half (user agent, client hints) is read in the
+/// renderer, where it lives.
+#[derive(Serialize)]
+struct DiagnosticsInfo {
+    app_version: String,
+    os: String,
+    arch: String,
+    family: String,
+}
+
+#[tauri::command]
+fn diagnostics_info() -> DiagnosticsInfo {
+    DiagnosticsInfo {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        family: std::env::consts::FAMILY.to_string(),
+    }
+}
+
+/// Save the renderer's diagnostics log into the user's Downloads
+/// folder and return the path, so the file is somewhere the user can
+/// find and send. The renderer builds (and sanitises) the content;
+/// this side only keeps the write inside Downloads: a bare
+/// `anifam-log-*.log` filename, a size cap, and never overwriting an
+/// earlier export.
+#[tauri::command]
+fn save_log_file(app: AppHandle, filename: String, content: String) -> Result<String, String> {
+    const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
+    if content.len() > MAX_LOG_BYTES {
+        return Err("log file too large".to_string());
+    }
+    let name = Path::new(&filename)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "bad log filename".to_string())?;
+    if !name.starts_with("anifam-log-") || !name.ends_with(".log") {
+        return Err("bad log filename".to_string());
+    }
+    let dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("no downloads folder: {e}"))?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create downloads folder: {e}"))?;
+    let stem = name.trim_end_matches(".log");
+    let mut dest = dir.join(name);
+    for n in 2..100 {
+        if !dest.exists() {
+            break;
+        }
+        dest = dir.join(format!("{stem}-{n}.log"));
+    }
+    if dest.exists() {
+        return Err("could not pick a free log filename".to_string());
+    }
+    std::fs::write(&dest, content).map_err(|e| format!("could not save log file: {e}"))?;
+    Ok(dest.to_string_lossy().into_owned())
+}
+
 /// What the update check resolves to (round 10). `latest` / `download_url`
 /// are only set when an update is actually available; `error` is set
 /// instead when the check could not run. Round 50: `error_kind`
@@ -1550,6 +1613,8 @@ fn main() {
             window_toggle_fullscreen,
             set_theme,
             app_version,
+            diagnostics_info,
+            save_log_file,
             check_update,
             download_update,
             cancel_update_download,

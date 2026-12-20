@@ -40,6 +40,9 @@
       // Round 10: no Rust backend outside Tauri — the version badge hides
       // and the update check reports itself unavailable.
       appVersion: fail,
+      // Export logs falls back to a browser download without Rust.
+      diagnosticsInfo: fail,
+      saveLogFile: fail,
       checkUpdate: fail,
       downloadUpdate: fail,
       // Round 27: cancelling outside Tauri is a harmless no-op.
@@ -145,6 +148,14 @@
     // Round 10: the app's own build version (Settings → About).
     appVersion: function () {
       return invoke('app_version', {});
+    },
+    // Export logs: native version/OS/arch for the report header, and
+    // saving the finished log into the user's Downloads folder.
+    diagnosticsInfo: function () {
+      return invoke('diagnostics_info', {});
+    },
+    saveLogFile: function (filename, content) {
+      return invoke('save_log_file', { filename: filename, content: content });
     },
     // Round 10/50: in-app update check (redirect-first, API fallback;
     // classified error kinds — see updater.js).
