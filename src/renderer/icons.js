@@ -152,4 +152,12 @@ const BODIES = {
     `<path d="M7.6 10.9v3.2M6 12.5h3.2" />` +
     `<circle cx="15.8" cy="11.2" r="0.7" fill="currentColor" stroke="none" />` +
     `<circle cx="18.2" cy="13.6" r="0.7" fill="currentColor" stroke="none" />`,
+  // Settings category icons, Lucide outlines as ytm-rs's settings nav
+  // draws them (ui/pages.rs tab_icons), on this set's grid/stroke.
+  shield:
+    `<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />`,
+  keyboard:
+    `<rect x="2" y="6" width="20" height="12" rx="2" />` +
+    `<path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6" />`,
+  info: `<circle cx="12" cy="12" r="9" /><path d="M12 16v-4M12 8h.01" />`,
 };

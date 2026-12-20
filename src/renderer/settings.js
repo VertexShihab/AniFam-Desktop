@@ -1,7 +1,22 @@
 // Settings — its own page (#/settings), reached from the sidebar gear.
-// Profile used to carry these cards (Playback, Appearance) and the sidebar
-// popover carried Theme / Collapse sidebar / Reduce motion; everything now
-// lives here, in one place, and Profile is just the account again.
+//
+// Structure follows ytm-rs's settings sheet (ui/pages.rs in
+// ~/workspace/ytm-rs-local), adapted from a sheet over the app to a
+// page in AniFam's shell:
+//   - a 236px category column on the left: search box on top, then
+//     categories under group headings (Watching / Look / App, after
+//     ytm-rs's Listening / Look / Accounts / App), 32px rows, the
+//     selected row's icon in the accent;
+//   - a 56px header over the right pane: "Settings › Category";
+//   - one centred column (max 760px) of sections: a bold 17px heading
+//     above a card of rows, rows split by hairlines, title and
+//     description on the left, the control on the right;
+//   - search filters rows across every category at once, the way
+//     ytm-rs does: every word must appear in the row, its section or
+//     its category, and the section heading then names the category
+//     on its right.
+// Colours, type and motion stay AniFam's: the poster accent in dark,
+// the Glass Pill surfaces in light, Inter throughout, no emoji.
 
 import { getAccentMode, getCustomAccent, setAccentMode } from "./accent.js";
 import * as api from "./api.js";
@@ -9,106 +24,132 @@ import * as auth from "./auth.js";
 import { clear, el, toast } from "./dom.js";
 import { icon } from "./icons.js";
 import { openSignIn } from "./modal.js";
-import { card } from "./profile.js";
 import * as store from "./store.js";
 import * as theme from "./theme.js";
 import { paintAppVersion, manualCheckForUpdates } from "./updater.js";
 
-// Set while the settings page is on screen, so a failed save can repaint
-// the page behind it without a navigation.
+/* Family mode is UI only for now: the toggle persists its state on
+   this computer and nothing reads it yet. Filtering arrives when the
+   user says what it should hide; until then the row says so plainly
+   instead of promising protection it does not give. */
+export const FAMILY_MODE_KEY = "anifam.family-mode";
+export const isFamilyMode = () => {
+  try {
+    return localStorage.getItem(FAMILY_MODE_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
+
+// Where the user left Settings, kept across repaints (a failed account
+// save, the auth refresh landing) so neither resets their place.
+let activeTab = "playback";
+let query = "";
+// Set while the settings page is on screen, so a failed save can
+// repaint the page behind it without a navigation.
 let repaint = null;
+// Account patches sent but not yet answered. The body rebuilds on
+// every search keystroke and tab switch, so a toggle flipped a moment
+// ago must still read as flipped before the server replies.
+let pendingSettings = {};
+// The backup card's last result line, kept across body rebuilds.
+let backupStatus = null;
 
-function settingsCard(user) {
-  const settings = { ...(user.settings || {}) };
+const GROUPS = [
+  ["Watching", [
+    ["playback", "Playback", "play"],
+    ["subtitles", "Subtitles", "subtitles"],
+    ["content", "Content", "shield"],
+  ]],
+  ["Look", [
+    ["appearance", "Appearance", "droplet"],
+  ]],
+  ["App", [
+    ["general", "General", "gear"],
+    ["data", "My data", "download"],
+    ["shortcuts", "Shortcuts", "keyboard"],
+    ["about", "About", "info"],
+  ]],
+];
+const TAB_LABEL = Object.fromEntries(GROUPS.flatMap(([, tabs]) => tabs.map(([id, label]) => [id, label])));
 
-  const save = async (patch) => {
-    const before = { ...settings };
-    Object.assign(settings, patch);
-    try {
-      const res = await api.updateSettings(patch);
-      if (res) {
-        Object.assign(settings, res);
-        auth.applyUser({ ...(auth.getUser() || {}), settings: res });
-      }
-    } catch (e) {
-      Object.assign(settings, before);
-      toast(e?.message || "Could not save that setting");
-      repaint?.();
-    }
-  };
+/* ------------------------------- row pieces ------------------------------- */
 
-  const toggle = (key, label, hint) => {
-    const input = el("input", { type: "checkbox" });
-    input.checked = !!settings[key];
-    input.onchange = () => save({ [key]: input.checked });
-    return el(
-      "label",
-      { class: "pf-sw" },
-      input,
-      el("span", { class: "track" }),
-      el("span", { class: "pf-sw-text" }, el("b", {}, label), el("em", {}, hint))
-    );
-  };
+// One settings row. `hay` is what search matches against: the title
+// and description, plus any extra words the control itself carries
+// (option names, "colour" for a swatch row, and so on). The section
+// and category names are added by the search, as in ytm-rs.
+function row(title, desc, control, { search = "", stack = false } = {}) {
+  const node = el(
+    "div",
+    { class: "stg-row" + (stack ? " stack" : "") },
+    el("span", { class: "pf-sw-text" }, el("b", {}, title), desc ? el("em", {}, desc) : null),
+    el("div", { class: "stg-ctl" }, control)
+  );
+  return { node, hay: `${title} ${desc || ""} ${search}` };
+}
 
-  // A native select in this window opens its list and loses it again before the
-  // pointer can land on an option, so the choice is drawn here instead: one
-  // button, one small menu, and the same toggle-closed behaviour as every other
-  // panel in the app.
-  const AUDIO = [
-    ["sub", "Subtitled"],
-    ["dub", "Dubbed"],
-  ];
+// The ytm-rs switch: 44×26 pill, 20px knob, accent when on. It keeps
+// the pf-sw class so gamepad navigation still reaches it by its label.
+function toggleControl(checked, onChange, label) {
+  const input = el("input", { type: "checkbox", "aria-label": label });
+  input.checked = checked;
+  input.onchange = () => onChange(input.checked);
+  return el("label", { class: "pf-sw stg-sw" }, input, el("span", { class: "track" }));
+}
 
-  const label = el("span");
+const toggleRow = (title, desc, checked, onChange, opts) =>
+  row(title, desc, toggleControl(checked, onChange, title), opts);
+
+// A native select in this window opens its list and loses it again
+// before the pointer can land on an option, so the choice is drawn
+// here instead: one button, one small menu, and the same
+// toggle-closed behaviour as every other panel in the app. Sized and
+// shaped after ytm-rs's dropdown (36px, 10px radius, glass fill).
+function dropdown(options, current, onPick, label) {
+  const text = el("span");
   const chev = el("span", { class: "pf-dd-chev", html: icon("chevronDown", 14) });
   const btn = el(
     "button",
-    { class: "pf-dd-btn", type: "button", "aria-haspopup": "listbox", "aria-expanded": "false" },
-    label,
+    { class: "pf-dd-btn stg-dd-btn", type: "button", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-label": label },
+    text,
     chev
   );
-  const menu = el("div", { class: "pf-dd-menu", role: "listbox", hidden: "" });
+  const menu = el("div", { class: "pf-dd-menu stg-dd-menu", role: "listbox", hidden: "" });
   const wrap = el("div", { class: "pf-dd" }, btn, menu);
+  let value = current;
 
-  const items = AUDIO.map(([value, text]) =>
+  const items = options.map(([v, t]) =>
     el(
       "button",
-      { class: "pf-dd-item", type: "button", role: "option", "data-value": value },
-      el("span", {}, text),
+      { class: "pf-dd-item", type: "button", role: "option", "data-value": v },
+      el("span", {}, t),
       el("span", { class: "pf-dd-ok", html: icon("check", 14) })
     )
   );
-  // The two options were built but never put inside the menu, so the
-  // dropdown opened empty: Subtitled / Dubbed never showed.
   menu.append(...items);
 
-  const current = () => (settings.preferred_track === "dub" ? "dub" : "sub");
-
   function mark() {
-    label.textContent = (AUDIO.find(([v]) => v === current()) || AUDIO[0])[1];
+    text.textContent = (options.find(([v]) => v === value) || options[0])[1];
     for (const item of items) {
-      const on = item.dataset.value === current();
+      const on = item.dataset.value === value;
       item.classList.toggle("on", on);
       item.setAttribute("aria-selected", on ? "true" : "false");
     }
     btn.setAttribute("aria-expanded", menu.hidden ? "false" : "true");
     wrap.dataset.open = menu.hidden ? "false" : "true";
   }
-
   const close = () => { menu.hidden = true; mark(); };
-
-  function open() {
-    menu.hidden = false;
-    mark();
-  }
-
-  btn.onclick = () => (menu.hidden ? open() : close());
-
+  btn.onclick = () => { menu.hidden = !menu.hidden; mark(); };
   for (const item of items) {
     item.onclick = () => {
       const next = item.dataset.value;
       close();
-      if (next !== settings.preferred_track) save({ preferred_track: next });
+      if (next !== value) {
+        value = next;
+        mark();
+        onPick(next);
+      }
     };
   }
 
@@ -116,8 +157,9 @@ function settingsCard(user) {
   const onKey = (e) => { if (e.key === "Escape" && !menu.hidden) { close(); btn.focus(); } };
   document.addEventListener("pointerdown", outside, true);
   document.addEventListener("keydown", onKey, true);
-  // The page is rebuilt on every route change, so a listener that outlived the
-  // card would keep calling into detached nodes.
+  // The body is rebuilt on tab switches and search keystrokes, so a
+  // listener that outlived its row would keep calling into detached
+  // nodes.
   const observer = new MutationObserver(() => {
     if (!wrap.isConnected) {
       document.removeEventListener("pointerdown", outside, true);
@@ -128,44 +170,43 @@ function settingsCard(user) {
   observer.observe(document.body, { childList: true, subtree: true });
 
   mark();
-
-  return card(
-    "Playback",
-    null,
-    toggle("auto_play", "Auto play", "Start the episode the moment the player opens."),
-    toggle("auto_next", "Auto next episode", "Roll straight into the next episode when one ends."),
-    toggle("auto_skip", "Auto skip intro and outro", "Jump past the opening and ending when timestamps exist."),
-    el(
-      "div",
-      { class: "pf-selectrow" },
-      el("span", { class: "pf-sw-text" }, el("b", {}, "Preferred audio"), el("em", {}, "Which track the player opens with.")),
-      wrap
-    ),
-    ...playerPrefRows()
-  );
+  return wrap;
 }
 
-// A labelled switch row backed by localStorage (device preference, works
-// for guests) — used by the Appearance card.
-function switchRow(checked, onChange, label, hint) {
-  const input = el("input", { type: "checkbox" });
-  input.checked = checked;
-  input.onchange = () => onChange(input.checked);
-  return el(
-    "label",
-    { class: "pf-sw" },
-    input,
-    el("span", { class: "track" }),
-    el("span", { class: "pf-sw-text" }, el("b", {}, label), el("em", {}, hint))
-  );
+// One choice out of a few short ones, sharing a recessed track.
+function segmented(options, current, onPick, label) {
+  const seg = el("div", { class: "pf-seg stg-seg", role: "group", "aria-label": label });
+  let value = current;
+  const chips = options.map(([v, t]) => {
+    const chip = el("button", {
+      class: "pf-seg-btn",
+      type: "button",
+      onclick: () => {
+        if (v === value) return;
+        value = v;
+        mark();
+        onPick(v);
+      },
+    }, t);
+    chip.dataset.value = v;
+    return chip;
+  });
+  function mark() {
+    for (const chip of chips) {
+      const on = chip.dataset.value === value;
+      chip.classList.toggle("on", on);
+      chip.setAttribute("aria-pressed", on ? "true" : "false");
+    }
+  }
+  seg.append(...chips);
+  mark();
+  return seg;
 }
 
-/* Round 39: volume normalization, ambient glow and thumbnail preview
-   moved here from the player's settings sheet. They are device
-   preferences, not account settings, so they read and write the exact
-   prefs object the player uses (anifam.player.prefs) and show for
-   guests too; the player re-reads them on open(), so a change here
-   applies to the next episode played. */
+/* --------------------------- device preferences --------------------------- */
+/* Player preferences live in the exact object the player reads
+   (anifam.player.prefs), so a change here applies to the next episode
+   played and works for guests. The player re-reads them on open(). */
 const PLAYER_PREFS_KEY = "anifam.player.prefs";
 
 function playerPrefs() {
@@ -182,77 +223,282 @@ function savePlayerPref(key, value) {
   } catch { /* a full quota is not worth interrupting settings for */ }
 }
 
-function playerPrefRows() {
+const setLocal = (key, value) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch { /* ignore */ }
+};
+
+/* -------------------------------- sections -------------------------------- */
+// Each builder returns the tab's sections: { title, note, rows }.
+// Rows are built fresh on every body render, reading current state,
+// so search keystrokes and tab switches can never show stale values.
+
+function playbackSections(user, signedIn) {
+  const accountRows = [];
+  if (signedIn) {
+    const settings = { ...(user?.settings || {}), ...pendingSettings };
+    const save = async (patch) => {
+      Object.assign(pendingSettings, patch);
+      try {
+        const res = await api.updateSettings(patch);
+        if (res) {
+          for (const k of Object.keys(patch)) delete pendingSettings[k];
+          auth.applyUser({ ...(auth.getUser() || {}), settings: res });
+        }
+      } catch (e) {
+        for (const k of Object.keys(patch)) delete pendingSettings[k];
+        toast(e?.message || "Could not save that setting");
+        repaint?.();
+      }
+    };
+    const accountToggle = (key, label, hint) =>
+      toggleRow(label, hint, !!settings[key], (on) => save({ [key]: on }));
+    accountRows.push(
+      accountToggle("auto_play", "Auto play", "Start the episode the moment the player opens."),
+      accountToggle("auto_next", "Auto next episode", "Roll straight into the next episode when one ends."),
+      accountToggle("auto_skip", "Auto skip intro and outro", "Jump past the opening and ending when timestamps exist."),
+      row(
+        "Preferred audio",
+        "Which track the player opens with.",
+        dropdown(
+          [["sub", "Subtitled"], ["dub", "Dubbed"]],
+          settings.preferred_track === "dub" ? "dub" : "sub",
+          (next) => save({ preferred_track: next }),
+          "Preferred audio"
+        ),
+        { search: "subtitled dubbed sub dub track language" }
+      )
+    );
+  } else {
+    accountRows.push(
+      row(
+        "Playback settings",
+        "Sign in to change playback settings — your audio and autoplay choices travel with your account.",
+        el("button", { class: "btn primary", type: "button", onclick: () => openSignIn() }, "Sign in"),
+        { search: "sign in account auto play auto next skip audio subtitled dubbed" }
+      )
+    );
+  }
+
+  // The same values the player's own menu writes (player.js SPEEDS /
+  // ASPECTS), surfaced here so they can be set without opening an
+  // episode first.
   const prefs = playerPrefs();
+  const speeds = [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+  const speed = speeds.includes(prefs.speed) ? prefs.speed : 1;
+  const aspects = [
+    ["fit", "Fit Screen"],
+    ["stretch", "Stretch"],
+    ["crop", "Crop"],
+    ["16:9", "16:9"],
+    ["4:3", "4:3"],
+    ["21:9", "21:9"],
+  ];
+  const aspect = aspects.some(([v]) => v === prefs.aspect) ? prefs.aspect : "fit";
+
   return [
-    switchRow(
-      prefs.volNorm === true,
-      (on) => savePlayerPref("volNorm", on),
-      "Volume normalization",
-      "Keeps loud and quiet scenes at the same level."
-    ),
-    switchRow(
-      prefs.ambient === true,
-      (on) => savePlayerPref("ambient", on),
-      "Ambient glow",
-      "Washes the edges of the picture in the colour of the scene."
-    ),
-    switchRow(
-      prefs.seekPreview !== false,
-      (on) => savePlayerPref("seekPreview", on),
-      "Thumbnail preview",
-      "Shows a frame preview while you hover or drag on the seekbar."
-    ),
+    { title: "Playback", rows: accountRows },
+    {
+      title: "Player",
+      rows: [
+        row(
+          "Default quality cap",
+          "The highest quality Auto will use. A manual pick in the player can still go above it.",
+          dropdown(
+            [["auto", "Auto"], ["1080", "1080p"], ["720", "720p"], ["480", "480p"], ["360", "360p"]],
+            [1080, 720, 480, 360].includes(prefs.qualityCap) ? String(prefs.qualityCap) : "auto",
+            (next) => savePlayerPref("qualityCap", next === "auto" ? null : Number(next)),
+            "Default quality cap"
+          ),
+          { search: "quality cap maximum resolution 1080 720 480 360 auto data" }
+        ),
+        row(
+          "Playback speed",
+          "The speed every episode starts at. The player can still change it mid-episode.",
+          dropdown(
+            speeds.map((s) => [String(s), s === 1 ? "Normal" : `${s}×`]),
+            String(speed),
+            (next) => savePlayerPref("speed", Number(next)),
+            "Playback speed"
+          ),
+          { search: "speed rate faster slower normal" }
+        ),
+        row(
+          "Aspect ratio",
+          "How the picture fills the player. Only Crop cuts the picture.",
+          dropdown(aspects, aspect, (next) => savePlayerPref("aspect", next), "Aspect ratio"),
+          { search: "aspect ratio fit stretch crop screen picture" }
+        ),
+        toggleRow(
+          "Volume normalization",
+          "Keeps loud and quiet scenes at the same level.",
+          prefs.volNorm === true,
+          (on) => savePlayerPref("volNorm", on),
+          { search: "sound audio loud quiet" }
+        ),
+        toggleRow(
+          "Ambient glow",
+          "Washes the edges of the picture in the colour of the scene.",
+          prefs.ambient === true,
+          (on) => savePlayerPref("ambient", on),
+          { search: "ambient glow color colour edges" }
+        ),
+        toggleRow(
+          "Thumbnail preview",
+          "Shows a frame preview while you hover or drag on the seekbar.",
+          prefs.seekPreview !== false,
+          (on) => savePlayerPref("seekPreview", on),
+          { search: "thumbnail preview seekbar hover frame" }
+        ),
+      ],
+    },
   ];
 }
 
-/* ------------------------------- appearance ------------------------------- */
+function subtitleSections() {
+  // The player's subtitle style object (player.js SUB_STYLE), same
+  // options and defaults; the player applies it on the next episode.
+  const prefs = playerPrefs();
+  const style = { size: "m", color: "white", edge: "shadow", bg: "soft", ...(prefs.subStyle || {}) };
+  const saveStyle = (patch) => savePlayerPref("subStyle", { ...style, ...patch });
+  const pos = Number.isFinite(Number(prefs.subPos)) && prefs.subPos != null
+    ? Math.max(8, Math.min(92, Math.round(Number(prefs.subPos))))
+    : 84;
 
-const THEME_LABELS = [
-  ["auto", "Auto"],
-  ["dark", "Dark"],
-  ["light", "Light"],
-];
-
-function appearanceCard() {
-  // The motion switch lives here now (Round 16), not in its own "App" card
-  // — one option didn't need its own box. It flips the same body class and
-  // localStorage key app.js reads on startup, so the change applies at once
-  // and survives a restart.
-  const motionToggle = (checked) => {
-    document.body.classList.toggle("reduce-motion", checked);
-    try {
-      localStorage.setItem("anifam.reduce-motion", checked ? "1" : "0");
-    } catch { /* ignore */ }
-  };
-
-  const seg = el("div", { class: "pf-seg", role: "group", "aria-label": "Theme" });
-  const chips = THEME_LABELS.map(([value, label]) =>
-    el("button", { class: "pf-seg-btn", type: "button", onclick: () => pick(value) }, label)
-  );
-  chips.forEach((chip, i) => (chip.dataset.value = THEME_LABELS[i][0]));
-
-  function mark() {
-    for (const chip of chips) {
-      const on = chip.dataset.value === theme.getTheme();
-      chip.classList.toggle("on", on);
-      chip.setAttribute("aria-pressed", on ? "true" : "false");
+  const colours = [
+    ["white", "White", "#ffffff"],
+    ["yellow", "Yellow", "#ffe14d"],
+    ["cyan", "Cyan", "#7ee8ff"],
+    ["green", "Green", "#a6f28f"],
+  ];
+  const swatches = el("div", { class: "stg-sub-swatches", role: "group", "aria-label": "Subtitle colour" });
+  const paintSwatches = () => {
+    for (const sw of swatches.children) {
+      const on = sw.dataset.value === style.color;
+      sw.classList.toggle("on", on);
+      sw.setAttribute("aria-pressed", on ? "true" : "false");
     }
+  };
+  for (const [value, label, hex] of colours) {
+    const sw = el(
+      "button",
+      {
+        class: "ac-sw stg-sub-sw",
+        type: "button",
+        title: label,
+        "aria-label": `Subtitle colour ${label}`,
+        style: `--sw:${hex}`,
+        onclick: () => { style.color = value; saveStyle({ color: value }); paintSwatches(); },
+      },
+      el("span", { class: "ac-sw-ok", html: icon("check", 13) })
+    );
+    sw.dataset.value = value;
+    swatches.append(sw);
   }
-  function pick(value) {
-    theme.setTheme(value);
-    mark();
-  }
+  paintSwatches();
 
-  seg.append(...chips);
-  mark();
+  // Position stepper: the same 4% step and 8–92 range the player's
+  // subtitle panel uses (SUB_POS_* in player.js).
+  const posValue = el("span", { class: "stg-step-value", "aria-live": "polite" }, `${pos}%`);
+  let currentPos = pos;
+  const stepPos = (next) => {
+    currentPos = Math.max(8, Math.min(92, next));
+    posValue.textContent = `${currentPos}%`;
+    savePlayerPref("subPos", currentPos);
+  };
+  const stepper = el(
+    "div",
+    { class: "stg-stepper", role: "group", "aria-label": "Subtitle position" },
+    el("button", { class: "stg-step-btn", type: "button", "aria-label": "Move subtitles up", onclick: () => stepPos(currentPos - 4) }, "−"),
+    posValue,
+    el("button", { class: "stg-step-btn", type: "button", "aria-label": "Move subtitles down", onclick: () => stepPos(currentPos + 4) }, "+")
+  );
 
-  /* Round 22 item 14: accent colour. Two mode chips (poster tint follows
-     the anime on screen and is the default in both themes — R48; AniFam
-     red pins the classic colour) plus a
-     swatch row — picking any swatch or the custom colour pins that colour
-     as the accent. Everything applies instantly via accent.js inline vars
-     and is kept in localStorage, so guests get it too. */
+  return [
+    {
+      title: "Subtitles",
+      note: "How subtitles look in the player. Delay stays per anime, in the player's subtitle panel.",
+      rows: [
+        row(
+          "Default language",
+          "Which subtitle track an episode opens with, when that language is available.",
+          dropdown(
+            [["", "Last used"], ["off", "Off"], ["en", "English"], ["es", "Spanish"], ["pt", "Portuguese"], ["fr", "French"], ["de", "German"], ["it", "Italian"], ["ru", "Russian"], ["ar", "Arabic"], ["hi", "Hindi"], ["bn", "Bengali"], ["id", "Indonesian"], ["vi", "Vietnamese"], ["th", "Thai"], ["ja", "Japanese"], ["ko", "Korean"], ["zh", "Chinese"]],
+            typeof prefs.subDefaultLang === "string" ? prefs.subDefaultLang : "",
+            (next) => savePlayerPref("subDefaultLang", next),
+            "Subtitle default language"
+          ),
+          { search: "subtitle default language english off last used track" }
+        ),
+        row(
+          "Size",
+          "How large the subtitle text is.",
+          segmented([["s", "S"], ["m", "M"], ["l", "L"], ["xl", "XL"]], style.size, (v) => saveStyle({ size: v }), "Subtitle size"),
+          { search: "subtitle size text large small" }
+        ),
+        row("Colour", "The colour of the subtitle text.", swatches, {
+          search: "subtitle colour color white yellow cyan green",
+        }),
+        row(
+          "Outline",
+          "What separates the text from the picture behind it.",
+          segmented([["off", "None"], ["shadow", "Shadow"], ["outline", "Outline"]], style.edge, (v) => saveStyle({ edge: v }), "Subtitle outline"),
+          { search: "subtitle outline shadow edge" }
+        ),
+        row(
+          "Backdrop",
+          "A box behind the subtitle line.",
+          segmented([["off", "Off"], ["soft", "Box"], ["solid", "Solid"]], style.bg, (v) => saveStyle({ bg: v }), "Subtitle backdrop"),
+          { search: "subtitle backdrop background box" }
+        ),
+        row(
+          "Position",
+          "How far down the frame the subtitle line sits.",
+          stepper,
+          { search: "subtitle position height up down" }
+        ),
+      ],
+    },
+  ];
+}
+
+function contentSections() {
+  return [
+    {
+      title: "Content",
+      rows: [
+        toggleRow(
+          "Family mode",
+          "Saved on this computer. Content filtering is not active yet.",
+          isFamilyMode(),
+          (on) => setLocal(FAMILY_MODE_KEY, on ? "1" : "0"),
+          { search: "family mode kids children safe filter content" }
+        ),
+      ],
+    },
+  ];
+}
+
+function appearanceSections() {
+  const themeRow = row(
+    "Theme",
+    "Auto follows your Windows setting.",
+    segmented(
+      [["auto", "Auto"], ["dark", "Dark"], ["light", "Light"]],
+      theme.getTheme(),
+      (v) => theme.setTheme(v),
+      "Theme"
+    ),
+    { search: "theme auto dark light appearance" }
+  );
+
+  /* Accent colour: two mode chips (poster tint follows the anime on
+     screen and is the default in both themes; AniFam red pins the
+     classic colour) plus a swatch row — picking any swatch or the
+     custom colour pins that colour as the accent. Everything applies
+     instantly via accent.js inline vars and is kept in localStorage,
+     so guests get it too. */
   const PRESETS = [
     ["#ff3048", "Red"],
     ["#ff7a00", "Orange"],
@@ -263,7 +509,6 @@ function appearanceCard() {
     ["#7b2ff7", "Violet"],
     ["#ff4da6", "Pink"],
   ];
-
   const accentStatus = el("em", {});
   const modeChips = [
     ["poster", "Poster tint (auto)", "var(--tint, #ff3048)"],
@@ -278,7 +523,6 @@ function appearanceCard() {
     chip.dataset.mode = mode;
     return chip;
   });
-
   const swatches = PRESETS.map(([colour, label]) => {
     const sw = el(
       "button",
@@ -295,7 +539,6 @@ function appearanceCard() {
     sw.dataset.colour = colour;
     return sw;
   });
-
   const customInput = el("input", {
     type: "color",
     class: "ac-custom-input",
@@ -310,7 +553,6 @@ function appearanceCard() {
     el("span", { class: "ac-sw-ok", html: icon("check", 13) }),
     el("span", { class: "ac-custom-ico", html: icon("droplet", 14) })
   );
-
   function markAccent() {
     const mode = getAccentMode();
     const custom = getCustomAccent();
@@ -336,67 +578,200 @@ function appearanceCard() {
           ? `Pinned to ${custom}.`
           : "The classic AniFam red, everywhere.";
   }
-
   function pickAccent(mode, colour) {
     setAccentMode(mode, colour);
     markAccent();
   }
-
   markAccent();
 
-  const accentRow = el(
+  const accentNode = el(
     "div",
-    { class: "ac-row" },
-    el(
-      "span",
-      { class: "pf-sw-text" },
-      el("b", {}, "Accent colour"),
-      accentStatus
-    ),
-    el("div", { class: "ac-modes", role: "group", "aria-label": "Accent mode" }, ...modeChips),
+    { class: "stg-row stack" },
+    el("span", { class: "pf-sw-text" }, el("b", {}, "Accent colour"), accentStatus),
     el(
       "div",
-      { class: "ac-swatches", role: "group", "aria-label": "Accent colour presets" },
-      ...swatches,
-      customSwatch
+      { class: "stg-ctl stg-accent" },
+      el("div", { class: "ac-modes", role: "group", "aria-label": "Accent mode" }, ...modeChips),
+      el(
+        "div",
+        { class: "ac-swatches", role: "group", "aria-label": "Accent colour presets" },
+        ...swatches,
+        customSwatch
+      )
     )
   );
+  const accentRow = {
+    node: accentNode,
+    hay: "Accent colour color poster tint auto anifam red custom preset",
+  };
 
-  // Only the chosen option is stored; the page repaints itself from the palette
-  // the theme module already put on <html>, so nothing here has to re-render.
-  return card(
-    "Appearance",
-    null,
-    el(
-      "div",
-      { class: "pf-segrow" },
-      el("span", { class: "pf-sw-text" }, el("b", {}, "Theme"), el("em", {}, "Auto follows your Windows setting.")),
-      seg
-    ),
-    accentRow,
-    switchRow(
-      document.body.classList.contains("reduce-motion"),
-      motionToggle,
-      "Reduce motion",
-      "Calmer transitions and no decorative movement."
-    ),
-    el("p", { class: "pf-note" }, "Kept on this computer and applied the moment you pick it.")
+  return [
+    {
+      title: "Appearance",
+      note: "Kept on this computer and applied the moment you pick it.",
+      rows: [
+        themeRow,
+        accentRow,
+        toggleRow(
+          "Reduce motion",
+          "Calmer transitions and no decorative movement.",
+          document.body.classList.contains("reduce-motion"),
+          (checked) => {
+            document.body.classList.toggle("reduce-motion", checked);
+            setLocal("anifam.reduce-motion", checked ? "1" : "0");
+          },
+          { search: "reduce motion animation transitions calm" }
+        ),
+      ],
+    },
+  ];
+}
+
+/* Reset every device setting back to its default. Account, My List,
+   watch progress and downloads are data, not settings, and stay. */
+function resetRow() {
+  const btn = el("button", { class: "btn", type: "button" }, "Reset all settings");
+  let armed = false;
+  btn.onclick = async () => {
+    if (!armed) {
+      armed = true;
+      btn.textContent = "Reset everything?";
+      btn.classList.add("danger");
+      setTimeout(() => {
+        if (!armed) return;
+        armed = false;
+        btn.textContent = "Reset all settings";
+        btn.classList.remove("danger");
+      }, 4000);
+      return;
+    }
+    armed = false;
+    const keys = [
+      PLAYER_PREFS_KEY, FAMILY_MODE_KEY, "anifam.theme", "anifam.accent",
+      "anifam.accent.meta", "anifam.accent.bg", "anifam.accent-mode",
+      "anifam.accent-custom", "anifam.reduce-motion", "anifam.sidebar-state",
+      "anifam.ep-sort", "anifam.start-with-windows", "anifam.close-to-tray",
+    ];
+    try {
+      for (const k of keys) localStorage.removeItem(k);
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const k = localStorage.key(i);
+        if (k?.startsWith("anifam.subdelay.")) localStorage.removeItem(k);
+      }
+    } catch { /* ignore */ }
+    try { await window.desktop?.setAutostart?.(false); } catch { /* ignore */ }
+    try { await window.desktop?.setCloseToTray?.(false); } catch { /* ignore */ }
+    document.body.classList.remove("reduce-motion");
+    document.documentElement.classList.remove("sidebar-collapsed");
+    theme.setTheme("auto");
+    setAccentMode("poster");
+    toast("Settings reset");
+    repaint?.();
+  };
+  return row(
+    "Reset all settings",
+    "Back to defaults on this computer. Your account, list, progress and downloads stay.",
+    btn,
+    { search: "reset all settings defaults restore clear" }
   );
 }
 
-/* --------------------------------- my data --------------------------------- */
-/* Round 15 item 8: My List + watch progress live only on this PC, so they
-   can be exported to a JSON backup and imported back. Export downloads
-   the file; import reads one back through the file picker and merges it —
-   existing entries always win, so an import can only add what is missing.
-   The server already keeps the signed-in list and progress, so the backup
-   is the guest data plus the two device preferences. */
-function backupCard() {
+function generalSections() {
+  const collapsed = document.documentElement.classList.contains("sidebar-collapsed");
+  let episodeOrder = "asc";
+  try {
+    episodeOrder = localStorage.getItem("anifam.ep-sort") === "desc" ? "desc" : "asc";
+  } catch { /* ignore */ }
+  return [
+    {
+      title: "General",
+      rows: [
+        toggleRow(
+          "Collapse sidebar",
+          "Show the sidebar as an icon rail instead of labelled rows.",
+          collapsed,
+          (on) => {
+            document.documentElement.classList.toggle("sidebar-collapsed", on);
+            setLocal("anifam.sidebar-state", on ? "collapsed" : "expanded");
+            // Keep the sidebar's own toggle painted to match, the
+            // same three things app.js paints on its click.
+            const btn = document.getElementById("sidebar-toggle");
+            const ico = document.getElementById("sidebar-toggle-ico");
+            if (ico) ico.innerHTML = icon(on ? "chevronRight" : "chevronLeft", 18);
+            if (btn) {
+              btn.title = on ? "Expand sidebar" : "Collapse sidebar";
+              btn.setAttribute("aria-label", btn.title);
+              btn.setAttribute("aria-expanded", String(!on));
+              const label = btn.querySelector(".nav-label");
+              if (label) label.textContent = on ? "Expand" : "Collapse";
+            }
+          },
+          { search: "collapse sidebar rail navigation icons" }
+        ),
+        row(
+          "Episode order",
+          "Which end of the episode list an anime page opens with.",
+          segmented(
+            [["asc", "First first"], ["desc", "Latest first"]],
+            episodeOrder,
+            (v) => setLocal("anifam.ep-sort", v),
+            "Episode order"
+          ),
+          { search: "episode order sort latest first newest oldest list" }
+        ),
+        toggleRow(
+          "Start with Windows",
+          "Open AniFam when you sign in to Windows.",
+          localStorage.getItem("anifam.start-with-windows") === "1",
+          async (on) => {
+            setLocal("anifam.start-with-windows", on ? "1" : "0");
+            try {
+              await window.desktop?.setAutostart?.(on);
+            } catch {
+              setLocal("anifam.start-with-windows", on ? "0" : "1");
+              toast("Could not change the Windows startup setting");
+              repaint?.();
+            }
+          },
+          { search: "start windows startup sign in boot autostart launch" }
+        ),
+        toggleRow(
+          "Close to tray",
+          "Closing the window keeps AniFam in the system tray instead of quitting.",
+          localStorage.getItem("anifam.close-to-tray") === "1",
+          async (on) => {
+            setLocal("anifam.close-to-tray", on ? "1" : "0");
+            try {
+              await window.desktop?.setCloseToTray?.(on);
+            } catch {
+              setLocal("anifam.close-to-tray", on ? "0" : "1");
+              toast("Could not change the tray setting");
+              repaint?.();
+            }
+          },
+          { search: "close tray system tray quit hide background" }
+        ),
+        resetRow(),
+      ],
+    },
+  ];
+}
+
+function dataSections() {
+  /* My List + watch progress live only on this PC, so they can be
+     exported to a JSON backup and imported back. Export downloads
+     the file; import reads one back through the file picker and
+     merges it — existing entries always win, so an import can only
+     add what is missing. */
   const status = el(
     "p",
-    { class: "pf-note bk-status" },
-    "Export before reinstalling — your list and progress do not travel with your account."
+    { class: "stg-note" },
+    backupStatus || "Export before reinstalling — your list and progress do not travel with your account."
   );
+  const setStatus = (text) => {
+    backupStatus = text;
+    status.textContent = text;
+  };
 
   const doExport = () => {
     const data = store.exportBackup();
@@ -409,9 +784,10 @@ function backupCard() {
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
     const nProgress = Object.keys(data.progress).length;
-    status.textContent =
+    setStatus(
       `Backup downloaded — ${data.list.length} list item${data.list.length === 1 ? "" : "s"}, ` +
-      `${nProgress} progress ${nProgress === 1 ? "entry" : "entries"}.`;
+      `${nProgress} progress ${nProgress === 1 ? "entry" : "entries"}.`
+    );
   };
 
   const fileInput = el("input", { type: "file", accept: ".json,application/json", class: "bk-file", "aria-label": "Choose a backup file" });
@@ -423,117 +799,366 @@ function backupCard() {
       const data = JSON.parse(await file.text());
       const r = store.importBackup(data);
       const skipped = r.skippedList + r.skippedProgress;
-      status.textContent =
+      setStatus(
         `Imported ${r.addedList} new list item${r.addedList === 1 ? "" : "s"} and ` +
         `${r.addedProgress} progress ${r.addedProgress === 1 ? "entry" : "entries"}` +
-        (skipped ? ` — ${skipped} already here, left untouched.` : ".");
+        (skipped ? ` — ${skipped} already here, left untouched.` : ".")
+      );
       toast("Backup imported");
     } catch (e) {
       toast(e?.message || "Could not read that backup file");
     }
   };
 
-  return card(
-    "My data",
-    null,
+  const backupNode = el(
+    "div",
+    { class: "stg-row stack" },
     el(
-      "p",
-      { class: "pf-note" },
-      "Your list and watch progress live only on this PC. Export a backup file, and import it on this PC or another to get them back."
+      "span",
+      { class: "pf-sw-text" },
+      el("b", {}, "Backup"),
+      el("em", {}, "Your list and watch progress live only on this PC. Export a backup file, and import it on this PC or another to get them back.")
     ),
     el(
       "div",
-      { class: "bk-row" },
-      el("button", { class: "btn", type: "button", onclick: doExport }, "Export backup"),
-      el("button", { class: "btn", type: "button", onclick: () => fileInput.click() }, "Import backup"),
-      fileInput
-    ),
-    status
-  );
-}
-
-/* --------------------------------- about --------------------------------- */
-
-function aboutCard() {
-  return card(
-    "About",
-    null,
-    el(
-      "div",
-      { class: "pf-rows" },
-      // Round 10: the version is the real build version from Rust, painted
-      // on render — never a hardcoded string.
-      el("div", { class: "pf-row" }, el("span", {}, "Version"), el("b", { class: "version-value" }, "…")),
-      el("div", { class: "pf-row" }, el("span", {}, "Design"), el("b", {}, "Glass redesign")),
+      { class: "stg-ctl" },
       el(
         "div",
-        { class: "pf-row" },
-        el("span", {}, "Updates"),
-        el(
-          "button",
-          { class: "btn small", type: "button", onclick: (e) => manualCheckForUpdates(e.currentTarget) },
-          "Check for updates"
-        )
-      )
-    ),
-    el("p", { class: "pf-note" }, "Dark theme stays near-black and takes its colour from the cover you're playing.")
+        { class: "bk-row" },
+        el("button", { class: "btn", type: "button", onclick: doExport }, "Export backup"),
+        el("button", { class: "btn", type: "button", onclick: () => fileInput.click() }, "Import backup"),
+        fileInput
+      ),
+      status
+    )
   );
+
+  return [
+    {
+      title: "My data",
+      rows: [{ node: backupNode, hay: "Backup export import my list watch progress data file json restore" }],
+    },
+  ];
 }
+
+function shortcutSections() {
+  // The player's own keys guide (player.js KEYS_GUIDE) plus the app's
+  // search shortcut, listed here so they can be found without opening
+  // an episode. Read-only: the keys themselves are fixed.
+  const keys = [
+    ["Ctrl+K", "Search anime"],
+    ["Space / K", "Play · pause"],
+    ["← →", "Back · forward 10s"],
+    ["↑ ↓", "Volume"],
+    ["M", "Mute"],
+    ["A / Shift+A", "Aspect ratio — or the aspect button in the controls"],
+    ["+ −", "Speed up · down"],
+    ["C", "Subtitles"],
+    ["G / H", "Subtitle delay −/+ 50ms"],
+    ["N / P", "Next · previous episode"],
+    ["F", "Fullscreen"],
+    ["F11", "Window fullscreen"],
+    ["I", "Picture-in-picture"],
+    ["Esc", "Close menu · player"],
+  ];
+  return [
+    {
+      title: "Shortcuts",
+      note: "Keyboard shortcuts for the app and the player.",
+      rows: keys.map(([k, label]) =>
+        row(label, null, el("kbd", { class: "stg-kbd" }, k), {
+          search: `keyboard shortcut key ${k}`,
+        })
+      ),
+    },
+  ];
+}
+
+function aboutSections() {
+  return [
+    {
+      title: "About",
+      rows: [
+        row(
+          "Version",
+          null,
+          // The real build version from Rust, painted on render —
+          // never a hardcoded string.
+          el("b", { class: "stg-value version-value" }, "…"),
+          { search: "version build about" }
+        ),
+        row("Design", null, el("b", { class: "stg-value" }, "Glass redesign"), {
+          search: "design glass about",
+        }),
+        row(
+          "Updates",
+          "Dark theme stays near-black and takes its colour from the cover you're playing.",
+          el(
+            "button",
+            { class: "btn small", type: "button", onclick: (e) => manualCheckForUpdates(e.currentTarget) },
+            "Check for updates"
+          ),
+          { search: "updates check version upgrade" }
+        ),
+      ],
+    },
+  ];
+}
+
+const BUILDERS = {
+  playback: playbackSections,
+  subtitles: subtitleSections,
+  content: contentSections,
+  appearance: appearanceSections,
+  general: generalSections,
+  data: dataSections,
+  shortcuts: shortcutSections,
+  about: aboutSections,
+};
+
+/* --------------------------------- search --------------------------------- */
+// ytm-rs's matching: every word must appear in the row's text or in
+// its section/category name, as a substring (so a half-typed word
+// still matches), with British and American spellings read as one.
+const oneSpelling = (s) =>
+  s.toLowerCase().replaceAll("centred", "centered").replaceAll("centre", "center").replaceAll("colour", "color");
+
+function rowMatches(words, sectionTitle, tabLabel, hay) {
+  const places = [sectionTitle, tabLabel, hay].map(oneSpelling);
+  return words.every((w) => places.some((p) => p.includes(oneSpelling(w))));
+}
+
+function sectionNode(tabLabel, section, rows, searching) {
+  const wrap = el("section", { class: "stg-section" });
+  // The page's own name, above its first card, is already in the
+  // header — ytm-rs skips the heading then and just leaves the space.
+  if (searching || section.title !== tabLabel) {
+    wrap.append(
+      el(
+        "div",
+        { class: "stg-section-head" },
+        el("h3", {}, section.title),
+        searching && section.title !== tabLabel
+          ? el("span", { class: "stg-section-tab" }, tabLabel)
+          : null
+      )
+    );
+  }
+  const card = el("div", { class: "stg-card" });
+  rows.forEach(({ node }, i) => {
+    if (i > 0) card.append(el("div", { class: "stg-divider", "aria-hidden": "true" }));
+    card.append(node);
+  });
+  wrap.append(card);
+  // The section's note sits under its card as footer text: above the
+  // card it floated alone whenever the heading was skipped.
+  if (section.note && !searching) {
+    wrap.append(el("p", { class: "stg-section-note" }, section.note));
+  }
+  return wrap;
+}
+
+function renderBody(body, user, signedIn) {
+  clear(body);
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const searching = words.length > 0;
+  const column = el("div", { class: "stg-column" });
+  let shown = 0;
+
+  const tabs = searching ? GROUPS.flatMap(([, t]) => t.map(([id]) => id)) : [activeTab];
+  for (const tab of tabs) {
+    for (const section of BUILDERS[tab](user, signedIn)) {
+      const rows = searching
+        ? section.rows.filter((r) => rowMatches(words, section.title, TAB_LABEL[tab], r.hay))
+        : section.rows;
+      if (!rows.length) continue;
+      shown += rows.length;
+      column.append(sectionNode(TAB_LABEL[tab], section, rows, searching));
+    }
+  }
+
+  if (searching && shown === 0) {
+    column.append(
+      el(
+        "div",
+        { class: "stg-empty" },
+        el("span", { class: "stg-empty-ico", html: icon("search", 32) }),
+        el("p", {}, `No settings match "${query.trim()}"`)
+      )
+    );
+  }
+  body.append(column);
+  // The About card shows the real build version.
+  paintAppVersion();
+}
+
+/* ---------------------------------- view ---------------------------------- */
 
 export async function settingsView(view) {
   clear(view);
-
   const signedIn = auth.isSignedIn();
 
   function render(user) {
     clear(view);
-
     repaint = () => {
       if (location.hash.startsWith("#/settings")) settingsView(view);
     };
 
-    view.append(
+    const body = el("div", { class: "stg-body" });
+    const crumbPage = el("span", { class: "stg-crumb-page" });
+    const navRows = new Map();
+
+    const paintChrome = () => {
+      const searching = query.trim().length > 0;
+      crumbPage.textContent = searching ? "Search results" : TAB_LABEL[activeTab];
+      for (const [id, node] of navRows) {
+        const on = !searching && id === activeTab;
+        node.classList.toggle("on", on);
+        node.setAttribute("aria-current", on ? "true" : "false");
+      }
+    };
+    const paintBody = () => {
+      paintChrome();
+      renderBody(body, user, signedIn);
+      body.scrollTop = 0;
+    };
+
+    // Search box, after ytm-rs: magnifier, clear button once there is
+    // text, a "/" hint while empty and unfocused, Esc clears.
+    const searchInput = el("input", {
+      class: "stg-search-input",
+      type: "search",
+      placeholder: "Search settings",
+      "aria-label": "Search settings",
+      autocomplete: "off",
+      spellcheck: "false",
+    });
+    searchInput.value = query;
+    const clearBtn = el(
+      "button",
+      {
+        class: "stg-search-clear",
+        type: "button",
+        "aria-label": "Clear search",
+        html: icon("close", 13),
+        onclick: () => {
+          query = "";
+          searchInput.value = "";
+          paintSearchBox();
+          paintBody();
+          searchInput.focus();
+        },
+      }
+    );
+    const slashHint = el("span", { class: "stg-search-key", "aria-hidden": "true" }, "/");
+    const searchBox = el(
+      "div",
+      { class: "stg-search" },
+      el("span", { class: "stg-search-ico", html: icon("search", 14) }),
+      searchInput,
+      slashHint,
+      clearBtn
+    );
+    function paintSearchBox() {
+      const has = searchInput.value.length > 0;
+      clearBtn.hidden = !has;
+      slashHint.hidden = has || document.activeElement === searchInput;
+    }
+    searchInput.addEventListener("input", () => {
+      query = searchInput.value;
+      paintSearchBox();
+      paintChrome();
+      renderBody(body, user, signedIn);
+    });
+    searchInput.addEventListener("focus", paintSearchBox);
+    searchInput.addEventListener("blur", paintSearchBox);
+    searchInput.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && searchInput.value) {
+        e.stopPropagation();
+        query = "";
+        searchInput.value = "";
+        paintSearchBox();
+        paintBody();
+      }
+    });
+    // "/" goes to the search box, as on the web — unless the user is
+    // already typing somewhere.
+    const onSlash = (e) => {
+      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target;
+      if (t instanceof HTMLElement && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      e.preventDefault();
+      searchInput.focus();
+    };
+    document.addEventListener("keydown", onSlash);
+    const observer = new MutationObserver(() => {
+      if (!searchBox.isConnected) {
+        document.removeEventListener("keydown", onSlash);
+        observer.disconnect();
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    const nav = el("nav", { class: "stg-nav", "aria-label": "Settings categories" }, searchBox);
+    const navScroll = el("div", { class: "stg-nav-scroll" });
+    for (const [group, tabs] of GROUPS) {
+      navScroll.append(el("div", { class: "stg-nav-group" }, group));
+      for (const [id, label, ico] of tabs) {
+        const node = el(
+          "button",
+          {
+            class: "stg-nav-row",
+            type: "button",
+            onclick: () => {
+              activeTab = id;
+              if (query) {
+                query = "";
+                searchInput.value = "";
+                paintSearchBox();
+              }
+              paintBody();
+            },
+          },
+          el("span", { class: "stg-nav-ico", html: icon(ico, 16) }),
+          el("span", { class: "stg-nav-label" }, label)
+        );
+        navRows.set(id, node);
+        navScroll.append(node);
+      }
+    }
+    nav.append(navScroll);
+
+    const main = el(
+      "div",
+      { class: "stg-main" },
       el(
         "div",
-        { class: "section pf" },
-        el("h2", {}, "Settings"),
-        el(
-          "div",
-          { class: "pf-cols" },
-          signedIn
-            ? settingsCard(user)
-            : card(
-                "Playback",
-                null,
-                el(
-                  "p",
-                  { class: "pf-note" },
-                  "Sign in to change playback settings — your audio and autoplay choices travel with your account."
-                ),
-                el("button", { class: "btn primary", onclick: () => openSignIn() }, "Sign in"),
-                ...playerPrefRows()
-              ),
-          appearanceCard(),
-          backupCard(),
-          aboutCard()
-        )
-      )
+        { class: "stg-head" },
+        el("span", { class: "stg-crumb-root" }, "Settings"),
+        el("span", { class: "stg-crumb-chev", html: icon("chevronRight", 14) }),
+        crumbPage
+      ),
+      body
     );
-    // The About card shows the real build version (round 10).
-    paintAppVersion();
+
+    view.append(el("div", { class: "stg" }, nav, main));
+    paintSearchBox();
+    paintChrome();
+    renderBody(body, user, signedIn);
   }
 
   if (!signedIn) return render(null);
 
-  // The account in storage is enough to draw the whole page, so it draws at
-  // once. Blocking the first paint on the refresh is what left the profile
-  // screen on a spinner for as long as a quiet mirror took to time out.
+  // The account in storage is enough to draw the whole page, so it
+  // draws at once. Blocking the first paint on the refresh is what
+  // left the profile screen on a spinner for as long as a quiet
+  // mirror took to time out.
   const shown = JSON.stringify(auth.getUser() || null);
   render(auth.getUser());
 
   await auth.refresh();
-  // The round trip can outlive the visit; do not paint over whatever the user
-  // navigated to in the meantime.
+  // The round trip can outlive the visit; do not paint over whatever
+  // the user navigated to in the meantime.
   if (!location.hash.startsWith("#/settings")) return;
   if (JSON.stringify(auth.getUser() || null) !== shown) render(auth.getUser());
 }

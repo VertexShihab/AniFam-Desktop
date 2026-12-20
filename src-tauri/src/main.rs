@@ -35,7 +35,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, Manager, State, Window};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, Window, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_opener::OpenerExt;
 use tokio::sync::oneshot;
@@ -95,6 +97,159 @@ struct UpdateBusyReset(Arc<AtomicBool>);
 impl Drop for UpdateBusyReset {
     fn drop(&mut self) {
         self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Start-with-Windows / close-to-tray (Settings > General). The
+/// close-to-tray choice is persisted by Rust in app-data so the
+/// window-close handler knows it before the renderer loads; the
+/// renderer keeps a localStorage mirror for the toggle itself.
+#[derive(Default)]
+struct TrayState {
+    close_to_tray: AtomicBool,
+    quitting: AtomicBool,
+}
+
+fn tray_settings_path(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("anifam"))
+        .join("app-settings.json")
+}
+
+fn persist_close_to_tray(app: &AppHandle, on: bool) {
+    let path = tray_settings_path(app);
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(&path, format!("{{\"close_to_tray\":{on}}}"));
+}
+
+fn load_close_to_tray(app: &AppHandle) -> bool {
+    std::fs::read_to_string(tray_settings_path(app))
+        .map(|t| t.contains("\"close_to_tray\":true") || t.contains("\"close_to_tray\": true"))
+        .unwrap_or(false)
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        if win.is_minimized().unwrap_or(false) {
+            let _ = win.unminimize();
+        }
+        let _ = win.set_focus();
+    }
+}
+
+fn ensure_tray(app: &AppHandle) {
+    if app.tray_by_id("main").is_some() {
+        return;
+    }
+    let show = MenuItem::with_id(app, "show", "Show AniFam", true, None::<&str>);
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>);
+    let (Ok(show), Ok(quit)) = (show, quit) else { return };
+    let Ok(menu) = Menu::with_items(app, &[&show, &quit]) else { return };
+    let mut builder = TrayIconBuilder::with_id("main")
+        .tooltip("AniFam")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "quit" => {
+                if let Some(state) = app.try_state::<TrayState>() {
+                    state.quitting.store(true, Ordering::SeqCst);
+                }
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    let _ = builder.build(app);
+}
+
+#[tauri::command]
+fn set_close_to_tray(app: AppHandle, state: State<'_, TrayState>, on: bool) {
+    state.close_to_tray.store(on, Ordering::SeqCst);
+    persist_close_to_tray(&app, on);
+    if on {
+        ensure_tray(&app);
+    } else {
+        let _ = app.remove_tray_by_id("main");
+    }
+}
+
+/// Start with Windows: the per-user Run key on Windows, an XDG
+/// autostart entry on Linux, a LaunchAgent on macOS. No plugin —
+/// each is one small, reversible registration of this executable.
+#[tauri::command]
+fn set_autostart(on: bool) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    {
+        let value = format!("\"{}\"", exe.display());
+        let status = if on {
+            std::process::Command::new("reg")
+                .args(["add", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "AniFam", "/t", "REG_SZ", "/d", &value, "/f"])
+                .status()
+        } else {
+            std::process::Command::new("reg")
+                .args(["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "AniFam", "/f"])
+                .status()
+        }
+        .map_err(|e| e.to_string())?;
+        if on && !status.success() {
+            return Err("Windows refused the startup entry".to_string());
+        }
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let dir = std::env::var_os("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+            .ok_or("no config directory")?
+            .join("autostart");
+        let file = dir.join("anifam.desktop");
+        if on {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            std::fs::write(&file, format!("[Desktop Entry]\nType=Application\nName=AniFam\nExec=\"{}\"\nTerminal=false\nX-GNOME-Autostart-enabled=true\n", exe.display()))
+                .map_err(|e| e.to_string())
+        } else {
+            let _ = std::fs::remove_file(&file);
+            Ok(())
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let dir = std::env::var_os("HOME")
+            .map(|h| PathBuf::from(h).join("Library/LaunchAgents"))
+            .ok_or("no home directory")?;
+        let file = dir.join("net.anifam.desktop.plist");
+        if on {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            std::fs::write(&file, format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>Label</key><string>net.anifam.desktop</string><key>ProgramArguments</key><array><string>{}</string></array><key>RunAtLoad</key><true/></dict></plist>\n", exe.display()))
+                .map_err(|e| e.to_string())
+        } else {
+            let _ = std::fs::remove_file(&file);
+            Ok(())
+        }
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = (exe, on);
+        Err("autostart is not supported on this platform".to_string())
     }
 }
 
@@ -167,12 +322,7 @@ fn settle_auth(app: &AppHandle, result: AuthOutcome) {
 /// Restore (if minimized) and focus the main window — Electron
 /// `main.js:163-186` does this only when a second-instance callback hit.
 fn focus_main_window(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        if win.is_minimized().unwrap_or(false) {
-            let _ = win.unminimize();
-        }
-        let _ = win.set_focus();
-    }
+    show_main_window(app);
 }
 
 /// Lexically normalize a path (resolve `.`/`..` without touching the
@@ -1306,6 +1456,7 @@ fn main() {
         .manage(CastState::default())
         .manage(PendingAuth(Mutex::new(None)))
         .manage(UpdateDownloadState::default())
+        .manage(TrayState::default())
         .setup(|app| {
             // Downloads root: on Windows an existing
             // `%APPDATA%\AniFam\downloads` wins, so Electron downloads
@@ -1325,6 +1476,15 @@ fn main() {
                 last_progress: Mutex::new(HashMap::new()),
                 metas: Mutex::new(HashMap::new()),
             });
+
+            // Close-to-tray from the last session: restore the tray
+            // icon before the window can be closed into it.
+            if load_close_to_tray(app.handle()) {
+                if let Some(state) = app.try_state::<TrayState>() {
+                    state.close_to_tray.store(true, Ordering::SeqCst);
+                }
+                ensure_tray(app.handle());
+            }
 
             // Register the `anifam-app://` scheme (Windows registry /
             // Linux desktop file; Electron `registerAuthScheme`). A
@@ -1350,6 +1510,19 @@ fn main() {
 
             Ok(())
         })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let app = window.app_handle();
+                if let Some(state) = app.try_state::<TrayState>() {
+                    if state.close_to_tray.load(Ordering::SeqCst)
+                        && !state.quitting.load(Ordering::SeqCst)
+                    {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             api_request,
             set_media_headers,
@@ -1371,6 +1544,8 @@ fn main() {
             window_minimize,
             window_maximize,
             window_close,
+            set_autostart,
+            set_close_to_tray,
             window_is_maximized,
             window_toggle_fullscreen,
             set_theme,

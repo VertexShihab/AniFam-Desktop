@@ -213,11 +213,13 @@ export function skeletonProfile() {
     el("div", { class: "menu sk" }, Array.from({ length: 4 }, () => sk("sk-menurow sk"))));
 }
 
-/** Settings: title, then the card columns. */
+/** Settings: category column, then the section cards. */
 export function skeletonSettings() {
-  return el("div", { class: "section pf" },
-    el("h2", {}, "Settings"),
-    el("div", { class: "pf-cols" }, sk("sk-block sk"), sk("sk-block sk"), sk("sk-block sk"), sk("sk-block sk")));
+  return el("div", { class: "stg" },
+    el("div", { class: "stg-nav" }, sk("sk-block sk")),
+    el("div", { class: "stg-main" },
+      el("div", { class: "stg-body" },
+        el("div", { class: "stg-column" }, sk("sk-block sk"), sk("sk-block sk")))));
 }
 
 /** Community: tab pills, filter row, post cards in the centred pane. */

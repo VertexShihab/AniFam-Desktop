@@ -1,0 +1,370 @@
+/* Settings page — ytm-rs's settings sheet structure (category column,
+   breadcrumb header, centred column of section cards) in AniFam's own
+   theme: dark takes the poster accent over near-black glass, light
+   keeps the Glass Pill surfaces. Loaded last; every rule is scoped to
+   .stg so no other page moves. Geometry follows ytm-rs ui/pages.rs:
+   nav 236, header 56, column max 760, rows min 58, toggle 44×26. */
+
+.stg {
+  --stg-nav-fill: rgba(255, 255, 255, 0.03);
+  --stg-card-fill: rgba(255, 255, 255, 0.06);
+  --stg-card-line: rgba(255, 255, 255, 0.05);
+  --stg-hover: rgba(255, 255, 255, 0.05);
+  --stg-selected: rgba(255, 255, 255, 0.09);
+  --stg-search-fill: rgba(255, 255, 255, 0.07);
+  --stg-toggle-off: rgba(255, 255, 255, 0.16);
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}
+[data-theme="light"] .stg {
+  --stg-nav-fill: rgba(255, 255, 255, 0.28);
+  --stg-card-fill: var(--card);
+  --stg-card-line: var(--line);
+  --stg-hover: rgba(0, 0, 0, 0.05);
+  --stg-selected: rgba(0, 0, 0, 0.09);
+  --stg-search-fill: var(--ov-1);
+  --stg-toggle-off: rgba(0, 0, 0, 0.16);
+}
+
+/* ------------------------- category column ------------------------- */
+
+.stg-nav {
+  width: 236px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: 14px 12px 10px;
+  background: var(--stg-nav-fill);
+  border-right: 1px solid var(--line);
+}
+
+.stg-search {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 34px;
+  flex: none;
+  padding: 0 8px 0 11px;
+  border-radius: 9px;
+  background: var(--stg-search-fill);
+}
+.stg-search:focus-within { box-shadow: inset 0 0 0 1px var(--line-2); }
+.stg-search-ico { display: grid; place-items: center; color: var(--muted); flex: none; }
+.stg-search-input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  font-size: 13.5px;
+  color: var(--text);
+  appearance: none;
+}
+.stg-search-input::placeholder { color: var(--faint); }
+.stg-search-input::-webkit-search-cancel-button { display: none; }
+.stg-search-key {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  border: 1px solid var(--line-2);
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--faint);
+}
+.stg-search-clear {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.stg-search-clear:hover { background: var(--ov-2); color: var(--text); }
+
+.stg-nav-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin-top: 6px;
+  padding-bottom: 10px;
+}
+.stg-nav-group {
+  padding: 18px 10px 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--faint);
+}
+.stg-nav-group:first-child { padding-top: 10px; }
+.stg-nav-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.stg-nav-row:hover { background: var(--stg-hover); color: var(--text); }
+.stg-nav-row.on { background: var(--stg-selected); color: var(--text); }
+.stg-nav-ico { display: grid; place-items: center; width: 20px; flex: none; }
+.stg-nav-row.on .stg-nav-ico { color: var(--accent); }
+.stg-nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ------------------------------ main pane ------------------------------ */
+
+.stg-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.stg-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 56px;
+  flex: none;
+  padding: 0 24px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14.5px;
+}
+.stg-crumb-root { color: var(--muted); }
+.stg-crumb-chev { display: grid; place-items: center; color: var(--faint); }
+.stg-crumb-page { font-weight: 600; color: var(--text); }
+
+.stg-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.stg-column {
+  width: min(760px, calc(100% - 48px));
+  margin: 0 auto;
+  padding: 24px 0 32px;
+}
+
+.stg-section + .stg-section { margin-top: 30px; }
+.stg-section-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  margin: 0 2px 10px;
+}
+.stg-section-head h3 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  color: var(--text);
+}
+.stg-section-tab { font-size: 13px; font-weight: 600; color: var(--muted); }
+.stg-section-note {
+  margin: 10px 2px 0;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.stg-card {
+  padding: 6px 20px;
+  border: 1px solid var(--stg-card-line);
+  border-radius: var(--r-lg);
+  background: var(--stg-card-fill);
+}
+[data-theme="dark"][data-tinted="1"] .stg-card {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.stg-divider { height: 1px; background: var(--line); }
+
+/* --------------------------------- rows --------------------------------- */
+
+.stg-row {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  min-height: 58px;
+  padding: 13px 0;
+}
+.stg-row .pf-sw-text { flex: 1; gap: 3px; }
+.stg-row .pf-sw-text b { font-size: 14.5px; font-weight: 600; color: var(--text); }
+.stg-row .pf-sw-text em { font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.stg-ctl {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+}
+.stg-row.stack {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding: 16px 0;
+}
+.stg-row.stack .stg-ctl {
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+}
+.stg-value { font-size: 13.5px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; }
+.stg-note { margin: 12px 0 0; font-size: 12.5px; line-height: 1.55; color: var(--muted); }
+
+/* The ytm-rs switch, overriding the smaller pf-sw track in settings
+   only: 44×26, 20px knob, glass when off, accent when on. */
+.stg-sw { padding: 0; }
+.stg-sw .track {
+  width: 44px;
+  height: 26px;
+  border: 0;
+  background: var(--stg-toggle-off);
+  transition: background-color 160ms var(--ease);
+}
+.stg-sw:hover .track { background: var(--ov-2); }
+.stg-sw .track::after {
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 160ms var(--ease);
+}
+.stg-sw input:checked + .track { background: var(--accent); }
+.stg-sw input:checked + .track::after { transform: translateX(18px); background: #fff; }
+.stg-sw input:focus-visible + .track { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
+
+/* Dropdown: ytm-rs's 36px glass button; the menu opens below it now
+   that the card no longer clips its corners. */
+.stg-dd-btn {
+  justify-content: space-between;
+  min-width: 150px;
+  height: 36px;
+  padding: 0 12px 0 14px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--ov-1);
+  font-size: 14px;
+  font-weight: 500;
+  transition: background-color var(--fast) var(--ease);
+}
+.stg-dd-btn:hover { background: var(--ov-2); border-color: transparent; }
+.stg-dd-menu {
+  top: calc(100% + 6px);
+  bottom: auto;
+  background: var(--raised);
+}
+[data-theme="light"] .stg-dd-menu { background: var(--card); }
+
+/* Segmented choice in the control column. */
+.stg-seg { width: 210px; border-radius: 10px; }
+.stg-seg .pf-seg-btn { border-radius: 7px; padding: 7px 6px; }
+
+/* Accent picker keeps its chips and swatches; only the stack spacing
+   is new (the old .ac-row padding belonged to the card layout). */
+.stg-accent .ac-modes { margin-bottom: 12px; }
+
+/* Subtitle colour swatches: the accent swatch shape, smaller. */
+.stg-sub-swatches { display: flex; gap: 8px; }
+.stg-sub-sw { width: 26px; height: 26px; }
+.stg-sub-sw.on { box-shadow: 0 0 0 2px var(--card), 0 0 0 4px var(--sw); }
+[data-theme="dark"] .stg-sub-sw.on { box-shadow: 0 0 0 2px #1c1820, 0 0 0 4px var(--sw); }
+.stg-sub-sw[data-value="white"] { color: #16141a; }
+
+/* Subtitle position stepper. */
+.stg-stepper {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg);
+}
+[data-theme="dark"] .stg-stepper { background: rgba(0, 0, 0, 0.24); }
+.stg-step-btn {
+  width: 32px;
+  height: 28px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 15px;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.stg-step-btn:hover { background: var(--ov-1); color: var(--text); }
+.stg-step-value {
+  min-width: 48px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Shortcut keys. */
+.stg-kbd {
+  padding: 4px 9px;
+  border: 1px solid var(--line-2);
+  border-bottom-width: 2px;
+  border-radius: 6px;
+  background: var(--ov-1);
+  font: 600 12px "Inter", "DM Sans", system-ui, sans-serif;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+/* Search with no matches: ytm-rs's centred magnifier and one line. */
+.stg-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 96px;
+  text-align: center;
+}
+.stg-empty-ico { color: var(--faint); }
+.stg-empty p {
+  margin: 14px 0 0;
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+/* Narrower windows: the category column gives room back before the
+   rows have to squeeze their controls. */
+@media (max-width: 1120px) {
+  .stg-nav { width: 204px; }
+  .stg-column { width: calc(100% - 32px); }
+  .stg-seg { width: 186px; }
+  .stg-dd-btn { min-width: 132px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stg-nav-row, .stg-search-clear, .stg-sw .track, .stg-sw .track::after,
+  .stg-dd-btn, .stg-step-btn { transition: none; }
+}
+body.reduce-motion .stg-nav-row,
+body.reduce-motion .stg-search-clear,
+body.reduce-motion .stg-sw .track,
+body.reduce-motion .stg-sw .track::after,
+body.reduce-motion .stg-dd-btn,
+body.reduce-motion .stg-step-btn { transition: none; }

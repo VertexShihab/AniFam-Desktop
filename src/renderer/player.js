@@ -3555,6 +3555,7 @@ export class Player {
       hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
         if (gen !== this._gen) return; // closed before the manifest arrived
         this.levels = hls.levels;
+        this._applyQualityCap();
         // Round 32: remember the lowest variant for the preview clones
         // (they load it directly instead of re-fetching the master),
         // then pre-warm the hover clone and schedule storyboard
@@ -3591,6 +3592,26 @@ export class Player {
     }
 
     this._loadSubtitles(source.subtitles || [], gen);
+  }
+
+  /* Default quality cap (Settings > Playback): Auto never climbs
+     above the cap; a manual pick in the sheet still can. */
+  _applyQualityCap() {
+    if (!this.hls || !this.levels?.length) return;
+    const cap = prefs().qualityCap;
+    if (![1080, 720, 480, 360].includes(cap)) {
+      this.hls.autoLevelCapping = -1;
+      return;
+    }
+    let best = -1;
+    this.levels.forEach((l, i) => {
+      if ((l.height || 0) <= cap && (best < 0 || (l.height || 0) >= (this.levels[best].height || 0))) best = i;
+    });
+    if (best < 0) {
+      // Every rendition is above the cap: the lowest is the closest.
+      best = this.levels.reduce((a, l, i) => ((l.height || Infinity) < (this.levels[a].height || Infinity) ? i : a), 0);
+    }
+    this.hls.autoLevelCapping = best;
   }
 
   _autoplayBlocked() {
@@ -3680,14 +3701,18 @@ export class Player {
       // originals: cue times as authored, captured before the first
       // delay is applied (item 7) — every later offset is computed
       // from these, never compounded onto an already-shifted cue.
-      this.subTracks.push({ el, url, def: !!s.default, originals: null });
+      this.subTracks.push({ el, url, def: !!s.default, lang: String(s.lang || "").toLowerCase(), originals: null });
     }
     // Pick up where the last episode left off, then fall back to the track the
     // API marks as default (usually off — subtitles are opt-in).
+    const want = prefs().subDefaultLang;
+    const byDefault = want && want !== "off"
+      ? this.subTracks.findIndex((t) => t.lang === want || t.lang.startsWith(`${want}-`) || (t.el.label || "").toLowerCase() === want)
+      : -1;
     const lang = prefs().subLang;
     const remembered = lang ? this.subTracks.findIndex((t) => (t.el.label || "") === lang) : -1;
     const def = this.subTracks.findIndex((t) => t.def);
-    this.subIndex = remembered >= 0 ? remembered : def;
+    this.subIndex = want === "off" ? -1 : byDefault >= 0 ? byDefault : remembered >= 0 ? remembered : def;
     if (this.subIndex >= 0) this.subOnIndex = this.subIndex;
     this._applySubModes();
     this._renderSubsMenu();
@@ -4204,6 +4229,7 @@ export class Player {
             active: this._qualityPick == null,
             onclick: () => {
               if (this.hls) this.hls.currentLevel = -1;
+              this._applyQualityCap();
               this._qualityPick = null;
             },
           },

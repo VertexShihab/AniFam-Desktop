@@ -1,6 +1,6 @@
 [package]
 name = "anifam-tauri"
-version = "2.3.38"
+version = "2.3.39"
 edition = "2021"
 description = "AniFam for Windows — Tauri v2 port of the Electron app. Renderer unchanged; Rust backend (anifam-core) replaces the Electron main process."
 license = "MIT"
@@ -12,7 +12,7 @@ tauri-build = { version = "2", features = [] }
 anifam-core = { path = "../anifam-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tauri = { version = "2", features = [] }
+tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"

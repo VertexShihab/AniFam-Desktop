@@ -31,6 +31,8 @@
       windowMinimize: fail,
       windowMaximize: fail,
       windowClose: fail,
+      setAutostart: fail,
+      setCloseToTray: fail,
       windowIsMaximized: fail,
       windowToggleFullscreen: fail,
       socialLogin: fail,
@@ -117,6 +119,12 @@
     },
     windowClose: function () {
       return invoke('window_close', {});
+    },
+    setAutostart: function (on) {
+      return invoke('set_autostart', { on: !!on });
+    },
+    setCloseToTray: function (on) {
+      return invoke('set_close_to_tray', { on: !!on });
     },
     windowIsMaximized: function () {
       return invoke('window_is_maximized', {});
