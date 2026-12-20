@@ -21,6 +21,11 @@
   display: grid;
   place-items: center;
   padding: 0 32px 20px;
+  /* The sheet never rubber-bands or swipe-drags with the pointer:
+     only its panes scroll, and only vertically (user report
+     2026-12-20: content dragged right/left/down inside the sheet). */
+  overscroll-behavior: none;
+  touch-action: pan-y;
 }
 .stg-scrim {
   position: absolute;
@@ -170,6 +175,11 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* overflow-y:auto alone computes overflow-x to auto too, which let
+     the pane shift sideways under a drag / horizontal wheel. */
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
   /* No visible scrollbar anywhere in the sheet; wheel/trackpad
      scrolling still works (user correction). */
   scrollbar-width: none;
@@ -245,13 +255,20 @@
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
+  /* Same sideways-shift lock as the nav pane: with only overflow-y
+     set, overflow-x computes to auto and the column could be
+     dragged / wheeled right-left, toggles sliding off the sheet
+     edge (user screenshot 2026-12-20). Vertical scroll unchanged. */
+  overflow-x: hidden;
   overscroll-behavior: contain;
+  touch-action: pan-y;
   scrollbar-width: none;
 }
 .stg-nav-scroll::-webkit-scrollbar,
 .stg-body::-webkit-scrollbar { display: none; }
 .stg-column {
   width: min(760px, calc(100% - 48px));
+  max-width: 100%;
   margin: 0 auto;
   padding: 24px 0 32px;
 }
@@ -299,7 +316,10 @@
   min-height: 58px;
   padding: 13px 0;
 }
-.stg-row .pf-sw-text { flex: 1; gap: 3px; }
+/* min-width:0 lets long descriptions wrap instead of widening the
+   card past the pane (a wider card is what gave the sideways drag
+   somewhere to go). */
+.stg-row .pf-sw-text { flex: 1; min-width: 0; gap: 3px; }
 .stg-row .pf-sw-text b { font-size: 14.5px; font-weight: 600; color: var(--text); }
 .stg-row .pf-sw-text em { font-size: 12.5px; line-height: 1.45; color: var(--muted); }
 .stg-ctl {

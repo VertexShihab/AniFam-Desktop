@@ -1164,6 +1164,13 @@ export class Player {
       this._maxTimer = setTimeout(() => this._syncMaximized(), 150);
     }, { passive: true });
 
+    // Watch page: the settings sheet also dismisses on a click in the
+    // page below/right of the player, not only inside the player root.
+    document.addEventListener("pointerdown", (e) => {
+      if (!this.menuOpen || this.root.hidden || this.miniMode) return;
+      if (this.root.contains(e.target)) return;
+      this.closeMenu();
+    }, true);
     this.menu.addEventListener("click", (e) => {
       if (e.target === this.menu) this.closeMenu();
       // A click elsewhere in the sheet closes an open dropdown box
@@ -1184,6 +1191,15 @@ export class Player {
     // <input>, so a focused slider used to swallow Escape entirely and the
     // player would not close (user report, 2026-11-28).
     if (e.code === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      // Typing in a text field (the watch page's episode search, the
+      // top-bar search) owns Escape — it must not close the player
+      // from under the query. Range inputs (seek/volume) keep the
+      // player meaning, as before.
+      const t = e.target;
+      if (
+        t && (t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable ||
+          (t.tagName === "INPUT" && t.type !== "range"))
+      ) return;
       // The countdown is a question; Escape answers "stay", it does not
       // also leave the player (or the mini card) on the same press. A
       // sheet opened over the countdown still closes first.
@@ -3261,6 +3277,7 @@ export class Player {
     this.miniBar.hidden = false;
     this.root.classList.add("mini");
     this._ambientSync();
+    this.hooks.onEnterMini?.();
   }
 
   exitMini() {
@@ -3269,6 +3286,8 @@ export class Player {
     this._trackRect = null;
     this.root.classList.remove("mini");
     this.miniBar.hidden = true;
+    // The shell re-mounts the watch page / slot before chrome wakes.
+    this.hooks.onExitMini?.();
     this._wake();
     this._ambientSync();
     // Preview clone was destroyed entering mini; warm it again.
@@ -3365,6 +3384,7 @@ export class Player {
     this._diagSourced = false;
     this._diagEpId = ctx.epId ?? null;
     this.adjacent = { next: null, prev: null };
+    this.closeMenu();
     // A new episode answers any countdown still asking about the old one.
     this._dismissCountdown();
     // Subtitle delay is per anime (item 7): pick up this show's offset.

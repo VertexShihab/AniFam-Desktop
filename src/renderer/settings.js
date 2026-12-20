@@ -1218,7 +1218,13 @@ function renderSheet(user, signedIn) {
   // because the sheet scrolls its own body, not the page. The
   // class drops 140ms after the last scroll event.
   let stgScrollTimer = 0;
-  const onStgScroll = () => {
+  const onStgScroll = (e) => {
+    // Belt and braces with overflow-x:hidden in styles-settings.css:
+    // the panes scroll vertically only, so any sideways offset a
+    // drag / horizontal wheel still manages is snapped back to 0
+    // instead of leaving the column shifted off the sheet edge.
+    const pane = e?.currentTarget;
+    if (pane && pane.scrollLeft) pane.scrollLeft = 0;
     if (!sheet.classList.contains("stg-scrolling")) {
       sheet.classList.add("stg-scrolling");
     }
@@ -1254,6 +1260,7 @@ function renderSheet(user, signedIn) {
     paintChrome();
     renderBody(body, user, signedIn);
     body.scrollTop = 0;
+    body.scrollLeft = 0;
   };
 
   // Search box, after ytm-rs: magnifier, clear button once there is

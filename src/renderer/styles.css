@@ -206,9 +206,13 @@
 * { box-sizing: border-box; }
 
 /* Nothing in this app is a document, so a stray drag across a poster row should
-   not smear a blue selection over the UI. Fields the user types into keep theirs. */
-* { user-select: none; }
-input, textarea, [contenteditable="true"] { user-select: text; }
+   not smear a blue selection over the UI. Fields the user types into keep theirs.
+   Images and links also refuse the native drag ghost (poster art used to lift
+   out of its card and drag around the window); app.js cancels dragstart and
+   the context menu app-wide on top of this, text fields excepted. */
+* { -webkit-user-select: none; user-select: none; }
+input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-select: text; }
+img, a { -webkit-user-drag: none; }
 ::selection { background: rgba(255, 48, 72, 0.5); }
 [data-theme="light"] ::selection { background: rgba(255, 48, 72, 0.3); }
 
@@ -232,6 +236,9 @@ html, body {
   color: var(--text);
   font: 14px/1.5 "Inter", "DM Sans", "Segoe UI", system-ui, sans-serif;
   overflow: hidden;
+  /* No rubber-band / swipe-navigation overscroll on the shell itself:
+     a drag past any edge stays put instead of shifting the app. */
+  overscroll-behavior: none;
 }
 
 button, input, select { font: inherit; color: inherit; }

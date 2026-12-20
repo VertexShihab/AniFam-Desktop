@@ -440,13 +440,18 @@ const RANGE_KEY = (animeId) => `anifam.eprange.${animeId}`;
    "asc" (oldest first) is the default and the order the API returns. */
 const SORT_KEY = "anifam.ep-sort";
 
-function episodesSection(anime) {
-  const episodes = current.episodes;
+export function episodesSection(anime, opts = {}) {
+  const episodes = opts.episodes || current.episodes;
+  let currentEpId = opts.currentEpId ?? null;
+  const play = opts.onPlay || ((e) => playEpisode(e));
   const wrap = el("section", { class: "an-section" });
   let query = "";
-  let sortDesc = false;
+  // Watch page defaults newest-first (the playing episode sits at the
+  // top of its range); an explicit saved order still wins everywhere.
+  let sortDesc = !!opts.sortDescDefault;
   try {
-    sortDesc = localStorage.getItem(SORT_KEY) === "desc";
+    const saved = localStorage.getItem(SORT_KEY);
+    if (saved) sortDesc = saved === "desc";
   } catch {
     /* storage unavailable: oldest first */
   }
@@ -455,7 +460,13 @@ function episodesSection(anime) {
   // saved range no longer exists (episode list changed).
   const ranges = episodeRanges(episodes);
   const saved = Number(localStorage.getItem(RANGE_KEY(anime.id)) || 0);
-  let range = ranges.find((r) => r.start === saved) || ranges[0];
+  const currentEp = episodes.find((e) => String(e.id) === String(currentEpId));
+  let range =
+    (opts.rangeRail && currentEp
+      ? ranges.find((r) => currentEp.number >= r.start && currentEp.number <= r.end)
+      : null) ||
+    ranges.find((r) => r.start === saved) ||
+    ranges[0];
 
   const search = el("input", {
     class: "an-search",
@@ -482,6 +493,40 @@ function episodesSection(anime) {
       )
     : null;
 
+  // Watch page (Concept A): the ranges sit as a rail under the head,
+  // like the One Piece mock — 1-99 ... 1100-1180 in one row that
+  // scrolls sideways (scrollbar hidden) when it cannot fit. The detail
+  // page keeps its dropdown picker.
+  const rangeRail = opts.rangeRail && ranges.length > 1
+    ? el("div", { class: "wp-ranges", role: "tablist", "aria-label": "Episode range" })
+    : null;
+  function paintRangeRail() {
+    if (!rangeRail) return;
+    rangeRail.replaceChildren(...ranges.map((r) => {
+      const on = range && r.start === range.start;
+      const b = el("button", {
+        class: "wp-range" + (on ? " on" : ""), type: "button",
+        role: "tab", "aria-selected": String(!!on),
+      }, r.label);
+      b.onclick = () => {
+        if (range && r.start === range.start) return;
+        range = r;
+        try { localStorage.setItem(RANGE_KEY(anime.id), String(r.start)); } catch {}
+        rangeLabel.textContent = r.label;
+        paintRangeRail();
+        paintRangeDownload();
+        paint();
+      };
+      return b;
+    }));
+    // Centre the live range inside the rail only — scrollIntoView
+    // would also scroll the page, which must stay at the player.
+    requestAnimationFrame(() => {
+      const on = rangeRail.querySelector(".wp-range.on");
+      if (on) rangeRail.scrollLeft = on.offsetLeft - (rangeRail.clientWidth - on.offsetWidth) / 2;
+    });
+  }
+
   // The range menu is the same anchored-menu pattern as "Save to My List".
   function openRangeMenu() {
     closeMenus();
@@ -501,6 +546,7 @@ function episodesSection(anime) {
         range = r;
         localStorage.setItem(RANGE_KEY(anime.id), String(r.start));
         rangeLabel.textContent = r.label;
+        paintRangeRail();
         paintRangeDownload();
         paint();
       };
@@ -575,9 +621,10 @@ function episodesSection(anime) {
       el("span", { class: "grow" }),
       el("div", { class: "an-search-wrap" }, el("span", { class: "an-search-ico", html: icon("search", 16) }), search),
       sortBtn,
-      rangeBtn,
+      rangeRail ? null : rangeBtn,
       rangeDlBtn
     ),
+    rangeRail,
     body
   );
 
@@ -602,11 +649,31 @@ function episodesSection(anime) {
     // live grid makes the browser re-run style/layout bookkeeping (and
     // the page-enter observer) for every row of a 99-episode range.
     const frag = document.createDocumentFragment();
-    for (const e of list) frag.append(episodeNode(e, anime, paint));
+    for (const e of list) frag.append(episodeNode(e, anime, paint, { current: String(e.id) === String(currentEpId), onPlay: play }));
     body.append(frag);
   }
 
+  paintRangeRail();
   paint();
+  // Watch page: stepping to another episode moves the Now Playing
+  // card without rebuilding the section (search/sort/range state
+  // stays). If the new episode sits in another range and no search
+  // is narrowing the list, the range follows it.
+  wrap._setCurrentEpisode = (epId, epNumber) => {
+    currentEpId = epId;
+    const ep = episodes.find((e) => String(e.id) === String(epId)) ||
+      episodes.find((e) => Number(e.number) === Number(epNumber));
+    if (ep && !query && range && (ep.number < range.start || ep.number > range.end)) {
+      const r = ranges.find((x) => ep.number >= x.start && ep.number <= x.end);
+      if (r) {
+        range = r;
+        rangeLabel.textContent = r.label;
+        paintRangeRail();
+        paintRangeDownload();
+      }
+    }
+    paint();
+  };
   return wrap;
 }
 
@@ -628,11 +695,13 @@ function episodeIconTemplates() {
    "Episode N" only — the API carries no episode names, so no subtitle
    line is invented — real SUB/DUB/FILLER/watched chips underneath,
    kebab menu + play circle on the right. The whole row plays. */
-function episodeNode(e, anime, refresh) {
+function episodeNode(e, anime, refresh, opts = {}) {
+  const isCurrent = !!opts.current;
+  const play = opts.onPlay || ((ep) => playEpisode(ep));
   const p = store.getProgress(e.id);
   const pct = p && p.duration ? Math.min(100, (p.time / p.duration) * 100) : 0;
   const thumb = api.assetUrl(e.thumbnail || anime.banner || anime.poster);
-  const hasBadges = e.has_sub || e.has_dub || e.is_filler || pct > 2;
+  const hasBadges = e.has_sub || e.has_dub || e.is_filler || pct > 2 || isCurrent;
 
   // Kebab menu, same anchored-menu pattern as the range picker: Download
   // opens the download sheet, Mark watched/unwatched toggles the row's
@@ -687,11 +756,12 @@ function episodeNode(e, anime, refresh) {
   };
 
   const node = el("div", {
-    class: "eprow" + (pct > 2 ? " seen" : ""),
+    class: "eprow" + (pct > 2 ? " seen" : "") + (isCurrent ? " current" : ""),
+    "data-ep-id": String(e.id),
     role: "button",
     tabindex: "0",
     title: `Play episode ${e.number}`,
-    onclick: () => playEpisode(e),
+    onclick: () => play(e),
     onkeydown: (ev) => {
       // A keypress on the kebab (or any inner control) is that control's,
       // not the row's — without this, Enter on the kebab would both open
@@ -699,7 +769,7 @@ function episodeNode(e, anime, refresh) {
       if (ev.target !== node) return;
       if (ev.key === "Enter" || ev.key === " ") {
         ev.preventDefault();
-        playEpisode(e);
+        play(e);
       }
     },
   });
@@ -716,7 +786,8 @@ function episodeNode(e, anime, refresh) {
             e.has_sub ? el("span", { class: "eb sub" }, "SUB") : null,
             e.has_dub ? el("span", { class: "eb dub" }, "DUB") : null,
             e.is_filler ? el("span", { class: "eb fill" }, "FILLER") : null,
-            pct > 2 ? el("span", { class: "eb watched" }, `${Math.round(pct)}%`) : null
+            pct > 2 && !isCurrent ? el("span", { class: "eb watched" }, `${Math.round(pct)}%`) : null,
+            isCurrent ? el("span", { class: "eb now" }, "NOW PLAYING") : null
           )
         : null
     ),

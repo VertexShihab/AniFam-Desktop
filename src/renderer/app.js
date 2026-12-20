@@ -34,10 +34,31 @@ import { setTheme, resolvedTheme, onThemeChange } from "./theme.js";
 import { applyAnimeAccent, applyDefaultTint, reapplyStoredTint } from "./accent.js";
 import { paintAppVersion, autoCheckForUpdates } from "./updater.js";
 import { installDiagnostics } from "./diagnostics.js";
+import { WatchPage } from "./watch.js";
 
 // Diagnostics ring buffers (Settings → About → Export logs): capture
 // uncaught errors / console error+warn from the first paint on.
 installDiagnostics();
+
+/* Native-app surface, not a web page (user report 2026-12-20): no
+   right-click browser menu ("Save image as", "Copy image link", …)
+   and no dragging text or poster art around the window, anywhere in
+   the app. Text fields keep both — paste / select / drag text there
+   is real work. Bubble phase and preventDefault only, so handlers
+   that own a right-click still run: the player's picture right-click
+   (clean mode toggle, player.js) fires first on the video element. */
+const isTextField = (t) =>
+  t instanceof Element &&
+  (t.isContentEditable ||
+    !!t.closest(
+      'textarea, [contenteditable="true"], input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"])'
+    ));
+document.addEventListener("contextmenu", (e) => {
+  if (!isTextField(e.target)) e.preventDefault();
+});
+document.addEventListener("dragstart", (e) => {
+  if (!isTextField(e.target)) e.preventDefault();
+});
 
 /* Round 38: the heavy route/player modules load on first use, not at
    boot. Together player+anime+downloads(+comments/watchparty)+
@@ -869,7 +890,13 @@ function ensurePlayer() {
     player = new mod.Player({
       onClose: () => {
         mediaKeys?.clear();
+        handleWatchClose();
         restorePageTint();
+      },
+      onEnterMini: () => watchSession?.page.setMini(true),
+      onExitMini: () => {
+        remountWatch();
+        watchSession?.page.setMini(false);
       },
       onOpen: (ctx) => mediaKeys?.update(ctx),
       onNext: () => stepEpisode(1),
@@ -961,15 +988,279 @@ async function openPlayerFor(ctx, { viaStep = false } = {}) {
   // loaded; the stale open must not paint over it.
   if (activeCtx !== ctx) return;
   p.serverIndex = 0;
+  mountWatch(ctx);
   p.open(ctx);
   // The theme follows the playing anime's poster, like ytm-rs follows the
   // playing track's cover.
   if (ctx?.poster) applyAnimeAccent({ poster: ctx.poster, title: ctx.animeTitle });
 }
 
-// The player is an overlay over the current route, so closing it must put
-// back the tint of the page underneath: the detail anime, the hero slide,
-// or the default.
+
+/* ------------------------- watch page (Concept A) -------------------------
+   Playing an episode opens the YouTube-style watch page in #view:
+   player in its slot, title/actions + episode cards below,
+   Recommended right. The hash does not change — the page underneath
+   (detail/home/…) is preserved detached and restored on close, so
+   Back lands exactly where the user was, scroll included. Navigating
+   away (sidebar, search, history) shrinks to the mini player instead
+   of stopping playback; restoring mini re-mounts the watch page. */
+let watchSession = null;
+let watchDataGen = 0;
+
+const partialAnime = (ctx) => ({
+  id: ctx.animeId,
+  title: ctx.animeTitle,
+  poster: ctx.poster,
+  slug: ctx.slug,
+  rating: ctx.rating,
+  genres: ctx.genres,
+});
+
+function attachPlayerToWatch() {
+  if (!player || !watchSession) return;
+  watchSession.page.slot.append(player.root);
+  player.root.classList.add("watch-page");
+  watchSession.page.setMini(player.miniMode);
+}
+
+function detachPlayerRoot() {
+  if (!player) return;
+  player.root.classList.remove("watch-page");
+  // Moving the fullscreen element mid-exit can strand the app black;
+  // hand it back to <body> once fullscreen is actually given back.
+  if (document.fullscreenElement === player.root) {
+    document.addEventListener(
+      "fullscreenchange",
+      () => {
+        if (!watchSession) document.body.append(player.root);
+      },
+      { once: true }
+    );
+  } else {
+    document.body.append(player.root);
+  }
+}
+
+function mountWatch(ctx) {
+  const sameShow =
+    watchSession && sameAnime(watchSession.ctx?.animeId, ctx.animeId);
+  if (sameShow && watchSession.mounted && view.contains(watchSession.page.node)) {
+    watchSession.ctx = ctx;
+    watchSession.page.setData({
+      ctx,
+      anime: watchSession.anime || partialAnime(ctx),
+      episodes: watchSession.episodes,
+    });
+    attachPlayerToWatch();
+    return;
+  }
+  if (sameShow && !watchSession.mounted) {
+    // Stepping while browsing in mini: the watch page comes back over
+    // the page being browsed, which becomes the preserved page.
+    watchSession.preserved = { nodes: [...view.childNodes], scroll: view.scrollTop };
+    watchSession.returnHash = location.hash || "#/";
+    watchSession.ctx = ctx;
+    watchSession.mounted = true;
+    view.replaceChildren(watchSession.page.node);
+    watchSession.page.setData({
+      ctx,
+      anime: watchSession.anime || partialAnime(ctx),
+      episodes: watchSession.episodes,
+    });
+    attachPlayerToWatch();
+    view.scrollTop = 0;
+    if (!watchSession.episodes) fetchWatchData(ctx);
+    return;
+  }
+
+  const old = watchSession;
+  const preserved =
+    old?.mounted && view.contains(old.page.node)
+      ? old.preserved
+      : { nodes: [...view.childNodes], scroll: view.scrollTop };
+  const returnHash =
+    old?.mounted && view.contains(old.page.node) ? old.returnHash : location.hash || "#/";
+  const cachedAnime =
+    sameAnime(currentAnime()?.id, ctx.animeId) ? currentAnime() : null;
+  const cachedEpisodes =
+    cachedAnime && animeMod?.currentEpisodes?.().length
+      ? animeMod.currentEpisodes()
+      : null;
+
+  const page = new WatchPage({
+    playEpisode: (ep, anime) => playWatchEpisode(ep, anime),
+    playRecommended: (item) => playRecommended(item),
+    openDetails: (animeId) => {
+      if (player && !player.miniMode) player.enterMini();
+      const target = `#/anime/${animeId}`;
+      if (location.hash === target) route();
+      else location.hash = target;
+    },
+    restoreMini: () => player?.exitMini(),
+  });
+  watchSession = {
+    page,
+    ctx,
+    anime: cachedAnime || partialAnime(ctx),
+    episodes: cachedEpisodes,
+    returnHash,
+    preserved,
+    mounted: true,
+    scroll: 0,
+  };
+  view.replaceChildren(page.node);
+  page.setData({ ctx, anime: watchSession.anime, episodes: cachedEpisodes });
+  attachPlayerToWatch();
+  view.scrollTop = 0;
+  topbar.classList.remove("lifted");
+  fetchWatchData(ctx);
+}
+
+/* Detail record + episode list for the watch page, without blocking
+   playback. Offline copies fall back to the downloaded episodes of
+   the series when the network cannot answer. */
+async function fetchWatchData(ctx) {
+  const gen = ++watchDataGen;
+  const session = watchSession;
+  if (!session) return;
+  if (ctx.animeId == null) {
+    session.episodes = [];
+    session.page.setData({
+      ctx: session.ctx, anime: session.anime, episodes: [],
+      episodesError: "Episodes are not available for this playback.",
+      animeError: "Recommendations are not available for this playback.",
+    });
+    return;
+  }
+  const [animeRes, epsRes] = await Promise.allSettled([
+    api.getAnime(ctx.animeId),
+    api.getEpisodes(ctx.animeId),
+  ]);
+  if (gen !== watchDataGen || watchSession !== session) return;
+  if (!sameAnime(session.ctx?.animeId, ctx.animeId)) return;
+  let episodes =
+    epsRes.status === "fulfilled" ? epsRes.value?.data || [] : null;
+  let error = null;
+  if (!episodes?.length && ctx.offline) {
+    try {
+      const { queue } = await (await loadDownloads()).downloadedQueueData(ctx.track || "sub");
+      const mine = queue.filter((e) => sameAnime(e.animeId, ctx.animeId));
+      if (mine.length) {
+        episodes = mine.map((e) => ({
+          id: e.epId,
+          number: e.epNumber,
+          title: e.epTitle,
+          thumbnail: e.poster,
+          has_sub: (e.track || "sub") === "sub",
+          has_dub: e.track === "dub",
+          _offlineEntry: e,
+        }));
+      }
+    } catch {
+      /* the empty state below says it plainly */
+    }
+  }
+  if (!episodes) {
+    episodes = [];
+    error = "Episodes could not be loaded. Next and Previous still work.";
+  }
+  session.anime =
+    animeRes.status === "fulfilled" && animeRes.value ? animeRes.value : session.anime;
+  session.episodes = episodes;
+  session.page.setData({
+    ctx: session.ctx, anime: session.anime, episodes, episodesError: error,
+    animeError: animeRes.status === "fulfilled" ? null : "Recommendations could not be loaded.",
+  });
+  if (animeRes.status === "fulfilled" && animeRes.value && player && !player.root.hidden) {
+    applyAnimeAccent(session.anime);
+  }
+}
+
+function playWatchEpisode(ep, anime) {
+  if (ep._offlineEntry) return playOffline(ep._offlineEntry);
+  const track = ep.has_sub === false && ep.has_dub ? "dub" : "sub";
+  return openPlayerFor({
+    animeId: anime.id,
+    animeTitle: anime.title,
+    poster: anime.poster,
+    slug: anime.slug,
+    rating: anime.rating,
+    genres: anime.genres,
+    epId: ep.id,
+    epNumber: ep.number,
+    epTitle: ep.title,
+    track,
+    tracks: [...(ep.has_sub ? ["sub"] : []), ...(ep.has_dub ? ["dub"] : [])],
+  });
+}
+
+let recommendedToken = 0;
+async function playRecommended(item) {
+  const token = ++recommendedToken;
+  let episodes = [];
+  try {
+    episodes = (await api.getEpisodes(item.id))?.data || [];
+  } catch {
+    /* toast below */
+  }
+  if (token !== recommendedToken) return;
+  if (!episodes.length) {
+    toast("No episodes are listed for that title yet.");
+    return;
+  }
+  // Resume where this show was left, else episode 1 — the detail
+  // page's Play rule, in miniature.
+  const progress = store.progressSnapshot();
+  let target = episodes[0];
+  let bestTs = -1;
+  for (const ep of episodes) {
+    const p = progress[String(ep.id)];
+    if (p && p.duration > 0 && p.time > 5 && p.time < p.duration - 15 && (p.ts || 0) > bestTs) {
+      bestTs = p.ts || 0;
+      target = ep;
+    }
+  }
+  playWatchEpisode(target, item);
+}
+
+function remountWatch() {
+  if (!watchSession || !player) return;
+  if (watchSession.mounted && view.contains(watchSession.page.node)) {
+    attachPlayerToWatch();
+    return;
+  }
+  watchSession.preserved = { nodes: [...view.childNodes], scroll: view.scrollTop };
+  watchSession.returnHash = location.hash || "#/";
+  watchSession.mounted = true;
+  view.replaceChildren(watchSession.page.node);
+  watchSession.page.setData({
+    ctx: watchSession.ctx,
+    anime: watchSession.anime || partialAnime(watchSession.ctx),
+    episodes: watchSession.episodes,
+  });
+  attachPlayerToWatch();
+  view.scrollTop = watchSession.scroll || 0;
+}
+
+function handleWatchClose() {
+  if (!watchSession) return;
+  const session = watchSession;
+  watchSession = null;
+  watchDataGen++;
+  detachPlayerRoot();
+  if (session.mounted && view.contains(session.page.node)) {
+    if (session.preserved?.nodes?.length) {
+      view.replaceChildren(...session.preserved.nodes);
+      view.scrollTop = session.preserved.scroll || 0;
+    } else {
+      route();
+    }
+  }
+  // Closed from mini while browsing: the page underneath stays.
+}
+
+// Closing the player restores the preserved page; its tint follows:
+// the detail anime, the hero slide, or the default.
 function restorePageTint() {
   const parts = location.hash.replace(/^#\/?/, "").split("/");
   if (parts[0] === "anime") {
@@ -1077,6 +1368,17 @@ async function resolveStep(delta, { auto = false } = {}) {
   let known = player?.sibling(delta);
   if (!known && sameAnime(currentAnime()?.id, ctx.animeId)) {
     known = animeMod?.stepEpisode(delta, ctx);
+  }
+  if (!known && watchSession?.episodes?.length && sameAnime(watchSession.ctx?.animeId, ctx.animeId)) {
+    const list = watchSession.episodes;
+    const i = list.findIndex((e) => String(e.id) === String(ctx.epId));
+    const target = i >= 0 ? list[i + delta] : null;
+    if (target) {
+      let track = ctx.track || "sub";
+      if (track === "dub" && target.has_dub === false) track = "sub";
+      if (track === "sub" && target.has_sub === false) track = "dub";
+      known = { ep: target, track };
+    }
   }
   // An exact downloaded neighbour needs no network at all.
   if (
@@ -1986,6 +2288,30 @@ async function runRoute(gen) {
   // app — not just sidebar + top bar — reads as one coloured room, like
   // the Music-app reference (user, 2026-11-28).
   if (parts[0] !== "anime") applyDefaultTint();
+
+  // Watch page: a route back to the hash underneath it (reload, or
+  // the settings sheet closing dirty) refreshes the watch data and
+  // keeps playing — it must never clear the player out of the view.
+  // Navigating anywhere else shrinks to mini and browses under it.
+  if (player?.isOpen && watchSession?.mounted && view.contains(watchSession.page.node)) {
+    if (hash === watchSession.returnHash) {
+      fetchWatchData(watchSession.ctx);
+      return;
+    }
+    watchSession.scroll = view.scrollTop;
+    watchSession.preserved = null;
+    watchSession.mounted = false;
+    if (!player.miniMode) player.enterMini();
+    detachPlayerRoot();
+  } else if (player?.isOpen && view.contains(player.root)) {
+    // Mini card whose root still sits in the slot: hand it to <body>
+    // before the view clears, or the video element dies with the page.
+    if (watchSession) {
+      watchSession.mounted = false;
+      watchSession.preserved = null;
+    }
+    detachPlayerRoot();
+  }
 
   // The switch itself happens here, synchronously, before any data loads:
   // the old page is gone and the new page's shell is on screen the moment
