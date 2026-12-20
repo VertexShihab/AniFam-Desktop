@@ -163,7 +163,7 @@ const ARRIVE_HEADERS = ".sec-head, .an-sec-head, .an-tabbar, .cw-head, .fw-head,
 // What counts as real content rather than a skeleton-only state.
 const PAGE_REAL =
   ".sec-head, .head-row, .hero:not(.sk), .an-hero, .pf, .tabs, .ml-chip-row, .fw-head, .cw-head, " +
-  ".filters, .state, .empty, .guest-card, .genre-grid, .section > h2, h1";
+  ".filters, .state, .empty, .quiet-empty, .guest-card, .genre-grid, .section > h2, h1";
 // How long after the page lands late parts (a fetch filling a pending
 // container, home's shelves after Continue Watching) may still join.
 const PAGE_ENTER_WINDOW_MS = 3000;
@@ -1279,18 +1279,158 @@ async function onEpisodeEnded() {
 
 /* ------------------------------ search ------------------------------ */
 
+/* Search filters (2026-12-20): genre / year / rating over the results.
+   Probed live: /search ignores genre/year params and its items carry
+   `score` but no genres or year; /browse takes genre/year but ignores
+   q. So rating filters on the real `score` in hand, and genre/year
+   check each result's detail record (genres[] + season year — real API
+   fields, fetched in parallel and cached for the session) only when
+   one of those filters is picked. Nothing is invented. */
+const searchDetailCache = new Map();
+async function searchDetail(id) {
+  if (!searchDetailCache.has(id)) {
+    searchDetailCache.set(
+      id,
+      api.getAnime(id).catch(() => null)
+    );
+  }
+  return searchDetailCache.get(id);
+}
+
 async function searchView(q) {
   const gen = navToken();
   showSkeleton(el("div", {}, el("div", { class: "section head-row" }, el("h2", { style: "margin:0" }, "Search")), skeletonGrid(16)));
-  const resp = await api.search(q, 1);
+  const [resp, genres] = await Promise.all([
+    api.search(q, 1),
+    api.getGenres().catch(() => []),
+  ]);
   if (!isNavCurrent(gen)) return;
-  const items = paged(resp);
+  let items = paged(resp);
+  let page = 1;
+  let hasMore = !!pagedMeta(resp).has_more;
+  const filters = { genre: "", year: "", minScore: 0 };
+  const thisYear = new Date().getFullYear();
+  const years = Array.from({ length: 16 }, (_, i) => String(thisYear + 1 - i));
+
   clear(view);
-  view.append(el("div", { class: "section" }, el("h2", {}, `Results for “${q}”`)));
+  const count = el("span", { class: "sf-count" });
+  view.append(
+    el("div", { class: "section head-row" }, el("h2", { style: "margin:0" }, `Results for “${q}”`), count)
+  );
+
+  const chipRow = (label, options, get, set) => {
+    const row = el("div", { class: "sf-row" }, el("span", { class: "sf-label" }, label));
+    const chips = el("div", { class: "sf-chips" });
+    const paint = () => {
+      for (const b of chips.children) b.classList.toggle("on", b.dataset.value === String(get()));
+    };
+    for (const [value, text] of options) {
+      const b = el(
+        "button",
+        {
+          class: "opt-pill sf-chip",
+          type: "button",
+          "data-value": String(value),
+          onclick: () => {
+            set(get() === value ? (typeof value === "number" ? 0 : "") : value);
+            paint();
+            apply();
+          },
+        },
+        text
+      );
+      chips.append(b);
+    }
+    paint();
+    row.append(chips);
+    return row;
+  };
+
+  const bar = el(
+    "div",
+    { class: "sf-bar" },
+    chipRow(
+      "Rating",
+      [[0, "Any"], [6, "6+"], [7, "7+"], [8, "8+"], [9, "9+"]],
+      () => filters.minScore,
+      (v) => (filters.minScore = v)
+    ),
+    chipRow(
+      "Year",
+      [["", "Any"], ...years.map((y) => [y, y])],
+      () => filters.year,
+      (v) => (filters.year = v)
+    ),
+    (genres || []).length
+      ? chipRow(
+          "Genre",
+          [["", "Any"], ...genres.map((g) => [g.slug, g.name])],
+          () => filters.genre,
+          (v) => (filters.genre = v)
+        )
+      : null
+  );
+  view.append(bar);
+
   const grid = el("div", { class: "grid" });
-  view.append(grid);
-  if (!items.length) grid.append(el("div", { class: "empty" }, "No results."));
-  grid.append(...items.map(card));
+  const pager = el("div", { class: "pager" });
+  view.append(grid, pager);
+
+  async function apply() {
+    let shown = items.filter(
+      (it) => !filters.minScore || (typeof it.score === "number" && it.score >= filters.minScore)
+    );
+    if (filters.genre || filters.year) {
+      count.textContent = "Checking details…";
+      const details = await Promise.all(shown.map((it) => searchDetail(it.id)));
+      if (!isNavCurrent(gen)) return;
+      shown = shown.filter((it, i) => {
+        const d = details[i];
+        if (!d) return false;
+        if (filters.genre && !(d.genres || []).some((g) => g.slug === filters.genre)) return false;
+        if (filters.year) {
+          const year = String(d.season || d.aired || "").match(/(\d{4})/)?.[1] || "";
+          if (year !== filters.year) return false;
+        }
+        return true;
+      });
+    }
+    clear(grid);
+    if (!shown.length) {
+      grid.append(
+        el(
+          "div",
+          { class: "empty" },
+          items.length ? "No results with these filters." : "No results."
+        )
+      );
+    }
+    grid.append(...shown.map(card));
+    count.textContent = items.length
+      ? `${shown.length} of ${items.length}${hasMore ? "+" : ""} titles`
+      : "";
+    clear(pager);
+    if (hasMore) {
+      const btn = el("button", { class: "btn", type: "button" }, "Load more");
+      btn.onclick = async () => {
+        btn.disabled = true;
+        btn.textContent = "Loading…";
+        try {
+          const more = await api.search(q, page + 1);
+          if (!isNavCurrent(gen)) return;
+          page += 1;
+          items = items.concat(paged(more));
+          hasMore = !!pagedMeta(more).has_more;
+          apply();
+        } catch {
+          btn.disabled = false;
+          btn.textContent = "Load more";
+        }
+      };
+      pager.append(btn);
+    }
+  }
+  apply();
 }
 
 /* ------------------------------ my list ------------------------------ */

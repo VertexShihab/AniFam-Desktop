@@ -1,6 +1,6 @@
 import * as api from "./api.js";
 import * as auth from "./auth.js";
-import { clear, el, img, loader, toast } from "./dom.js";
+import { clear, el, img, loader, quietEmpty, toast } from "./dom.js";
 import { icon } from "./icons.js";
 import { closeModal, openModal, openSignIn } from "./modal.js";
 
@@ -368,25 +368,15 @@ function confirmSignOut() {
 /* ---------------------------------- guest ---------------------------------- */
 
 function guestCard(onSignIn) {
-  const perks = [
-    "Your anime list, synced with anifam.net",
-    "Watch progress that follows you between devices",
-    "Episodes downloaded for offline watching",
-    "ZRC points and ranks",
-  ];
-  return el(
-    "div",
-    { class: "guest-card" },
-    el("div", { class: "gc-avatar", html: icon("users", 24) }),
-    el("h2", {}, "You're browsing as a guest"),
-    el("p", {}, "Sign in to keep your list, earn ZRC points and download episodes."),
-    el(
-      "ul",
-      { class: "gc-perks" },
-      perks.map((p) => el("li", { html: icon("check", 14) + `<span>${p}</span>` }))
-    ),
-    el("button", { class: "btn primary", onclick: onSignIn }, "Sign in")
-  );
+  // Design A: same quiet centred state as the empty Downloads page —
+  // no card, no perks list; the menu below carries the detail.
+  return quietEmpty({
+    iconName: "user",
+    title: "You're browsing as a guest",
+    sub: "Sign in to keep your list, earn ZRC points and download episodes.",
+    actionLabel: "Sign in",
+    onAction: onSignIn,
+  });
 }
 
 /* ------------------------------- signed in ------------------------------- */

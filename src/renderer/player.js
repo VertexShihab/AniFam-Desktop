@@ -142,7 +142,15 @@ const KEYS_GUIDE = () =>
   );
 
 // Cues default to the very bottom of the frame, where the control bar sits.
-const CUE_LINE = "line:84%";
+const SUB_POS_DEFAULT = 84;
+const SUB_POS_MIN = 8;
+const SUB_POS_MAX = 92;
+const SUB_POS_STEP = 4;
+const CUE_LINE = `line:${SUB_POS_DEFAULT}%`;
+const clampSubPos = (v) =>
+  isFinite(Number(v)) && v != null
+    ? Math.max(SUB_POS_MIN, Math.min(SUB_POS_MAX, Math.round(Number(v))))
+    : SUB_POS_DEFAULT;
 const TIMING = /^\s*(?:\d{1,2}:)?\d{2}:\d{2}[.,]\d{3}\s+-->/;
 
 /** Lifts plain dialogue above the control bar, leaving author-placed signs alone. */
@@ -273,7 +281,7 @@ const SEEK_PREVIEW_PREWARM_MIN_AHEAD_S = 8;
    falls back to full segments and the hard budget cap below stops it
    early instead of burning bandwidth. Hover paints the nearest cached
    frame synchronously; the exact frame replaces it when it lands. */
-const SEEK_PREVIEW_SB_BUDGET_BYTES = 4 * 1000 * 1000;
+const SEEK_PREVIEW_SB_BUDGET_BYTES = 8 * 1000 * 1000; // raised 4 MB -> 8 MB at user's word (2026-12-20)
 const SEEK_PREVIEW_SB_BUCKETS_MIN = 40;
 const SEEK_PREVIEW_SB_BUCKETS_MAX = 60;
 const SEEK_PREVIEW_SB_ANCHOR_GAP_MS = 250;
@@ -292,7 +300,7 @@ const SEEK_PREVIEW_SB_START_DELAY_MS = 6000;
    When the field is present the sheet is prefetched once at playback
    start (low priority, toggle/reduce-motion gated, deferred while the
    main stream is starved) and hover/drag paints the cue crop
-   synchronously — no clone seek, no local capture, no 4 MB budget.
+   synchronously — no clone seek, no local capture, no 8 MB budget.
    Local pre-warm/storyboard are suppressed while the site fetch is
    pending or ready, and start as before if it fails. The iframe backup
    servers (HD-1/2, Vidstream-1/2) expose no sprite field and are
@@ -460,7 +468,7 @@ export class Player {
     // shortcuts; expanded by default (the concept), remembered for the
     // session on this instance.
     this.subStyleOpen = true;
-    this.langOpen = false;
+    this._openSelect = null;
     // Round 15: Chromecast. `castDevices` is the last scan's result,
     // `castScanning` is true while a scan is running, `castActive` is the
     // name of the TV currently playing this episode (null when local),
@@ -475,6 +483,10 @@ export class Player {
     // Round 22 item 3: the auto-next countdown, while it is asking.
     // { advance, timer, endsAt, left } or null.
     this._countdown = null;
+    // Subtitle position: where the dialogue line sits, percent of the
+    // frame height (smaller = higher). Saved in prefs so it carries
+    // across episodes and sessions.
+    this.subPos = clampSubPos(prefs().subPos);
     // Round 22 item 7: subtitle delay for the anime now open, in ms.
     // Loaded per anime in open(); applied to cue times from originals.
     this.subDelayMs = 0;
@@ -986,7 +998,10 @@ export class Player {
       e.preventDefault();
       // Mini has no clean mode: the card is already as small as it gets.
       if (this.miniMode) return;
-      if (this.menuOpen) this.closeMenu();
+      if (this.menuOpen && this._openSelect) {
+        this._openSelect = null;
+        this._paintMenu();
+      } else if (this.menuOpen) this.closeMenu();
       const clean = this.root.classList.toggle("clean");
       if (!clean) this._wake(true);
     });
@@ -1124,6 +1139,13 @@ export class Player {
 
     this.menu.addEventListener("click", (e) => {
       if (e.target === this.menu) this.closeMenu();
+      // A click elsewhere in the sheet closes an open dropdown box
+      // (Speed/Quality/Audio/Server/subtitle language) without closing
+      // the sheet itself. (MovieBox Variant A, c052ce2.)
+      else if (this._openSelect && !e.target.closest?.(".pm-select")) {
+        this._openSelect = null;
+        this._paintMenu();
+      }
     });
   }
 
@@ -3642,7 +3664,7 @@ export class Player {
       el.label = s.label || s.lang;
       el.srclang = s.lang || "en";
       el.src = url;
-      el.addEventListener("load", () => this._applySubModes());
+      el.addEventListener("load", () => { this._applySubModes(); this._applySubPos(); });
       this.video.appendChild(el);
       // originals: cue times as authored, captured before the first
       // delay is applied (item 7) — every later offset is computed
@@ -3731,6 +3753,36 @@ export class Player {
     // gets this anime's delay; disabled tracks expose no cues to shift,
     // so they are shifted when they are next shown instead.
     this._applySubDelay();
+    this._applySubPos();
+  }
+
+  /* Subtitle position: move the dialogue line up or down the frame.
+     Only cues liftCues placed (line at the default, not snapped to
+     lines) move; author-placed signs keep their authored spot. The
+     authored line is remembered on first sight so moving twice never
+     compounds and Reset lands exactly back at the default. */
+  _applySubPos() {
+    for (const t of this.subTracks) {
+      const track = t.el.track;
+      if (!track?.cues?.length) continue;
+      for (const cue of track.cues) {
+        if (cue._anifamLine === undefined)
+          cue._anifamLine = cue.snapToLines === false && cue.line === SUB_POS_DEFAULT ? SUB_POS_DEFAULT : null;
+        if (cue._anifamLine != null) {
+          cue.snapToLines = false;
+          cue.line = this.subPos;
+        }
+      }
+    }
+  }
+
+  _setSubPos(pos) {
+    const next = clampSubPos(pos);
+    if (next === this.subPos) return;
+    this.subPos = next;
+    savePrefs({ subPos: next });
+    this._applySubPos();
+    if (this.menuOpen) this._paintMenu();
   }
 
   /* Subtitle delay (item 7): G/H in 50ms steps, ±30s cap, remembered
@@ -3992,6 +4044,7 @@ export class Player {
 
   closeMenu() {
     this.menuOpen = false;
+    this._openSelect = null;
     this.menu.hidden = true;
     this.menu.replaceChildren();
     this._wake();
@@ -4028,41 +4081,147 @@ export class Player {
     );
   }
 
+  /**
+   * One-line dropdown box, the subtitle-language pattern: a button naming
+   * the current value, opening an option list that OVERLAYS the sheet
+   * (absolute, scroll-capped) instead of expanding in flow — the sheet
+   * keeps its height and every field stays one line. Only one box is
+   * open at a time (this._openSelect, shared with subtitle language).
+   * Ported from MovieBox c052ce2 (Variant A, user pick 2026-12-20).
+   */
+  _selectField(label, key, options) {
+    const open = this._openSelect === key;
+    const current = options.find((o) => o.active) || options[0];
+    const menu = el(
+      "div",
+      { class: "pm-list pm-lang-menu pm-select-menu", role: "listbox" },
+      options.map((o) =>
+        el(
+          "button",
+          {
+            class: "pm-row" + (o.active ? " on" : ""),
+            type: "button",
+            role: "option",
+            "aria-selected": String(!!o.active),
+            onclick: () => {
+              this._openSelect = null;
+              o.onclick();
+              if (this.menuOpen) this._paintMenu();
+            },
+          },
+          el("span", { class: "pm-row-name" }, o.label),
+          el("span", { class: "pm-row-check", html: icon("check", 14) })
+        )
+      )
+    );
+    menu.hidden = !open;
+    return el(
+      "div",
+      { class: "pm-field pm-select-field" },
+      el("span", { class: "pm-field-label" }, label),
+      el(
+        "div",
+        { class: "pm-select" },
+        el(
+          "button",
+          {
+            class: "pm-lang-btn" + (open ? " on" : ""),
+            type: "button",
+            "aria-haspopup": "listbox",
+            "aria-expanded": String(open),
+            title: label,
+            onclick: () => {
+              this._openSelect = open ? null : key;
+              this._paintMenu();
+            },
+          },
+          el("span", { class: "pm-lang-name" }, current?.label || ""),
+          el("span", { class: "pm-lang-chev", html: icon("chevronDown", 14) })
+        ),
+        menu
+      )
+    );
+  }
+
+  /* An open dropdown near the sheet's bottom edge would clip inside the
+     sheet's scroll area; flip it upward when there is more room above
+     the box than below it. Runs after paint, on the live nodes. */
+  _placeOpenSelect() {
+    if (!this._openSelect) return;
+    requestAnimationFrame(() => {
+      const menu = this.menu.querySelector(".pm-select-menu:not([hidden]), .pm-lang-menu:not([hidden])");
+      if (!menu || !this.menuOpen) return;
+      const sheet = this.menu.getBoundingClientRect();
+      const box = menu.parentElement.getBoundingClientRect();
+      const list = menu.getBoundingClientRect();
+      const below = sheet.bottom - box.bottom;
+      const above = box.top - sheet.top;
+      if (list.height > below && above > below) menu.classList.add("pm-select-up");
+    });
+  }
+
   _paintMenu() {
     const pick = () => this._paintMenu();
 
-    const speedChips = SPEEDS.map((s) =>
-      this._chip(`${s}`, this.speed === s, () => this._setSpeed(s))
+    const speedField = this._selectField(
+      "Speed",
+      "speed",
+      SPEEDS.map((sp) => ({
+        label: `${sp}x`,
+        active: this.speed === sp,
+        onclick: () => this._setSpeed(sp),
+      }))
     );
 
-    const trackChips = this._tracks.map((t) =>
-      this._chip(t === "dub" ? "Dub" : "Sub", this.ctx?.track === t, () => this._reloadTrack(t))
-    );
+    const audioField =
+      this._tracks.length > 1
+        ? this._selectField(
+            "Audio",
+            "audio",
+            this._tracks.map((t) => ({
+              label: t === "dub" ? "Dub" : "Sub",
+              active: this.ctx?.track === t,
+              onclick: () => this._reloadTrack(t),
+            }))
+          )
+        : null;
 
-    const qualityChips = [
-      this._chip("Auto", this._qualityPick == null, () => {
-        if (this.hls) this.hls.currentLevel = -1;
-        this._qualityPick = null;
-        pick();
-      }),
-    ];
-    (this.levels || []).forEach((l, i) =>
-      qualityChips.push(
-        this._chip(l.height ? `${l.height}p` : `${Math.round(l.bitrate / 1000)}k`, this._qualityPick === i, () => {
-          if (this.hls) this.hls.currentLevel = i;
-          this._qualityPick = i;
-          pick();
-        })
-      )
-    );
+    const qualityField = this.levels?.length
+      ? this._selectField("Quality", "quality", [
+          {
+            label: "Auto",
+            active: this._qualityPick == null,
+            onclick: () => {
+              if (this.hls) this.hls.currentLevel = -1;
+              this._qualityPick = null;
+            },
+          },
+          ...(this.levels || []).map((l, i) => ({
+            label: l.height ? `${l.height}p` : `${Math.round(l.bitrate / 1000)}k`,
+            active: this._qualityPick === i,
+            onclick: () => {
+              if (this.hls) this.hls.currentLevel = i;
+              this._qualityPick = i;
+            },
+          })),
+        ])
+      : null;
 
-    const serverChips = this.sources.map((s, i) =>
-      this._chip(s.server || `Server ${i + 1}`, this.serverIndex === i, () => {
-        this.serverIndex = i;
-        this._loadSource(this.sources[i]);
-        pick();
-      })
-    );
+    const serverField =
+      this.sources.length > 1
+        ? this._selectField(
+            "Server",
+            "server",
+            this.sources.map((src, i) => ({
+              label: src.server || `Server ${i + 1}`,
+              active: this.serverIndex === i,
+              onclick: () => {
+                this.serverIndex = i;
+                this._loadSource(this.sources[i]);
+              },
+            }))
+          )
+        : null;
 
     const subsOn = this.subIndex >= 0;
     const hasSubs = this.subTracks.length > 0;
@@ -4071,26 +4230,11 @@ export class Player {
       this._chip("On", subsOn, () => this._selectSubtitle(this.subOnIndex), !hasSubs),
     ];
 
-    /* Round 39 slim sheet (user-confirmed concept, existing colours and
-       pill language): Aspect left the sheet (aspect button + A /
-       Shift+A remain), volume normalization / ambient glow / thumbnail
-       preview moved to app Settings > Playback (same prefs keys, synced
-       in open()), Audio and Quality share one row, and the subtitle
-       language is a select beside the Off/On toggle instead of a
-       standing list. Subtitles off hides the select and the whole
-       Subtitle style section. */
-    const stackField = (label, chips) => {
-      const f = this._field(label, chips);
-      f.classList.add("pm-field-stack");
-      return f;
-    };
-    const audioField = this._tracks.length > 1 ? stackField("Audio", trackChips) : null;
-    const qualityField = this.levels?.length ? stackField("Quality", qualityChips) : null;
-    const duoRow =
-      audioField && qualityField
-        ? el("div", { class: "pm-duo" }, audioField, qualityField)
-        : audioField || qualityField;
-
+    /* Variant A sheet (MovieBox c052ce2, user pick 2026-12-20): Speed,
+       Quality, Audio and Server are one-line dropdown
+       boxes like the subtitle language box; options overlay the sheet
+       instead of expanding it, so the sheet never grows and fields
+       never move. */
     // Language select: a button naming the current track, opening the
     // same capped row list the sheet always had. A native <select>
     // loses its list in this window (settings.js learned that first),
@@ -4110,7 +4254,7 @@ export class Player {
               role: "option",
               "aria-selected": String(this.subIndex === i),
               onclick: () => {
-                this.langOpen = false;
+                this._openSelect = null;
                 this._selectSubtitle(i);
               },
             },
@@ -4119,20 +4263,20 @@ export class Player {
           )
         )
       );
-      menu.hidden = !this.langOpen;
+      menu.hidden = this._openSelect !== "lang";
       langSelect = el(
         "div",
-        { class: "pm-lang" },
+        { class: "pm-lang pm-select" },
         el(
           "button",
           {
-            class: "pm-lang-btn" + (this.langOpen ? " on" : ""),
+            class: "pm-lang-btn" + (this._openSelect === "lang" ? " on" : ""),
             type: "button",
             "aria-haspopup": "listbox",
-            "aria-expanded": String(this.langOpen),
+            "aria-expanded": String(this._openSelect === "lang"),
             title: "Subtitle language",
             onclick: () => {
-              this.langOpen = !this.langOpen;
+              this._openSelect = this._openSelect === "lang" ? null : "lang";
               pick();
             },
           },
@@ -4141,8 +4285,8 @@ export class Player {
         ),
         menu
       );
-    } else {
-      this.langOpen = false;
+    } else if (this._openSelect === "lang") {
+      this._openSelect = null;
     }
     const subsRow =
       this.subTracks.length || this.ctx?.epId
@@ -4165,9 +4309,10 @@ export class Player {
       this._group(
         "play",
         null,
-        stackField("Speed", speedChips),
-        duoRow,
-        this.sources.length > 1 ? this._field("Server", serverChips) : null,
+        speedField,
+        qualityField,
+        audioField,
+        serverField,
         subsRow,
         subsNote
       ),
@@ -4192,6 +4337,7 @@ export class Player {
       ),
       ...groups
     );
+    this._placeOpenSelect();
   }
 
   /* The list of keys is ten rows tall, so it lives behind this rather than
@@ -4238,6 +4384,17 @@ export class Player {
       return row;
     };
 
+    // Position stepper: move the subtitle line up/down the frame in
+    // SUB_POS_STEP percent steps, readout in the middle, Reset back
+    // to the default above the control bar.
+    const posRow = this._field("Position", [
+      this._chip("↑", false, () => this._setSubPos(this.subPos - SUB_POS_STEP)),
+      el("span", { class: "pm-chip pm-pos-value", "aria-live": "polite" }, `${this.subPos}%`),
+      this._chip("↓", false, () => this._setSubPos(this.subPos + SUB_POS_STEP)),
+      this._chip("Reset", this.subPos === SUB_POS_DEFAULT, () => this._setSubPos(SUB_POS_DEFAULT)),
+    ]);
+    posRow.classList.add("pm-field-pos");
+
     // Round 22 item 7: delay stepper in the subtitle area — the same
     // 50ms step G/H take, with the current offset as a readout chip.
     const delayRow = this._field("Subtitle delay", [
@@ -4276,6 +4433,7 @@ export class Player {
             field("Colour", SUB_COLORS, "color"),
             field("Outline", SUB_EDGES, "edge"),
             field("Backdrop", SUB_BGS, "bg"),
+            posRow,
             delayRow
           )
         : null

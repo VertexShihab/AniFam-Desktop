@@ -248,6 +248,28 @@
 }
 .chat-composer input:focus { border-color: var(--accent); }
 
+/* Design A quiet empty state (dom.js quietEmpty): centred in the pane,
+   plain icon/title/sentence/action on the page background itself.
+   Colours are the theme tokens only — --muted icon and sentence,
+   --text title, --solid action — so dark and light both follow the
+   app with no per-theme rules. */
+.quiet-empty {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  text-align: center; gap: 8px; padding: 48px var(--gutter);
+  min-height: 100%; box-sizing: border-box;
+}
+.quiet-empty .qe-icon { color: var(--muted); line-height: 0; margin-bottom: 8px; }
+.quiet-empty h2 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -0.2px; }
+.quiet-empty p { margin: 0; color: var(--muted); font-size: 13.5px; line-height: 1.6; max-width: 380px; }
+.quiet-empty .btn { margin-top: 16px; }
+/* Inside the downloads list / guest profile the block is not the whole
+   pane, so it keeps its rhythm without forcing full height. */
+.dl-list .quiet-empty, .pf-guest .quiet-empty { min-height: 0; padding: 64px 24px 48px; }
+/* The all-downloads empty page is the whole pane: the list stretches
+   and the quiet block centres in it, as in the picked mock. */
+.dl-list.dl-empty { min-height: 100%; box-sizing: border-box; padding-bottom: 4px; }
+.dl-list.dl-empty .quiet-empty { flex: 1; min-height: 0; }
+
 /* ================================= profile ================================= */
 .guest-card {
   display: flex; flex-direction: column; align-items: center; text-align: center;
@@ -950,3 +972,19 @@
 }
 body.reduce-motion .sk-thumb, body.reduce-motion .sk-block,
 body.reduce-motion .genre-tile.sk { animation: none; }
+
+/* Search filters (2026-12-20): quiet labelled chip rows under the
+   results heading, existing opt-pill language, no new colour. Rows
+   scroll sideways instead of wrapping into a wall of chips. */
+.sf-bar { padding: 2px var(--gutter) 14px; display: grid; gap: 8px; }
+.sf-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.sf-label {
+  flex: 0 0 52px; font-size: 12.5px; font-weight: 700; color: var(--muted);
+}
+.sf-chips {
+  display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px;
+  scrollbar-width: none; min-width: 0;
+}
+.sf-chips::-webkit-scrollbar { display: none; }
+.sf-chip { flex: none; min-height: 30px; padding: 5px 12px; font-size: 12.5px; }
+.sf-count { color: var(--muted); font-size: 12.5px; }

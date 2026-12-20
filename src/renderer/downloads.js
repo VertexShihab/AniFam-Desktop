@@ -1,6 +1,6 @@
 import * as api from "./api.js";
 import * as auth from "./auth.js";
-import { clear, el, empty, img, skeletonRowItems, toast } from "./dom.js";
+import { clear, el, empty, img, quietEmpty, skeletonRowItems, toast } from "./dom.js";
 import { icon } from "./icons.js";
 import { closeModal, openModal, openSignIn } from "./modal.js";
 import { sortDownloadedQueue } from "./queue-logic.js";
@@ -1329,16 +1329,14 @@ export async function downloadsView(target, { play, animeId }) {
   clear(target);
 
   if (!auth.isSignedIn()) {
-    target.append(el("div", { class: "section head-row" }, el("h2", { style: "margin:0" }, "Downloads")));
     target.append(
-      el(
-        "div",
-        { class: "guest-card" },
-        el("div", { class: "gc-avatar", html: icon("download", 24) }),
-        el("h2", {}, "Downloads need an account"),
-        el("p", {}, "Episodes are granted per account and kept for 30 days, so sign in to save them here."),
-        el("button", { class: "btn primary wide", onclick: () => openSignIn("Sign in to download episodes.") }, "Sign in")
-      )
+      quietEmpty({
+        iconName: "download",
+        title: "Downloads need an account",
+        sub: "Episodes are granted per account and kept for 30 days, so sign in to save them here.",
+        actionLabel: "Sign in",
+        onAction: () => openSignIn("Sign in to download episodes."),
+      })
     );
     return;
   }
@@ -1485,7 +1483,14 @@ export async function downloadsView(target, { play, animeId }) {
       headWrap.append(heading);
 
       if (!group?.items.length) {
-        body.replaceChildren(empty("No downloaded episodes for this anime."));
+        body.classList.remove("dl-empty");
+        body.replaceChildren(
+          quietEmpty({
+            iconName: "download",
+            title: "No downloaded episodes",
+            sub: "Episodes you download for this anime will appear here.",
+          })
+        );
         return;
       }
       for (const e of group.items) {
@@ -1518,6 +1523,7 @@ export async function downloadsView(target, { play, animeId }) {
     clear(headWrap);
     headWrap.append(head);
 
+    body.classList.toggle("dl-empty", !groups.length && !active.size && !incomplete.length);
     const bulk = bulkActionsRow(render, incomplete);
     if (bulk) frag.append(bulk);
 
@@ -1573,11 +1579,24 @@ export async function downloadsView(target, { play, animeId }) {
     for (const e of parked) addCard(String(e.id), entryToProgress(e));
 
     if (!groups.length && !active.size && !incomplete.length) {
-      frag.append(empty("No downloads yet. Open an anime and press the download button next to an episode."));
+      // Design A: the empty page is just the centred quiet state, no
+      // heading above it (the nav already says where you are).
+      clear(headWrap);
+      body.classList.add("dl-empty");
+      frag.append(
+        quietEmpty({
+          iconName: "download",
+          title: "No downloads yet",
+          sub: "Episodes you download will appear here.",
+          actionLabel: "Browse anime",
+          onAction: () => (location.hash = "#/"),
+        })
+      );
     }
     for (const g of groups) frag.append(animeTile(g, () => (location.hash = `#/downloads/${g.animeId}`)));
 
-    if (root) frag.append(el("p", { class: "muted small-note" }, `Stored in ${root}`));
+    if (root && (groups.length || active.size || incomplete.length))
+      frag.append(el("p", { class: "muted small-note" }, `Stored in ${root}`));
     body.replaceChildren(frag);
   }
 

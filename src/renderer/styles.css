@@ -1556,7 +1556,7 @@ button, input, select { font: inherit; color: inherit; }
    chip; it only brightens it. */
 .pm-chip:hover:not(:disabled):not(.on) { background: var(--ov-2); }
 .pm-chip.on { background: var(--solid); color: var(--solid-ink); font-weight: 700; }
-.pm-chip.on:hover { background: #ffffff; }
+.pm-chip.on:hover { background: var(--solid-hi); }
 .pm-chip:disabled { opacity: 0.34; cursor: not-allowed; }
 .pm-empty { color: var(--muted); font-size: 12px; padding: 2px 0; }
 

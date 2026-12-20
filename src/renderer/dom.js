@@ -72,6 +72,23 @@ export function empty(text) {
   return el("div", { class: "empty" }, text);
 }
 
+/* Design A (2026-12-20, user pick): the quiet empty state. One muted
+   line icon, a plain title, one sentence, one solid action — centred,
+   no card, no glow, nothing competing. Used by Downloads (empty and
+   guest) and the guest Profile so both pages speak the same language. */
+export function quietEmpty({ iconName, title, sub, actionLabel, onAction }) {
+  return el(
+    "div",
+    { class: "quiet-empty" },
+    el("div", { class: "qe-icon", html: icon(iconName, 24) }),
+    el("h2", {}, title),
+    sub ? el("p", {}, sub) : null,
+    actionLabel
+      ? el("button", { class: "btn primary", type: "button", onclick: onAction }, actionLabel)
+      : null
+  );
+}
+
 export function toast(msg, ms = 3400) {
   const node = el("div", { class: "toast" }, msg);
   document.body.append(node);

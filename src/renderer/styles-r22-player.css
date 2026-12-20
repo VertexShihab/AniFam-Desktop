@@ -266,11 +266,19 @@ body.reduce-motion .p-ambient { transition: none; }
    select beside the Off/On toggle, and Subtitle style collapses like
    Keyboard shortcuts. Aspect, volume normalization, ambient glow and
    thumbnail preview left the sheet (button/A key; app Settings). */
-.pm-field-stack { flex-direction: column; align-items: stretch; gap: calc(var(--pm-u) * 0.7); }
-.pm-field-stack .pm-field-label { flex: none; }
-.pm-field-stack .pm-chips { flex: none; }
-.pm-duo { display: grid; grid-template-columns: 0.82fr 1.18fr; gap: calc(var(--pm-u) * 1.4); }
-.pm-duo .pm-field { margin-bottom: calc(var(--pm-u) * 0.42); min-width: 0; }
+/* Variant A (MovieBox c052ce2, 2026-12-20): Speed/Quality/Audio/Server
+   are one-line dropdown boxes like the subtitle language box. The
+   option list overlays the sheet (absolute, scroll-capped) — opening
+   it never grows the sheet or pushes the fields below it down. */
+.pm-select { position: relative; flex: 1 1 auto; min-width: 0; }
+/* Dropdown labels stay on one line. */
+.pm-select-field .pm-field-label { white-space: nowrap; }
+.pm-select-menu {
+  left: 0; right: 0; width: auto; z-index: 5;
+}
+.pm-select-menu.pm-select-up, .pm-lang-menu.pm-select-up {
+  top: auto; bottom: calc(100% + 6px);
+}
 
 .pm-subs-row { margin-top: calc(var(--pm-u) * 0.6); }
 .pm-subs-row .pm-field-label { flex: 1 1 auto; }
@@ -298,3 +306,49 @@ body.reduce-motion .p-ambient { transition: none; }
 .pm-lang-menu[hidden] { display: none; }
 
 .pm-substyle-body { margin-top: calc(var(--pm-u) * 1.1); animation: fadein 160ms var(--ease); }
+
+/* ------------------- Round 59: settings popup follows theme -------------------
+   The player subtree pins the dark token set (styles.css #player-root)
+   so chrome over video stays legible in either theme — but that also
+   kept this popup dark in the light theme. The popup is a settings
+   surface, not video chrome, so in light it takes the light theme's
+   own tokens (the exact [data-theme="light"] values from styles.css),
+   re-stated on the popup subtree to beat the player pin. Dark is
+   untouched: the popup keeps its previous colour (--card #1c1820,
+   fields --bg #0c0a0e, white selected pills). Everything inside the
+   sheet already paints from these tokens — card, head, chip tracks,
+   dropdown boxes and their overlay lists, hairlines, scrollbar — so
+   re-stating the tokens is the whole change. */
+[data-theme="light"] .p-menu {
+  color-scheme: light;
+  color: var(--text);
+  --bg: #f6f4f8;
+  --bg-2: #edeaf0;
+  --card: #fcfbfd;
+  --raised: #efedf2;
+  --text: #16141a;
+  --text-2: #56525e;
+  --text-strong: #000000;
+  --muted: #6b6b78;
+  --faint: #6b6b78;
+  --line: rgba(0, 0, 0, 0.08);
+  --line-2: rgba(0, 0, 0, 0.14);
+  --solid: #16141a;
+  --solid-ink: #ffffff;
+  --solid-hi: #000000;
+  --recess: rgba(0, 0, 0, 0.05);
+  --recess-hi: rgba(0, 0, 0, 0.1);
+  --ov-1: rgba(0, 0, 0, 0.08);
+  --ov-2: rgba(0, 0, 0, 0.14);
+  --ov-3: rgba(0, 0, 0, 0.2);
+  --ov-4: rgba(0, 0, 0, 0.24);
+  --ov-5: rgba(0, 0, 0, 0.45);
+  --ov-6: rgba(0, 0, 0, 0.85);
+  --shadow-lg: 0 24px 60px rgba(18, 18, 28, 0.2);
+}
+/* The one hardcoded dark wash inside the sheet: the option list's
+   recessed fill. In light it is the light recess step instead.
+   Overlay dropdown lists are opaque card in dark, so they stay
+   opaque (light card) in light too — only the inline list recesses. */
+[data-theme="light"] .p-menu .pm-list { background: var(--recess); }
+[data-theme="light"] .p-menu .pm-lang-menu { background: var(--card); }
