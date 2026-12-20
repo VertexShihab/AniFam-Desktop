@@ -94,9 +94,10 @@ function focusables(scope) {
   return [...scope.querySelectorAll(FOCUS_SEL)].filter((el) => {
     if (!isVisible(el)) return false;
     // Browsing scope is the whole document: keep the pad out of the
-    // (closed) player's internals and any closed modal.
+    // (closed) player's internals, any closed modal, and the settings
+    // sheet (its own context scopes to the sheet while it is open).
     if (scope === document) {
-      if (el.closest("#player-root") || el.closest("#modal-root")) return false;
+      if (el.closest("#player-root") || el.closest("#modal-root") || el.closest(".stg-overlay")) return false;
     }
     return true;
   });
@@ -190,10 +191,17 @@ function playerOpen() {
   return !!root && !root.hidden;
 }
 
-// "modal" wins over "player": a dialog over the video still owns the pad.
+function settingsRoot() {
+  const root = document.querySelector(".stg-overlay:not(.closing)");
+  return root && root.querySelector(".stg-sheet") ? root : null;
+}
+
+// "modal" wins over "player": a dialog over the video still owns the
+// pad. The settings sheet sits under both (sign-in opens over it).
 function context() {
   if (modalRoot()) return "modal";
   if (playerOpen()) return api.isMini?.() ? "mini" : "player";
+  if (settingsRoot()) return "settings";
   return "browse";
 }
 
@@ -238,6 +246,14 @@ function fire(id) {
   if (ctx === "modal") {
     if (DIRS.includes(id)) moveFocus(id, modalRoot());
     else if (id === "a") activateFocused(modalRoot());
+    else if (id === "b" || id === "back") dismissModal();
+    return;
+  }
+  if (ctx === "settings") {
+    // The pad stays in the sheet; B is Esc, one layer at a time
+    // (a dropdown or search text first, then the sheet itself).
+    if (DIRS.includes(id)) moveFocus(id, settingsRoot());
+    else if (id === "a") activateFocused(settingsRoot());
     else if (id === "b" || id === "back") dismissModal();
     return;
   }

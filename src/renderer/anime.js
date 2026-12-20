@@ -27,6 +27,10 @@ export function playEpisode(ep, trackOverride, extra = {}) {
     animeTitle: anime.title,
     poster: anime.poster,
     slug: anime.slug,
+    // Detail fields in hand: the Family-mode play gate in app.js
+    // decides from these without an extra fetch.
+    rating: anime.rating,
+    genres: anime.genres,
     epId: ep.id,
     epNumber: ep.number,
     epTitle: ep.title,

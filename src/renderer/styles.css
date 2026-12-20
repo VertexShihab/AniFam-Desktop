@@ -1726,7 +1726,7 @@ body.reduce-motion *::after {
 #suggest .recent { padding: 8px 12px; }
 .recent-ico { display: grid; place-items: center; color: var(--muted); flex: 0 0 auto; }
 
-/* Item 8 — backup card on the Settings page. The file input stays in the
+/* Item 8 — backup card in the Settings sheet. The file input stays in the
    DOM (a display:none input cannot open the picker reliably) but takes
    no space and no pointer. */
 .bk-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }

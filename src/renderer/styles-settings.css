@@ -1,9 +1,43 @@
-/* Settings page — ytm-rs's settings sheet structure (category column,
-   breadcrumb header, centred column of section cards) in AniFam's own
-   theme: dark takes the poster accent over near-black glass, light
-   keeps the Glass Pill surfaces. Loaded last; every rule is scoped to
-   .stg so no other page moves. Geometry follows ytm-rs ui/pages.rs:
-   nav 236, header 56, column max 760, rows min 58, toggle 44×26. */
+/* Settings sheet — ytm-rs's settings popup (settings_sheet in
+   ui/pages.rs) in AniFam's own theme: dark takes the poster accent
+   over near-black glass, light keeps the Glass Pill surfaces. The
+   sheet floats over the dimmed app; only its body pane scrolls.
+   Loaded last; every rule is scoped to .stg / .stg-overlay so no
+   other page moves. Geometry follows ytm-rs one size down (user
+   correction): sheet max 1020×760 centred with 32px sides / 20px
+   bottom, scrim shade 0.45, slide-up
+   14px + fade 0.16s, nav 236 glass 0.03, header 56, column max 760,
+   rows min 58, toggle 44×26. ytm-rs clears its 44px title bar;
+   AniFam's top bar is 56px and stays usable over the sheet, so the
+   overlay starts under it. */
+
+.stg-overlay {
+  position: fixed;
+  top: var(--topbar-h, 56px);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 0 32px 20px;
+}
+.stg-scrim {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  opacity: 0;
+  transition: opacity 160ms linear;
+}
+.stg-overlay.open .stg-scrim { opacity: 1; }
+
+/* The sidebar gear reads as the open section while the sheet is up,
+   the same pill the active nav item wears. */
+#settings-btn.stg-open {
+  background: rgba(255, 255, 255, 0.10);
+  color: var(--text);
+}
+[data-theme="light"] #settings-btn.stg-open { background: rgba(0, 0, 0, 0.10); }
 
 .stg {
   --stg-nav-fill: rgba(255, 255, 255, 0.03);
@@ -13,11 +47,42 @@
   --stg-selected: rgba(255, 255, 255, 0.09);
   --stg-search-fill: rgba(255, 255, 255, 0.07);
   --stg-toggle-off: rgba(255, 255, 255, 0.16);
-  display: flex;
-  height: 100%;
+  position: relative;
+  display: grid;
+  grid-template:
+    "nav head" 56px
+    "nav body" minmax(0, 1fr)
+    / 236px minmax(0, 1fr);
+  width: min(1020px, 100%);
+  height: min(760px, 100%);
   min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-lg);
+  /* Same material as the app around it (MovieBox efd67c3, user
+     2026-12-20: flat grey card read as a different theme): poster
+     tint wash over a translucent card, frosted like the sidebar/
+     home glass, so the sheet takes the current page's colour. */
+  background:
+    radial-gradient(120% 90% at 50% 0%,
+      color-mix(in srgb, rgb(var(--tint-rgb)) 26%, transparent), transparent 62%),
+    color-mix(in srgb, var(--card) 84%, transparent);
+  -webkit-backdrop-filter: blur(28px) saturate(1.35);
+  backdrop-filter: blur(28px) saturate(1.35);
+  box-shadow: var(--shadow-lg);
+  opacity: 0;
+  transform: translateY(14px);
+  transition: opacity 160ms linear, transform 160ms var(--ease);
 }
+.stg-overlay.open .stg-sheet { opacity: 1; transform: translateY(0); }
+.stg-sheet:focus { outline: none; }
 [data-theme="light"] .stg {
+  /* Glass Pill in light: tinted glass over the page, category
+     column a white wash over it, cards the near-white. */
+  background:
+    radial-gradient(120% 90% at 50% 0%,
+      color-mix(in srgb, rgb(var(--tint-rgb)) 14%, transparent), transparent 62%),
+    color-mix(in srgb, var(--bg-2) 88%, transparent);
   --stg-nav-fill: rgba(255, 255, 255, 0.28);
   --stg-card-fill: var(--card);
   --stg-card-line: var(--line);
@@ -30,14 +95,24 @@
 /* ------------------------- category column ------------------------- */
 
 .stg-nav {
-  width: 236px;
-  flex: none;
+  grid-area: nav;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   min-height: 0;
   padding: 14px 12px 10px;
-  background: var(--stg-nav-fill);
+  /* Sidebar material: glass fill over the tint, not a grey slab. */
+  background:
+    linear-gradient(180deg,
+      color-mix(in srgb, rgb(var(--tint-rgb)) 16%, transparent), transparent 220px),
+    var(--stg-nav-fill);
   border-right: 1px solid var(--line);
+}
+[data-theme="light"] .stg-nav {
+  background:
+    linear-gradient(180deg,
+      color-mix(in srgb, rgb(var(--tint-rgb)) 10%, transparent), transparent 220px),
+    var(--stg-nav-fill);
 }
 
 .stg-search {
@@ -95,6 +170,9 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* No visible scrollbar anywhere in the sheet; wheel/trackpad
+     scrolling still works (user correction). */
+  scrollbar-width: none;
   margin-top: 6px;
   padding-bottom: 10px;
 }
@@ -126,37 +204,52 @@
 .stg-nav-row.on { background: var(--stg-selected); color: var(--text); }
 .stg-nav-ico { display: grid; place-items: center; width: 20px; flex: none; }
 .stg-nav-row.on .stg-nav-ico { color: var(--accent); }
-.stg-nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stg-nav-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.stg-nav-chev { display: none; place-items: center; color: var(--faint); flex: none; }
 
 /* ------------------------------ main pane ------------------------------ */
 
-.stg-main {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-}
 .stg-head {
+  grid-area: head;
   display: flex;
   align-items: center;
   gap: 7px;
-  height: 56px;
-  flex: none;
-  padding: 0 24px;
+  min-width: 0;
+  padding: 0 14px 0 24px;
   border-bottom: 1px solid var(--line);
   font-size: 14.5px;
 }
+.stg-head-flex { flex: 1; }
+.stg-head-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.stg-head-btn:hover { background: var(--ov-1); color: var(--text); }
+.stg-back { margin-left: -8px; }
 .stg-crumb-root { color: var(--muted); }
 .stg-crumb-chev { display: grid; place-items: center; color: var(--faint); }
 .stg-crumb-page { font-weight: 600; color: var(--text); }
 
 .stg-body {
-  flex: 1;
+  grid-area: body;
+  min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scrollbar-width: none;
 }
+.stg-nav-scroll::-webkit-scrollbar,
+.stg-body::-webkit-scrollbar { display: none; }
 .stg-column {
   width: min(760px, calc(100% - 48px));
   margin: 0 auto;
@@ -271,9 +364,11 @@
 .stg-dd-menu {
   top: calc(100% + 6px);
   bottom: auto;
-  background: var(--raised);
+  background: color-mix(in srgb, var(--raised) 92%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(1.3);
+  backdrop-filter: blur(20px) saturate(1.3);
 }
-[data-theme="light"] .stg-dd-menu { background: var(--card); }
+[data-theme="light"] .stg-dd-menu { background: color-mix(in srgb, var(--card) 92%, transparent); }
 
 /* Segmented choice in the control column. */
 .stg-seg { width: 210px; border-radius: 10px; }
@@ -352,19 +447,77 @@
 /* Narrower windows: the category column gives room back before the
    rows have to squeeze their controls. */
 @media (max-width: 1120px) {
-  .stg-nav { width: 204px; }
+  .stg[data-mode="wide"] { grid-template-columns: 204px minmax(0, 1fr); }
   .stg-column { width: calc(100% - 32px); }
   .stg-seg { width: 186px; }
   .stg-dd-btn { min-width: 132px; }
 }
 
+/* Under 860px (ytm-rs's SETTINGS_NARROW) the sheet fills the width
+   under the top bar, bottom flush, top corners only, and the
+   categories become a page of their own: list first, then the picked
+   category with a back chevron. A search from the list keeps the
+   search box over its results. */
+@media (max-width: 859px) {
+  .stg-overlay { padding: 0; }
+  .stg {
+    width: 100%;
+    height: 100%;
+    border-right: 0;
+    border-bottom: 0;
+    border-left: 0;
+    border-radius: var(--r-lg) var(--r-lg) 0 0;
+    box-shadow: none;
+  }
+  .stg[data-mode="narrow-list"] {
+    grid-template: "head" 56px "nav" minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  .stg[data-mode="narrow-search"] {
+    grid-template: "head" 56px "nav" auto "body" minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  .stg[data-mode="narrow-page"] {
+    grid-template: "head" 56px "body" minmax(0, 1fr) / minmax(0, 1fr);
+  }
+  .stg[data-mode="narrow-list"] .stg-body,
+  .stg[data-mode="narrow-page"] .stg-nav,
+  .stg[data-mode="narrow-search"] .stg-nav-scroll { display: none; }
+  .stg-nav {
+    padding: 12px 16px 10px;
+    background: transparent;
+    border-right: 0;
+  }
+  .stg[data-mode="narrow-search"] .stg-nav { padding-bottom: 6px; }
+  .stg-nav-row { height: 40px; }
+  .stg-nav-chev { display: grid; }
+  .stg-head { padding: 0 10px 0 16px; }
+  .stg-crumb-root, .stg-crumb-chev { display: none; }
+  .stg[data-mode="narrow-list"] .stg-crumb-page,
+  .stg[data-mode="narrow-search"] .stg-crumb-page {
+    font-size: 19px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+  }
+  .stg[data-mode="narrow-page"] .stg-crumb-page {
+    font-size: 17px;
+    font-weight: 700;
+    letter-spacing: -0.2px;
+  }
+  .stg-column { width: calc(100% - 32px); }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .stg-nav-row, .stg-search-clear, .stg-sw .track, .stg-sw .track::after,
-  .stg-dd-btn, .stg-step-btn { transition: none; }
+  .stg-dd-btn, .stg-step-btn, .stg-head-btn,
+  .stg-scrim, .stg-sheet { transition: none; }
+  .stg-sheet { transform: none; }
 }
 body.reduce-motion .stg-nav-row,
 body.reduce-motion .stg-search-clear,
 body.reduce-motion .stg-sw .track,
 body.reduce-motion .stg-sw .track::after,
 body.reduce-motion .stg-dd-btn,
-body.reduce-motion .stg-step-btn { transition: none; }
+body.reduce-motion .stg-step-btn,
+body.reduce-motion .stg-head-btn,
+body.reduce-motion .stg-scrim,
+body.reduce-motion .stg-sheet { transition: none; }
+body.reduce-motion .stg-sheet { transform: none; }

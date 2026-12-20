@@ -2,7 +2,7 @@ import * as api from "./api.js";
 import * as auth from "./auth.js";
 import * as library from "./library.js";
 import { card, rankedRow, row } from "./cards.js";
-import { familyFilter, isBlockedGenre, isFamilyMode } from "./family.js";
+import { FAMILY_BLOCK_MESSAGE, familyFilter, familyPlayBlocked, isBlockedGenre, isFamilyMode } from "./family.js";
 import { continueView } from "./continue.js";
 import { downloadedSeries, findDownloaded, stepDownloadedQueue } from "./queue-logic.js";
 import {
@@ -52,10 +52,12 @@ let playerMod = null;
 let animeMod = null;
 let downloadsMod = null;
 let communityMod = null;
+let settingsMod = null;
 const loadPlayer = async () => (playerMod ??= await import("./player.js"));
 const loadAnime = async () => (animeMod ??= await import("./anime.js"));
 const loadDownloads = async () => (downloadsMod ??= await import("./downloads.js"));
 const loadCommunity = async () => (communityMod ??= await import("./community.js"));
+const loadSettings = async () => (settingsMod ??= await import("./settings.js"));
 const currentAnime = () => animeMod?.currentAnime() || null;
 
 const view = document.getElementById("view");
@@ -940,7 +942,20 @@ let crossVisited = new Set();
 
 async function openPlayerFor(ctx, { viaStep = false } = {}) {
   if (!viaStep) crossVisited = new Set();
+  const prevCtx = activeCtx;
   activeCtx = ctx;
+  // Family mode direct-play gate: every play path (detail page,
+  // Continue Watching, Downloads, next/prev and cross-series steps)
+  // funnels through here, so an adult title reached directly — not
+  // through a filtered catalogue — is stopped here too.
+  if (await familyPlayBlocked(ctx, api.getAnime)) {
+    if (activeCtx === ctx) activeCtx = prevCtx;
+    toast(FAMILY_BLOCK_MESSAGE);
+    return;
+  }
+  // A newer manual open may have taken over while the gate checked;
+  // the stale open must not paint over it.
+  if (activeCtx !== ctx) return;
   const p = await ensurePlayer();
   // A newer manual open may have taken over while the player module
   // loaded; the stale open must not paint over it.
@@ -1018,6 +1033,8 @@ function onlineStep(ctx, ep, track, cross = null) {
       animeTitle: ctx.animeTitle,
       poster: ctx.poster,
       slug: ctx.slug,
+      rating: ctx.rating,
+      genres: ctx.genres,
       epId: ep.id,
       epNumber: ep.number,
       epTitle: ep.title ?? null,
@@ -1255,7 +1272,7 @@ function stepEpisode(delta, opts = {}) {
 }
 
 /* Round 22 item 3: what ending an episode means. The auto_next setting
-   (signed-in, settings page) is finally consumed: explicitly off means
+   (signed-in, settings sheet) is finally consumed: explicitly off means
    stay on the ended frame; guest/unknown keeps the old behaviour of
    rolling on — through the 5-second countdown, naming what will play
    (round 37: including the next series at a series boundary, resolved
@@ -1890,11 +1907,64 @@ function route() {
   runRoute(nextNav());
 }
 
+/* Settings is a sheet over the app, not a page (settings.js): the
+   #/settings route opens it over whatever page is mounted and leaves
+   that page — DOM, scroll, tint, nav highlight — exactly as it was.
+   settingsReturnHash is where closing goes back to;
+   settingsBackdropHash is the page actually mounted behind the
+   sheet. They differ only on a cold start straight into #/settings,
+   where Home is mounted as the backdrop. Closing restores the hash
+   with the route suppressed, so the backdrop is not re-rendered —
+   unless a setting changed that the backdrop would show differently
+   (family mode, a backup import, a reset), which settings.js flags
+   as backdropDirty and which does re-route. */
+let settingsReturnHash = "#/";
+let settingsBackdropHash = null;
+let suppressHashRoute = null;
+
+async function openSettingsRoute(gen) {
+  closePopovers();
+  const mod = await loadSettings();
+  if (!isNavCurrent(gen)) return;
+  // No real page behind the sheet yet: a cold start into #/settings,
+  // or the gear clicked while the previous page was still its loading
+  // shell (that load's token is now stale, so it will never paint).
+  // Home becomes the backdrop and the return target.
+  const shellOnly =
+    !view.firstElementChild ||
+    !!view.querySelector(":scope > .loader, :scope > .page-shell");
+  const needsBackdrop = !settingsBackdropHash || shellOnly;
+  if (needsBackdrop) {
+    settingsReturnHash = "#/";
+    settingsBackdropHash = "#/";
+    document
+      .querySelectorAll("#nav a")
+      .forEach((a) => a.classList.toggle("active", a.dataset.nav === "#/"));
+  }
+  mod.openSettings();
+  if (needsBackdrop) {
+    // Home loads behind the dimmed sheet; closing before it lands
+    // still returns to it, because the suppressed hash restore does
+    // not bump the nav token this load is checked against.
+    homeView().catch((e) => {
+      if (isNavCurrent(gen)) fail(e, gen);
+    });
+  }
+}
+
 async function runRoute(gen) {
   const hash = location.hash || "#/";
   const [path, query] = hash.slice(2).split("?");
   const parts = path.split("/").filter(Boolean);
   const params = new URLSearchParams(query);
+
+  // Settings opens over the mounted page; every other route is a page
+  // the sheet can later return to, and closes the sheet on its way in
+  // (back/forward, a top-bar search, a nav click).
+  if (parts[0] === "settings") return openSettingsRoute(gen);
+  settingsMod?.closeSettings({ notify: false });
+  settingsReturnHash = hash;
+  settingsBackdropHash = hash;
 
   // The chat poller and download listeners belong to their views alone.
   if (parts[0] !== "community") communityMod?.stopCommunity();
@@ -1904,7 +1974,7 @@ async function runRoute(gen) {
   document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === hash));
   // Pages that are drilled into from a tab light that tab; ones reached from
   // anywhere light nothing.
-  const PAGES = { anime: null, search: null, list: null, browse: null, continue: "#/", history: "#/history", settings: null };
+  const PAGES = { anime: null, search: null, list: null, browse: null, continue: "#/", history: "#/history" };
   const activeNav = !parts.length ? "#/" : parts[0] in PAGES ? PAGES[parts[0]] : "#/" + parts[0];
   if (activeNav) {
     document.querySelectorAll("#nav a").forEach((a) => a.classList.toggle("active", a.dataset.nav === activeNav));
@@ -1923,7 +1993,7 @@ async function runRoute(gen) {
   // its own content (or an offline state with a retry button) when ready.
   clear(view);
   const SHELL_KINDS = { "": "home", genres: "genres", anime: "detail", continue: "rows",
-    history: "history", downloads: "downloads", profile: "profile", settings: "settings",
+    history: "history", downloads: "downloads", profile: "profile",
     community: "community", mylist: "mylist" };
   const shell = pageLoading(ROUTE_TITLES[parts[0]] ?? "Home", SHELL_KINDS[parts[0] ?? ""] || "grid");
   // The shell is a loading state, not the page: the page-enter engine
@@ -1949,11 +2019,6 @@ async function runRoute(gen) {
     if (parts[0] === "profile") {
       const mod = await import("./profile.js");
       if (isNavCurrent(gen)) return await mod.profileView(view);
-      return;
-    }
-    if (parts[0] === "settings") {
-      const mod = await import("./settings.js");
-      if (isNavCurrent(gen)) return await mod.settingsView(view);
       return;
     }
     if (parts[0] === "mylist") return await myListView();
@@ -1989,10 +2054,38 @@ async function runRoute(gen) {
 }
 
 window.addEventListener("hashchange", () => {
+  // Closing the settings sheet restores the backdrop's hash; the
+  // backdrop never unmounted, so that one change must not re-route
+  // (or reset its scroll).
+  if (suppressHashRoute !== null && location.hash === suppressHashRoute) {
+    suppressHashRoute = null;
+    return;
+  }
+  suppressHashRoute = null;
+  // Opening the settings sheet is not a page change: the backdrop
+  // keeps its scroll (and lifted top bar) under the sheet.
+  if (location.hash === "#/settings") {
+    route();
+    return;
+  }
   view.scrollTop = 0;
   topbar.classList.remove("lifted");
   offlineRetryCount = 0;
   route();
+});
+
+// The sheet announces its close (scrim, X, Esc); the router puts the
+// hash back to the page behind it. A backdropDirty close re-routes
+// that page instead, so e.g. a family-mode change shows at once.
+window.addEventListener("anifam:settings-closed", (e) => {
+  if (location.hash !== "#/settings") return;
+  const target = settingsReturnHash || "#/";
+  if (e.detail?.backdropDirty) {
+    location.hash = target;
+    return;
+  }
+  suppressHashRoute = target;
+  location.hash = target;
 });
 
 // Clicking the nav item for the page you are already on must still re-route:
@@ -2294,7 +2387,7 @@ document.getElementById("nav-reload")?.addEventListener("click", () => route());
 // step onto Auto looked like nothing happened whenever Auto resolved to the
 // theme already on screen (Dark -> Auto on a dark system, Auto -> Light on
 // a light one), so one click in three appeared dead. Auto still exists, but
-// only on the Settings page, in the Appearance section.
+// only in the Settings sheet, in the Appearance section.
 const themeBtn = document.getElementById("theme-btn");
 function paintThemeBtn() {
   const resolved = resolvedTheme();
@@ -2353,16 +2446,17 @@ sidebarToggle?.addEventListener("click", () => {
   paintSidebarToggle();
 });
 
-// The sidebar gear opens the Settings page now, not the old popover: every
-// setting lives on #/settings, in one place.
+// The sidebar gear opens the Settings sheet over the current page:
+// every setting lives on #/settings, in one place, and closing the
+// sheet returns to the page behind it.
 const settingsBtn = document.getElementById("settings-btn");
 settingsBtn?.addEventListener("click", () => {
   if (location.hash === "#/settings") route();
   else location.hash = "#/settings";
 });
 
-// Reduce motion is read from storage on startup; the switch itself lives on
-// the Settings page (motion.md: motion is optional, never the only signal).
+// Reduce motion is read from storage on startup; the switch itself lives in
+// the Settings sheet (motion.md: motion is optional, never the only signal).
 try {
   if (localStorage.getItem("anifam.reduce-motion") === "1") document.body.classList.add("reduce-motion");
 } catch { /* ignore */ }

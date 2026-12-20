@@ -1,20 +1,38 @@
-// Settings — its own page (#/settings), reached from the sidebar gear.
+// Settings — a popup sheet over the app (#/settings), reached from
+// the sidebar gear, the way ytm-rs does it (settings_sheet in
+// ui/pages.rs, ~/workspace/ytm-rs-local). The page behind stays
+// mounted and dimmed under a 0.45 scrim; a scrim click, the header
+// X or Esc closes the sheet and returns to that page as it was.
+// app.js owns the route and the backdrop; this module owns the sheet
+// and announces the close ("anifam:settings-closed") so the router
+// can restore the hash it came from.
 //
-// Structure follows ytm-rs's settings sheet (ui/pages.rs in
-// ~/workspace/ytm-rs-local), adapted from a sheet over the app to a
-// page in AniFam's shell:
-//   - a 236px category column on the left: search box on top, then
-//     categories under group headings (Watching / Look / App, after
-//     ytm-rs's Listening / Look / Accounts / App), 32px rows, the
-//     selected row's icon in the accent;
-//   - a 56px header over the right pane: "Settings › Category";
+// Geometry follows ytm-rs, one size down at the user's word: sheet
+// centred, max 1020×760 (ytm-rs: 1180×860), 32px side margins and
+// 20px at the bottom, sliding up 14px while fading in
+// over 0.16s. ytm-rs clears its 44px title bar; AniFam's top bar is
+// 56px (--topbar-h) and stays usable over the sheet — window
+// controls, drag, search — so the sheet's room starts under it.
+// Inside:
+//   - a 236px category column on the left (glass 0.03 + hairline):
+//     search box on top, then categories under group headings
+//     (Watching / Look / App, after ytm-rs's Listening / Look /
+//     Accounts / App), 32px rows, the selected row's icon in the
+//     accent;
+//   - a 56px header over the right pane: "Settings › Category" and
+//     the close X at the right;
 //   - one centred column (max 760px) of sections: a bold 17px heading
 //     above a card of rows, rows split by hairlines, title and
-//     description on the left, the control on the right;
+//     description on the left, the control on the right. Only this
+//     pane scrolls; the page behind never moves.
 //   - search filters rows across every category at once, the way
 //     ytm-rs does: every word must appear in the row, its section or
 //     its category, and the section heading then names the category
 //     on its right.
+//   - under 860px wide the sheet fills the width under the top bar
+//     and the categories become a page of their own, as in ytm-rs:
+//     search + category list first, picking one opens its page with
+//     a back chevron in the header.
 // Colours, type and motion stay AniFam's: the poster accent in dark,
 // the Glass Pill surfaces in light, Inter throughout, no emoji.
 
@@ -38,9 +56,27 @@ import { FAMILY_MODE_KEY, isFamilyMode } from "./family.js";
 // save, the auth refresh landing) so neither resets their place.
 let activeTab = "playback";
 let query = "";
-// Set while the settings page is on screen, so a failed save can
-// repaint the page behind it without a navigation.
+// Set while the sheet is open, so a failed save can repaint it in
+// place without a navigation.
 let repaint = null;
+// The sheet's overlay root while it is on screen (null when closed),
+// and whether its close animation is already running.
+let overlay = null;
+let closing = false;
+let closeTimer = 0;
+// Narrow windows (<860px, ytm-rs's SETTINGS_NARROW): the categories
+// are a page of their own and this says whether one is open. A fresh
+// open in a narrow window starts back at the list.
+let narrowPage = false;
+const narrowMq = window.matchMedia("(max-width: 859px)");
+// A setting changed that the page behind the sheet would show
+// differently (family mode, episode order, a backup import, a full
+// reset). The router re-renders the backdrop on close only then;
+// everything else applies live or on the next play, so closing
+// normally returns to the backdrop exactly as it was left.
+let backdropDirty = false;
+// Focus goes back where it was (usually the sidebar gear) on close.
+let returnFocus = null;
 // Account patches sent but not yet answered. The body rebuilds on
 // every search keystroke and tab switch, so a toggle flipped a moment
 // ago must still read as flipped before the server replies.
@@ -149,7 +185,7 @@ function dropdown(options, current, onPick, label) {
   }
 
   const outside = (e) => { if (!wrap.contains(e.target)) close(); };
-  const onKey = (e) => { if (e.key === "Escape" && !menu.hidden) { close(); btn.focus(); } };
+  const onKey = (e) => { if (e.key === "Escape" && !menu.hidden) { e.stopPropagation(); close(); btn.focus(); } };
   document.addEventListener("pointerdown", outside, true);
   document.addEventListener("keydown", onKey, true);
   // The body is rebuilt on tab switches and search keystrokes, so a
@@ -465,9 +501,9 @@ function contentSections() {
       rows: [
         toggleRow(
           "Family mode",
-          "On by default. Hides hentai and erotica titles; action and other 18+ titles stay.",
+          "On by default. Hides hentai and erotica titles and blocks their direct play; action and other 18+ titles stay.",
           isFamilyMode(),
-          (on) => setLocal(FAMILY_MODE_KEY, on ? "1" : "0"),
+          (on) => { setLocal(FAMILY_MODE_KEY, on ? "1" : "0"); backdropDirty = true; },
           { search: "family mode kids children safe filter content" }
         ),
       ],
@@ -660,6 +696,7 @@ function resetRow() {
     document.documentElement.classList.remove("sidebar-collapsed");
     theme.setTheme("auto");
     setAccentMode("poster");
+    backdropDirty = true;
     toast("Settings reset");
     repaint?.();
   };
@@ -709,7 +746,7 @@ function generalSections() {
           segmented(
             [["asc", "First first"], ["desc", "Latest first"]],
             episodeOrder,
-            (v) => setLocal("anifam.ep-sort", v),
+            (v) => { setLocal("anifam.ep-sort", v); backdropDirty = true; },
             "Episode order"
           ),
           { search: "episode order sort latest first newest oldest list" }
@@ -799,6 +836,7 @@ function dataSections() {
         `${r.addedProgress} progress ${r.addedProgress === 1 ? "entry" : "entries"}` +
         (skipped ? ` — ${skipped} already here, left untouched.` : ".")
       );
+      backdropDirty = true;
       toast("Backup imported");
     } catch (e) {
       toast(e?.message || "Could not read that backup file");
@@ -1118,173 +1156,364 @@ function renderBody(body, user, signedIn) {
   paintAppVersion();
 }
 
-/* ---------------------------------- view ---------------------------------- */
+/* --------------------------------- sheet ---------------------------------- */
 
-export async function settingsView(view) {
-  clear(view);
-  const signedIn = auth.isSignedIn();
+// The current sheet's chrome painter, so a window resize across the
+// narrow breakpoint can re-lay the sheet out without rebuilding it.
+let paintChromeFn = null;
 
-  function render(user) {
-    clear(view);
-    repaint = () => {
-      if (location.hash.startsWith("#/settings")) settingsView(view);
-    };
+function renderSheet(user, signedIn) {
+  const body = el("div", { class: "stg-body" });
+  const crumbPage = el("span", { class: "stg-crumb-page" });
+  const navRows = new Map();
 
-    const body = el("div", { class: "stg-body" });
-    const crumbPage = el("span", { class: "stg-crumb-page" });
-    const navRows = new Map();
-
-    const paintChrome = () => {
-      const searching = query.trim().length > 0;
-      crumbPage.textContent = searching ? "Search results" : TAB_LABEL[activeTab];
-      for (const [id, node] of navRows) {
-        const on = !searching && id === activeTab;
-        node.classList.toggle("on", on);
-        node.setAttribute("aria-current", on ? "true" : "false");
-      }
-    };
-    const paintBody = () => {
+  const backBtn = el("button", {
+    class: "stg-head-btn stg-back",
+    type: "button",
+    title: "Back",
+    "aria-label": "Back to settings categories",
+    html: icon("chevronLeft", 18),
+    onclick: () => {
+      narrowPage = false;
       paintChrome();
-      renderBody(body, user, signedIn);
-      body.scrollTop = 0;
-    };
+    },
+  });
+  const closeBtn = el("button", {
+    class: "stg-head-btn stg-close",
+    type: "button",
+    title: "Close",
+    "aria-label": "Close settings",
+    html: icon("close", 16),
+    onclick: () => closeSettings(),
+  });
+  const head = el(
+    "div",
+    { class: "stg-head" },
+    backBtn,
+    el("span", { class: "stg-crumb-root" }, "Settings"),
+    el("span", { class: "stg-crumb-chev", html: icon("chevronRight", 14) }),
+    crumbPage,
+    el("span", { class: "stg-head-flex", "aria-hidden": "true" }),
+    closeBtn
+  );
 
-    // Search box, after ytm-rs: magnifier, clear button once there is
-    // text, a "/" hint while empty and unfocused, Esc clears.
-    const searchInput = el("input", {
-      class: "stg-search-input",
-      type: "search",
-      placeholder: "Search settings",
-      "aria-label": "Search settings",
-      autocomplete: "off",
-      spellcheck: "false",
-    });
-    searchInput.value = query;
-    const clearBtn = el(
-      "button",
-      {
-        class: "stg-search-clear",
-        type: "button",
-        "aria-label": "Clear search",
-        html: icon("close", 13),
-        onclick: () => {
-          query = "";
-          searchInput.value = "";
-          paintSearchBox();
-          paintBody();
-          searchInput.focus();
-        },
-      }
-    );
-    const slashHint = el("span", { class: "stg-search-key", "aria-hidden": "true" }, "/");
-    const searchBox = el(
-      "div",
-      { class: "stg-search" },
-      el("span", { class: "stg-search-ico", html: icon("search", 14) }),
-      searchInput,
-      slashHint,
-      clearBtn
-    );
-    function paintSearchBox() {
-      const has = searchInput.value.length > 0;
-      clearBtn.hidden = !has;
-      slashHint.hidden = has || document.activeElement === searchInput;
+  const sheet = el(
+    "section",
+    {
+      class: "stg stg-sheet",
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-label": "Settings",
+      tabindex: "-1",
+    },
+    head,
+    body
+  );
+
+  function paintChrome() {
+    const searching = query.trim().length > 0;
+    const narrow = narrowMq.matches;
+    // ytm-rs's narrow header: the list (and a search from it) is
+    // titled "Settings"; an open category page carries its own name
+    // and the back chevron. Wide always shows the breadcrumb.
+    sheet.dataset.mode = !narrow
+      ? "wide"
+      : searching
+        ? "narrow-search"
+        : narrowPage
+          ? "narrow-page"
+          : "narrow-list";
+    crumbPage.textContent =
+      narrow && !narrowPage ? "Settings" : searching ? "Search results" : TAB_LABEL[activeTab];
+    backBtn.hidden = !(narrow && narrowPage && !searching);
+    for (const [id, node] of navRows) {
+      const on = !searching && id === activeTab;
+      node.classList.toggle("on", on);
+      node.setAttribute("aria-current", on ? "true" : "false");
     }
-    searchInput.addEventListener("input", () => {
-      query = searchInput.value;
-      paintSearchBox();
-      paintChrome();
-      renderBody(body, user, signedIn);
-    });
-    searchInput.addEventListener("focus", paintSearchBox);
-    searchInput.addEventListener("blur", paintSearchBox);
-    searchInput.addEventListener("keydown", (e) => {
-      if (e.key === "Escape" && searchInput.value) {
-        e.stopPropagation();
+  }
+  paintChromeFn = paintChrome;
+  const paintBody = () => {
+    paintChrome();
+    renderBody(body, user, signedIn);
+    body.scrollTop = 0;
+  };
+
+  // Search box, after ytm-rs: magnifier, clear button once there is
+  // text, a "/" hint while empty and unfocused, Esc clears (and only
+  // clears — the sheet's own Esc closes, one layer at a time).
+  const searchInput = el("input", {
+    class: "stg-search-input",
+    type: "search",
+    placeholder: "Search settings",
+    "aria-label": "Search settings",
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+  searchInput.value = query;
+  const clearBtn = el(
+    "button",
+    {
+      class: "stg-search-clear",
+      type: "button",
+      "aria-label": "Clear search",
+      html: icon("close", 13),
+      onclick: () => {
         query = "";
         searchInput.value = "";
         paintSearchBox();
         paintBody();
-      }
-    });
-    // "/" goes to the search box, as on the web — unless the user is
-    // already typing somewhere.
-    const onSlash = (e) => {
-      if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
-      const t = e.target;
-      if (t instanceof HTMLElement && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
-      e.preventDefault();
-      searchInput.focus();
-    };
-    document.addEventListener("keydown", onSlash);
-    const observer = new MutationObserver(() => {
-      if (!searchBox.isConnected) {
-        document.removeEventListener("keydown", onSlash);
-        observer.disconnect();
-      }
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-
-    const nav = el("nav", { class: "stg-nav", "aria-label": "Settings categories" }, searchBox);
-    const navScroll = el("div", { class: "stg-nav-scroll" });
-    for (const [group, tabs] of GROUPS) {
-      navScroll.append(el("div", { class: "stg-nav-group" }, group));
-      for (const [id, label, ico] of tabs) {
-        const node = el(
-          "button",
-          {
-            class: "stg-nav-row",
-            type: "button",
-            onclick: () => {
-              activeTab = id;
-              if (query) {
-                query = "";
-                searchInput.value = "";
-                paintSearchBox();
-              }
-              paintBody();
-            },
-          },
-          el("span", { class: "stg-nav-ico", html: icon(ico, 16) }),
-          el("span", { class: "stg-nav-label" }, label)
-        );
-        navRows.set(id, node);
-        navScroll.append(node);
-      }
+        searchInput.focus();
+      },
     }
-    nav.append(navScroll);
-
-    const main = el(
-      "div",
-      { class: "stg-main" },
-      el(
-        "div",
-        { class: "stg-head" },
-        el("span", { class: "stg-crumb-root" }, "Settings"),
-        el("span", { class: "stg-crumb-chev", html: icon("chevronRight", 14) }),
-        crumbPage
-      ),
-      body
-    );
-
-    view.append(el("div", { class: "stg" }, nav, main));
+  );
+  const slashHint = el("span", { class: "stg-search-key", "aria-hidden": "true" }, "/");
+  const searchBox = el(
+    "div",
+    { class: "stg-search" },
+    el("span", { class: "stg-search-ico", html: icon("search", 14) }),
+    searchInput,
+    slashHint,
+    clearBtn
+  );
+  function paintSearchBox() {
+    const has = searchInput.value.length > 0;
+    clearBtn.hidden = !has;
+    slashHint.hidden = has || document.activeElement === searchInput;
+  }
+  searchInput.addEventListener("input", () => {
+    query = searchInput.value;
     paintSearchBox();
     paintChrome();
     renderBody(body, user, signedIn);
+  });
+  searchInput.addEventListener("focus", paintSearchBox);
+  searchInput.addEventListener("blur", paintSearchBox);
+  searchInput.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && searchInput.value) {
+      e.stopPropagation();
+      query = "";
+      searchInput.value = "";
+      paintSearchBox();
+      paintBody();
+    }
+  });
+  // "/" goes to the search box, as on the web — unless the user is
+  // already typing somewhere. In a narrow category page the search
+  // box is not on screen, so the key stays a plain character there.
+  const onSlash = (e) => {
+    if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (!searchBox.offsetParent) return;
+    const t = e.target;
+    if (t instanceof HTMLElement && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+    e.preventDefault();
+    searchInput.focus();
+  };
+  document.addEventListener("keydown", onSlash);
+  const observer = new MutationObserver(() => {
+    if (!searchBox.isConnected) {
+      document.removeEventListener("keydown", onSlash);
+      observer.disconnect();
+    }
+  });
+  observer.observe(document.body, { childList: true, subtree: true });
+
+  const nav = el("nav", { class: "stg-nav", "aria-label": "Settings categories" }, searchBox);
+  const navScroll = el("div", { class: "stg-nav-scroll" });
+  for (const [group, tabs] of GROUPS) {
+    navScroll.append(el("div", { class: "stg-nav-group" }, group));
+    for (const [id, label, ico] of tabs) {
+      const node = el(
+        "button",
+        {
+          class: "stg-nav-row",
+          type: "button",
+          onclick: () => {
+            activeTab = id;
+            if (query) {
+              query = "";
+              searchInput.value = "";
+              paintSearchBox();
+            }
+            // Picking a category in a narrow window opens its page.
+            narrowPage = true;
+            paintBody();
+          },
+        },
+        el("span", { class: "stg-nav-ico", html: icon(ico, 16) }),
+        el("span", { class: "stg-nav-label" }, label),
+        el("span", { class: "stg-nav-chev", "aria-hidden": "true", html: icon("chevronRight", 14) })
+      );
+      navRows.set(id, node);
+      navScroll.append(node);
+    }
+  }
+  nav.append(navScroll);
+  sheet.prepend(nav);
+
+  paintSearchBox();
+  paintChrome();
+  renderBody(body, user, signedIn);
+  return sheet;
+}
+
+function paintGear(on) {
+  const btn = document.getElementById("settings-btn");
+  if (!btn) return;
+  btn.classList.toggle("stg-open", on);
+  btn.setAttribute("aria-expanded", on ? "true" : "false");
+}
+
+// Esc closes the sheet — one layer at a time: a dropdown menu, the
+// search text, the sign-in modal and the player each take Esc first
+// (their handlers run before this one or stop it outright). Tab
+// cycles inside the sheet while focus is in it; the top bar stays
+// reachable by pointer, as ytm-rs's title bar does.
+function onSheetKey(e) {
+  if (!overlay || closing) return;
+  if (e.key === "Escape") {
+    const modal = document.getElementById("modal-root");
+    if (modal && !modal.hidden) return;
+    const player = document.getElementById("player-root");
+    if (player && !player.hidden) return;
+    e.preventDefault();
+    closeSettings();
+    return;
+  }
+  if (e.key !== "Tab") return;
+  const sheet = overlay.querySelector(".stg-sheet");
+  if (!sheet || !sheet.contains(document.activeElement)) return;
+  const focusable = [
+    ...sheet.querySelectorAll(
+      'button:not([disabled]), input:not([disabled]):not([type="hidden"]):not([type="file"]), [href], select:not([disabled]), textarea:not([disabled])'
+    ),
+  ].filter((n) => n.getClientRects().length > 0);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (e.shiftKey && (document.activeElement === first || document.activeElement === sheet)) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
+const onNarrowChange = () => paintChromeFn?.();
+
+function teardownSheet() {
+  clearTimeout(closeTimer);
+  overlay?.remove();
+  overlay = null;
+  closing = false;
+  repaint = null;
+  paintChromeFn = null;
+  backdropDirty = false;
+  document.removeEventListener("keydown", onSheetKey);
+  narrowMq.removeEventListener("change", onNarrowChange);
+  document.body.classList.remove("settings-open");
+  paintGear(false);
+  if (returnFocus?.isConnected) returnFocus.focus({ preventScroll: true });
+  returnFocus = null;
+}
+
+export function isSettingsOpen() {
+  return !!overlay && !closing;
+}
+
+export function closeSettings({ notify = true } = {}) {
+  if (!overlay || closing) return;
+  closing = true;
+  const dirty = backdropDirty;
+  overlay.classList.remove("open");
+  overlay.classList.add("closing");
+  paintGear(false);
+  // The router restores the backdrop's hash at once, while the sheet
+  // is still fading over it; the backdrop itself never left.
+  if (notify) {
+    window.dispatchEvent(
+      new CustomEvent("anifam:settings-closed", { detail: { backdropDirty: dirty } })
+    );
+  }
+  const reduce =
+    document.body.classList.contains("reduce-motion") ||
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  closeTimer = setTimeout(teardownSheet, reduce ? 0 : 170);
+}
+
+export async function openSettings() {
+  if (overlay && !closing) return;
+  if (overlay && closing) {
+    // Reopened mid-fade (gear clicked again): keep the sheet as it
+    // stands instead of rebuilding it under the pointer.
+    clearTimeout(closeTimer);
+    closing = false;
+    backdropDirty = false;
+    overlay.classList.remove("closing");
+    overlay.classList.add("open");
+    document.body.classList.add("settings-open");
+    paintGear(true);
+    overlay.querySelector(".stg-sheet")?.focus({ preventScroll: true });
+    return;
   }
 
-  if (!signedIn) return render(null);
+  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  backdropDirty = false;
+  narrowPage = false;
+  const signedIn = auth.isSignedIn();
 
-  // The account in storage is enough to draw the whole page, so it
+  // The account in storage is enough to draw the whole sheet, so it
   // draws at once. Blocking the first paint on the refresh is what
   // left the profile screen on a spinner for as long as a quiet
   // mirror took to time out.
-  const shown = JSON.stringify(auth.getUser() || null);
-  render(auth.getUser());
+  let sheet = renderSheet(auth.getUser(), signedIn);
+  const scrim = el("div", { class: "stg-scrim", "aria-hidden": "true" });
+  scrim.addEventListener("click", () => closeSettings());
+  overlay = el("div", { class: "stg-overlay" }, scrim, sheet);
+  document.body.append(overlay);
+  document.body.classList.add("settings-open");
+  paintGear(true);
+  document.addEventListener("keydown", onSheetKey);
+  narrowMq.addEventListener("change", onNarrowChange);
 
+  repaint = () => {
+    if (!overlay || closing) return;
+    // A repaint (auth refresh landing, a failed save, a reset)
+    // rebuilds the sheet in place; the open animation does not
+    // replay and a half-typed search keeps its focus and caret.
+    const wasSearch = document.activeElement?.classList?.contains("stg-search-input");
+    const caret = wasSearch ? document.activeElement.selectionStart : null;
+    const next = renderSheet(auth.getUser(), auth.isSignedIn());
+    sheet.replaceWith(next);
+    sheet = next;
+    if (wasSearch) {
+      const input = sheet.querySelector(".stg-search-input");
+      input?.focus({ preventScroll: true });
+      if (input && caret != null) input.setSelectionRange(caret, caret);
+    }
+  };
+
+  // Slide up 14px while fading in, 0.16s, as ytm-rs animates it.
+  // The timeout is a floor under the animation: if rAF is throttled
+  // (minimised window, busy first paint) the sheet must still appear
+  // rather than sit invisible over a blocking scrim.
+  const show = () => overlay?.classList.add("open");
+  requestAnimationFrame(() => requestAnimationFrame(show));
+  setTimeout(show, 60);
+  sheet.focus({ preventScroll: true });
+
+  if (!signedIn) return;
+  const shown = JSON.stringify(auth.getUser() || null);
   await auth.refresh();
-  // The round trip can outlive the visit; do not paint over whatever
-  // the user navigated to in the meantime.
-  if (!location.hash.startsWith("#/settings")) return;
-  if (JSON.stringify(auth.getUser() || null) !== shown) render(auth.getUser());
+  // The round trip can outlive the visit; do not repaint a sheet the
+  // user already closed, or one another route has replaced.
+  if (!overlay || closing || !location.hash.startsWith("#/settings")) return;
+  if (JSON.stringify(auth.getUser() || null) !== shown) repaint?.();
+}
+
+// Kept for the old page-route call shape; the sheet ignores the view
+// it used to render into — the backdrop stays mounted behind it.
+export async function settingsView() {
+  return openSettings();
 }
