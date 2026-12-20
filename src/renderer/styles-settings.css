@@ -521,3 +521,48 @@ body.reduce-motion .stg-head-btn,
 body.reduce-motion .stg-scrim,
 body.reduce-motion .stg-sheet { transition: none; }
 body.reduce-motion .stg-sheet { transform: none; }
+
+/* Round 67 settings scroll smoothness (no design change at rest):
+   the sheet is a 1020×760 backdrop-filter: blur(28px) surface and
+   its body scrolls inside it, so every scroll frame repainted the
+   frosted sheet, the translucent cards over it and the hover
+   transitions of rows passing under a still pointer — while the
+   page's own body.is-scrolling relief never fired, because #view
+   is not the scroller here. Fixes, resting look untouched:
+   - the scrolling column gets its own composited layer, so a
+     scroll frame is a layer move, not a repaint of every row;
+   - sections/rows contain layout+style (no paint containment:
+     dropdown menus must still overflow their card);
+   - while .stg-scrolling (settings.js, drops 140ms after the
+     last scroll event) the sheet's backdrop blur turns off and
+     its fill goes near-opaque to compensate, hover transitions
+     stop and the moving column takes no pointer events, so rows
+     sliding under the cursor stop repainting. Measured r67:
+     blur(10px) during scroll still cost 3x the frame time of
+     blur-off in software rendering; the resting blur(28px)
+     returns 140ms after scrolling stops. */
+.stg-column { will-change: transform; }
+.stg-section, .stg-row { contain: layout style; }
+.stg.stg-scrolling {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background:
+    radial-gradient(120% 90% at 50% 0%,
+      color-mix(in srgb, rgb(var(--tint-rgb)) 26%, transparent), transparent 62%),
+    color-mix(in srgb, var(--card) 94%, transparent);
+}
+[data-theme="light"] .stg.stg-scrolling {
+  background:
+    radial-gradient(120% 90% at 50% 0%,
+      color-mix(in srgb, rgb(var(--tint-rgb)) 14%, transparent), transparent 62%),
+    color-mix(in srgb, var(--bg-2) 95%, transparent);
+}
+.stg.stg-scrolling .stg-column,
+.stg.stg-scrolling .stg-nav-scroll > * { pointer-events: none; }
+.stg.stg-scrolling .stg-nav-row,
+.stg.stg-scrolling .stg-search-clear,
+.stg.stg-scrolling .stg-sw .track,
+.stg.stg-scrolling .stg-sw .track::after,
+.stg.stg-scrolling .stg-dd-btn,
+.stg.stg-scrolling .stg-step-btn,
+.stg.stg-scrolling .stg-head-btn { transition: none; }

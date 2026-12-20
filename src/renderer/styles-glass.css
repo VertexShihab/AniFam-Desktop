@@ -1130,3 +1130,22 @@ html[data-theme="light"] body.is-scrolling #topbar {
   -webkit-backdrop-filter: blur(12px) saturate(1.4);
   backdrop-filter: blur(12px) saturate(1.4);
 }
+
+/* Round 67: the blurred backdrop drift also pauses while the
+   settings sheet is open. The sheet's own backdrop-filter sits
+   over that animated layer, so the drift forced the frosted
+   sheet to repaint every frame even before scrolling started.
+   The sheet covers the drift behind a 0.45 scrim, so pausing it
+   is invisible; it resumes on close (body.settings-open drops
+   in settings.js teardown). Same pattern as the player rule. */
+body.settings-open #bg-art .bg-layer { animation-play-state: paused; }
+/* ...and its will-change promotion drops while the sheet is up:
+   measured in the r67 harness, will-change: transform/opacity on
+   the full-screen blur(90px) layer forced that layer to
+   re-rasterise under the sheet's backdrop-filter on every scroll
+   frame (median frame 133ms -> 50ms in VM software rendering
+   from this one change). Paused + unpromoted, the layer is a
+   static cached bitmap; the promotion returns on close, before
+   the drift resumes. A poster crossfade behind the open sheet
+   still transitions, just without the pre-promotion. */
+body.settings-open #bg-art .bg-layer { will-change: auto; }

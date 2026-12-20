@@ -1210,6 +1210,23 @@ function renderSheet(user, signedIn) {
     body
   );
 
+  // Round 67 scroll smoothness: while the sheet's own panes move,
+  // .stg-scrolling (styles-settings.css) lightens the sheet's
+  // backdrop blur, drops hover transitions and pointer-events on
+  // the moving column — the same resting-design-unchanged pattern
+  // body.is-scrolling uses for #view, which never fired here
+  // because the sheet scrolls its own body, not the page. The
+  // class drops 140ms after the last scroll event.
+  let stgScrollTimer = 0;
+  const onStgScroll = () => {
+    if (!sheet.classList.contains("stg-scrolling")) {
+      sheet.classList.add("stg-scrolling");
+    }
+    clearTimeout(stgScrollTimer);
+    stgScrollTimer = setTimeout(() => sheet.classList.remove("stg-scrolling"), 140);
+  };
+  body.addEventListener("scroll", onStgScroll, { passive: true });
+
   function paintChrome() {
     const searching = query.trim().length > 0;
     const narrow = narrowMq.matches;
@@ -1349,6 +1366,7 @@ function renderSheet(user, signedIn) {
     }
   }
   nav.append(navScroll);
+  navScroll.addEventListener("scroll", onStgScroll, { passive: true });
   sheet.prepend(nav);
 
   paintSearchBox();
