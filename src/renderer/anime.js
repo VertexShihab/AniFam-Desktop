@@ -446,18 +446,10 @@ export function episodesSection(anime, opts = {}) {
   const play = opts.onPlay || ((e) => playEpisode(e));
   const wrap = el("section", { class: "an-section" });
   let query = "";
-  // Watch page defaults newest-first (the playing episode sits at the
-  // top of its range); an explicit saved order still wins everywhere.
-  let sortDesc = !!opts.sortDescDefault;
-  try {
-    const saved = localStorage.getItem(SORT_KEY);
-    if (saved) sortDesc = saved === "desc";
-  } catch {
-    /* storage unavailable: oldest first */
-  }
-
   // Last chosen range, remembered per anime; falls back to 1-99 when the
-  // saved range no longer exists (episode list changed).
+  // saved range no longer exists (episode list changed). On the watch
+  // page the range containing the playing episode wins, so Continue
+  // Watching lands on the right range.
   const ranges = episodeRanges(episodes);
   const saved = Number(localStorage.getItem(RANGE_KEY(anime.id)) || 0);
   const currentEp = episodes.find((e) => String(e.id) === String(currentEpId));
@@ -467,6 +459,23 @@ export function episodesSection(anime, opts = {}) {
       : null) ||
     ranges.find((r) => r.start === saved) ||
     ranges[0];
+
+  // Watch page order puts the playing episode near the top of its
+  // range: newest-first when it sits in the range's upper half (the
+  // One Piece 1180 case), oldest-first in the lower half (Continue
+  // Watching episode 5 of 1-99 must not bury Now Playing under 94
+  // rows). An explicit saved order still wins everywhere.
+  let sortDesc = !!opts.sortDescDefault;
+  if (opts.sortDescDefault && currentEp && range) {
+    const span = Math.max(1, range.end - range.start);
+    sortDesc = (currentEp.number - range.start) / span >= 0.5;
+  }
+  try {
+    const savedSort = localStorage.getItem(SORT_KEY);
+    if (savedSort) sortDesc = savedSort === "desc";
+  } catch {
+    /* storage unavailable: keep the default above */
+  }
 
   const search = el("input", {
     class: "an-search",
@@ -656,20 +665,34 @@ export function episodesSection(anime, opts = {}) {
   paintRangeRail();
   paint();
   // Watch page: stepping to another episode moves the Now Playing
-  // card without rebuilding the section (search/sort/range state
-  // stays). If the new episode sits in another range and no search
-  // is narrowing the list, the range follows it.
+  // card without rebuilding the section (sort state stays). The
+  // panel must always show the playing episode — Continue Watching
+  // opens here, and Next/Previous or a change below has to stay
+  // visible and changeable. So when the new episode falls outside
+  // the current range, the range follows it; when an episode search
+  // is narrowing the list and hides it, the search clears instead
+  // of leaving no Now Playing card at all.
   wrap._setCurrentEpisode = (epId, epNumber) => {
     currentEpId = epId;
     const ep = episodes.find((e) => String(e.id) === String(epId)) ||
       episodes.find((e) => Number(e.number) === Number(epNumber));
-    if (ep && !query && range && (ep.number < range.start || ep.number > range.end)) {
-      const r = ranges.find((x) => ep.number >= x.start && ep.number <= x.end);
-      if (r) {
-        range = r;
-        rangeLabel.textContent = r.label;
-        paintRangeRail();
-        paintRangeDownload();
+    if (ep) {
+      const matchesQuery =
+        !query ||
+        String(ep.number).includes(query) ||
+        (ep.title || "").toLowerCase().includes(query);
+      if (!matchesQuery) {
+        query = "";
+        search.value = "";
+      }
+      if (range && (ep.number < range.start || ep.number > range.end)) {
+        const r = ranges.find((x) => ep.number >= x.start && ep.number <= x.end);
+        if (r) {
+          range = r;
+          rangeLabel.textContent = r.label;
+          paintRangeRail();
+          paintRangeDownload();
+        }
       }
     }
     paint();

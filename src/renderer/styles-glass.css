@@ -1108,7 +1108,20 @@ body.is-scrolling .card,
 body.is-scrolling .card .art img,
 body.is-scrolling .rank-item,
 body.is-scrolling .genre-tile { transition: none !important; }
-#view, .row-items, .rank-row, .an-chars { overscroll-behavior: contain; }
+/* (No pointer-events:none while scrolling: it ate the first click
+   after a scroll stopped — verified in the r71 harness.) */
+#view { overscroll-behavior: contain; }
+/* Round 71 (user report: mouse over a thumbnail or the shelf
+   scrollbar, page would not scroll at all): overscroll-behavior:
+   contain on a HORIZONTAL shelf blocks chaining on BOTH axes, so a
+   vertical wheel over the shelf died there instead of scrolling
+   #view. Contain only the axis the shelf owns; vertical wheel
+   chains to the page. Same for the watch range rail (styles-watch)
+   and Recommended chaining at its ends. */
+.row-items, .rank-row, .an-chars {
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+}
 .section {
   content-visibility: auto;
   contain-intrinsic-size: auto 360px;
@@ -1123,6 +1136,13 @@ body.is-scrolling .genre-tile { transition: none !important; }
 #bg-art { contain: strict; }
 #bg-art .bg-layer { will-change: transform, opacity; }
 body:has(#player-root:not([hidden])) #bg-art .bg-layer { animation-play-state: paused; }
+/* Round 71: same will-change lesson as the settings sheet (r67),
+   generalised — while scrolling, or while the player/watch page is
+   up (its glass panels backdrop-blur over this layer), the
+   full-screen blur(90px) layer must not stay promoted, or it
+   re-rasterises under the panels on every scroll frame. */
+body.is-scrolling #bg-art .bg-layer,
+body:has(#player-root:not([hidden])) #bg-art .bg-layer { will-change: auto; }
 body.is-scrolling[data-theme="light"] #sidebar,
 body.is-scrolling[data-theme="light"] #topbar,
 html[data-theme="light"] body.is-scrolling #sidebar,

@@ -2428,18 +2428,29 @@ const topbar = document.getElementById("topbar");
    While the page is moving, body.is-scrolling pauses the full-screen
    blurred backdrop drift and card hover transitions (styles-glass.css)
    — both repaint/composite work that competes with the scroll itself
-   in WebView2. The class drops 140ms after the last scroll event, so
-   the resting design is byte-for-byte the same. */
+   in WebView2. The resting design is byte-for-byte the same.
+   Round 71 (scroll freeze): the idle drop is 350ms, not 140 — on a
+   slow frame the class fell off between scroll events and every
+   re-add toggled backdrop blur/drift/will-change, a repaint thrash
+   loop. A passive wheel listener raises the class BEFORE the first
+   scroll frame (blur relief is already in place when motion starts)
+   and also covers nested scrollers inside #view (Recommended
+   column, shelves) whose scroll events never reach this listener —
+   wheel bubbles, scroll does not. */
 let scrollRaf = 0;
 let scrollIdleTimer = 0;
+const markScrolling = () => {
+  if (!document.body.classList.contains("is-scrolling")) {
+    document.body.classList.add("is-scrolling");
+  }
+  clearTimeout(scrollIdleTimer);
+  scrollIdleTimer = setTimeout(() => document.body.classList.remove("is-scrolling"), 350);
+};
+view.addEventListener("wheel", markScrolling, { passive: true });
 view.addEventListener(
   "scroll",
   () => {
-    if (!document.body.classList.contains("is-scrolling")) {
-      document.body.classList.add("is-scrolling");
-    }
-    clearTimeout(scrollIdleTimer);
-    scrollIdleTimer = setTimeout(() => document.body.classList.remove("is-scrolling"), 140);
+    markScrolling();
     if (scrollRaf) return;
     scrollRaf = requestAnimationFrame(() => {
       scrollRaf = 0;

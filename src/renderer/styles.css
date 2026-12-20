@@ -390,7 +390,11 @@ button, input, select { font: inherit; color: inherit; }
 /* ---------- view ---------- */
 /* The bar is 58px plus its own hairline; anything more leaves a strip of bare
    page under the last row. */
-#view { height: calc(100% - 59px); overflow-y: auto; overflow-x: hidden; scroll-behavior: smooth; }
+/* No scroll-behavior:smooth here (round 71): it animated every
+   programmatic scrollTop (page changes, scroll restore) and fought
+   the wheel, reading as scroll freeze. Callers that want motion
+   pass behavior:"smooth" explicitly. */
+#view { height: calc(100% - 59px); overflow-y: auto; overflow-x: hidden; }
 
 /* The boot state: a ring turning around a fixed centre, nothing else moving. */
 .loader {

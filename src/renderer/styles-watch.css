@@ -25,7 +25,11 @@
   max-height: calc(100vh - var(--topbar-h) - 40px);
   overflow-y: auto;
   overflow-x: hidden;
-  overscroll-behavior: contain;
+  /* Round 71: chain to the page at the ends — contain trapped the
+     wheel over Recommended thumbnails once the column bottomed
+     out, so the page would not scroll from there. */
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
   scrollbar-width: none;
 }
 .wp-side::-webkit-scrollbar { display: none; }
@@ -269,6 +273,13 @@ html[data-theme="light"] body.is-scrolling .wp-panel {
   color: rgb(255 255 255 / 0.82);
 }
 .wp-ep-panel .an-eps { margin-top: 10px; gap: 10px; }
+/* Round 71: a range paints up to ~100 episode rows; offscreen rows
+   skip layout/paint until scrolled near. Intrinsic size = row
+   min-height + gap, remembered exactly after first render. */
+.wp-ep-panel .eprow {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 58px;
+}
 .wp-ep-panel .eprow {
   min-height: 58px;
   padding: 9px 10px;
@@ -306,7 +317,10 @@ html[data-theme="light"] body.is-scrolling .wp-panel {
   margin: 12px 0 10px;
   overflow-x: auto;
   overflow-y: hidden;
-  overscroll-behavior: contain;
+  /* Round 71: contain x only — contain on both axes trapped the
+     vertical wheel over the range rail (page would not scroll). */
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
   scrollbar-width: none;
 }
 .wp-ranges::-webkit-scrollbar { display: none; }
@@ -361,6 +375,10 @@ html[data-theme="light"] body.is-scrolling .wp-panel {
 }
 
 .wp-rec {
+  /* Round 71: offscreen Recommended rows skip paint while the
+     column/page scrolls. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 110px;
   display: flex;
   gap: 14px;
   align-items: flex-start;
