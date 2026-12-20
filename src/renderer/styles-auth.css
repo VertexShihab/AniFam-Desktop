@@ -92,9 +92,11 @@
 .btn:disabled { opacity: 0.55; cursor: default; }
 
 /* Update dialog progress (round 10): a thin track under the subtitle,
-   filled by the download progress events from Rust. */
+   filled by the download progress events from Rust. The fill is a fixed
+   periwinkle blue (#8191dc, sampled from the user's screenshot) — it does
+   NOT follow the poster accent/theme, by the user's order 2026-12-20. */
 .upd-bar { height: 6px; border-radius: var(--pill); background: var(--ov-3); overflow: hidden; margin: 4px 0 8px; }
-.upd-fill { height: 100%; width: 0; border-radius: var(--pill); background: var(--accent); transition: width 200ms var(--ease); }
+.upd-fill { height: 100%; width: 0; border-radius: var(--pill); background: #8191dc; transition: width 200ms var(--ease); }
 .upd-status { margin: 0 0 16px; font-size: 12.5px; color: var(--muted); font-weight: 600; }
 
 .divider {
