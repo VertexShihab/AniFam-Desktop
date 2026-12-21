@@ -74,7 +74,7 @@
      the --tint-rgb radial painted the sheet blue over a warm page).
      The sheet is plain glass over the page backdrop, like the
      sidebar, so its colour IS the app background's colour. */
-  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  background: color-mix(in srgb, var(--bg) 92%, transparent); /* round 97: same fill resting and scrolling, no colour flick */
   -webkit-backdrop-filter: blur(28px) saturate(1.1);
   backdrop-filter: blur(28px) saturate(1.1);
   box-shadow: var(--shadow-lg);
@@ -87,7 +87,7 @@
 [data-theme="light"] .stg {
   /* Glass Pill in light: tinted glass over the page, category
      column a white wash over it, cards the near-white. */
-  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  background: color-mix(in srgb, var(--bg) 94%, transparent); /* round 97: same fill resting and scrolling */
   --stg-nav-fill: rgba(255, 255, 255, 0.28);
   --stg-card-fill: var(--card);
   --stg-card-line: var(--line);
@@ -558,10 +558,14 @@ body.reduce-motion .stg-sheet { transform: none; }
 .stg.stg-scrolling {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  /* round 97: fill identical to resting (92% dark / 94% light);
+     only the blur turns off, and at this opacity the backdrop
+     show-through is too faint to flick (user: popup colour
+     flicked on scroll even over a still background). */
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
 }
 [data-theme="light"] .stg.stg-scrolling {
-  background: color-mix(in srgb, var(--bg) 95%, transparent);
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
 }
 .stg.stg-scrolling .stg-column,
 .stg.stg-scrolling .stg-nav-scroll > * { pointer-events: none; }
