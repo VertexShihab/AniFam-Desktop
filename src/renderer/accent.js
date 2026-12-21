@@ -341,9 +341,10 @@ export function clearBackdrop() {
   }
 }
 
-/** Paint the tint. Works in both themes now: dark gets the full wash,
- *  light gets the same hue as a soft pastel wash (see styles-glass.css,
- *  which mixes --tint into --bg/--card at different strengths per theme). */
+/** Paint the tint. Works in both themes: dark gets the full wash,
+ *  light gets the same hue as a soft pastel wash (v2.3.36 light,
+ *  ported back in round 95; see styles-glass.css, which mixes --tint
+ *  into --bg/--card at different strengths per theme). */
 export function setTint(colour, meta) {
   const root = document.documentElement;
   currentTint = colour || null;

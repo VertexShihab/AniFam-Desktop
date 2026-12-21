@@ -51,7 +51,12 @@ export function pageLoading(title, kind = "grid") {
     case "genres": return el("div", {}, head, skeletonGenres());
     case "detail": return skeletonDetail();
     case "rows": return skeletonContinue(title);
-    case "downloads": return el("div", {}, head, skeletonDownloads());
+    // Round 93 (user report): Downloads data is local IPC, so the
+    // skeleton rows only flashed for a moment — even when the list
+    // was empty, it looked like a download queue serial. Blank shell;
+    // the view paints from cache / fast fetch, skeleton only if the
+    // fetch is genuinely slow (downloads.js).
+    case "downloads": return el("div", {});
     case "profile": return skeletonProfile();
     case "community": return skeletonCommunity();
     case "history": return skeletonContinue(title);

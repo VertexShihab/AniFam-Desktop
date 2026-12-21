@@ -1363,3 +1363,43 @@ html[data-theme="light"] body.is-scrolling #topbar {
   [data-theme="dark"] #sidebar, [data-theme="dark"] #topbar { background: #0c0a0e; }
   #topbar::before { display: none; }
 }
+
+/* ==========================================================================
+   Round 95 (2026-12-22): LIGHT THEME PORTED BACK FROM v2.3.36.
+   User: the Round 92 light poster-colour pass read far too strong
+   (whole page pink under a red hero) — "vai tai bole eto besi na,
+   dekhteo valo to lagte hobe?" — then: port the v2.3.36 light theme
+   (the version MovieBox was forked from) into this version. So the
+   Round 92 block is gone and light is v2.3.36's again, verbatim from
+   that tag: blurred poster blur(90px) saturate(1.1) under a flat
+   0.83 white wash, static (no drift), pastel tint mixes 7/9/5/7%
+   into --bg/--bg-2/--card/--raised plus the 5% radial wash on #view
+   (the Round 47 block above, untouched since v2.3.36), poster accent
+   still detected and followed. Kept from after v2.3.36, each on its
+   own user order: integrated title bar (Round 90, Aeri-style — the
+   frosted strip does not come back), dark/light layout + font parity
+   and the font picker (DM Sans default), settings sheet. Dark is
+   untouched by this round.
+   ========================================================================== */
+
+/* ==========================================================================
+   Round 96 (2026-12-22): light tint balance. User asked to see the
+   middle ground after Round 95: v2.3.36 light detects the poster
+   colour but the 0.83 white wash + 5-9% tint mixes erase it, while
+   Round 92 (26% wash) turned the whole page pink. Balance: white
+   wash 0.83 -> 0.68, tint mixes up to 13/14/10/12% and the #view
+   radial wash 5% -> 12%, backdrop saturate 1.1 -> 1.15. Page stays
+   light with dark text; the detected poster hue now reads as a
+   pastel wash instead of near-white. Dark untouched.
+   ========================================================================== */
+[data-theme="light"] #bg-art .bg-layer { filter: blur(90px) saturate(1.15) brightness(1); }
+[data-theme="light"] #bg-scrim { background: rgb(255 255 255 / .68); }
+[data-theme="light"][data-tinted="1"] {
+  --bg: color-mix(in srgb, rgb(var(--tint-rgb)) 13%, #f6f4f8);
+  --bg-2: color-mix(in srgb, rgb(var(--tint-rgb)) 14%, #edeaf0);
+  --card: color-mix(in srgb, rgb(var(--tint-rgb)) 10%, #fcfbfd);
+  --raised: color-mix(in srgb, rgb(var(--tint-rgb)) 12%, #efedf2);
+}
+[data-theme="light"][data-tinted="1"] #view {
+  background: radial-gradient(120% 90% at 50% 22%, color-mix(in srgb, rgb(var(--tint-rgb)) 12%, transparent), transparent 72%);
+}

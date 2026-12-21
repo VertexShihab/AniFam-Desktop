@@ -22,6 +22,11 @@ let repaint = null;
    grows past the threshold; the live instance is tracked so leaving
    the page tears its scroll listeners down with the rest. */
 let currentVList = null;
+/* Round 93: last dl_list snapshot, kept across visits. Re-entering
+   Downloads paints this immediately instead of flashing skeleton
+   rows (which showed even when the list was empty), then refreshes
+   in the background and repaints only if something changed. */
+let lastCached = null;
 
 function subscribe() {
   if (!window.desktop?.onDownloadProgress) return;
@@ -1336,6 +1341,7 @@ export async function downloadsView(target, { play, animeId }) {
   clear(target);
 
   if (!auth.isSignedIn()) {
+    lastCached = null;
     target.append(
       quietEmpty({
         iconName: "download",
@@ -1348,8 +1354,9 @@ export async function downloadsView(target, { play, animeId }) {
     return;
   }
 
-  const headWrap = el("div", {},
-    el("div", { class: "section head-row" }, el("h2", { style: "margin:0" }, "Downloads")));
+  // Round 93: no placeholder heading — on the empty page it flashed
+  // above the quiet state, then vanished when the fetch landed.
+  const headWrap = el("div", {});
   const body = el("div", { class: "dl-list" });
   target.append(headWrap, body);
   subscribe();
@@ -1377,7 +1384,7 @@ export async function downloadsView(target, { play, animeId }) {
   // existing cards in place; a structural change (state flip, new or
   // finished download) re-renders from the cached entries, and done /
   // error / button actions fetch fresh.
-  let cached = null;
+  let cached = lastCached;
   let renderGen = 0;
   let repaintQueued = false;
   let repaintFull = false;
@@ -1488,24 +1495,47 @@ export async function downloadsView(target, { play, animeId }) {
     repaintQueued = false;
     repaintFull = false;
     const gen = ++renderGen;
-    if (!booted) {
-      clear(body);
-      body.append(...skeletonRowItems(5));
+    // Round 93: skeleton only when the local fetch is genuinely slow
+    // and there is no cached paint — dl_list normally answers in a
+    // few ms, so instant skeleton rows were pure flash.
+    let skelTimer = null;
+    if (!booted && !cached) {
+      skelTimer = setTimeout(() => {
+        if (gen === renderGen && !booted && body.isConnected) {
+          clear(body);
+          body.append(...skeletonRowItems(5));
+        }
+      }, 300);
     }
 
     if (full || !cached) {
+      let fresh;
       try {
-        cached = await fetchEntries();
+        fresh = await fetchEntries();
       } catch (e) {
+        if (skelTimer) clearTimeout(skelTimer);
         if (gen !== renderGen) return;
-        clear(body);
-        body.append(empty("Could not read your downloads: " + (e.message || e)));
+        if (!booted) {
+          clear(body);
+          body.append(empty("Could not read your downloads: " + (e.message || e)));
+        }
         return;
       }
+      if (skelTimer) clearTimeout(skelTimer);
       // A newer render started while the fetch was in flight; it owns
       // the paint, this one must not overwrite it with older state.
       if (gen !== renderGen) return;
-      syncActive(cached.active);
+      syncActive(fresh.active);
+      // Background refresh after a cached paint: identical snapshot
+      // means the paint on screen is already truthful — repainting
+      // would rebuild the empty state / rows for nothing.
+      if (booted && cached && JSON.stringify(fresh) === JSON.stringify(cached)) {
+        cached = fresh;
+        lastCached = fresh;
+        return;
+      }
+      cached = fresh;
+      lastCached = fresh;
     }
     booted = true;
     const { port, root, entries } = cached;
@@ -1674,5 +1704,13 @@ export async function downloadsView(target, { play, animeId }) {
   }
 
   repaint = scheduleRepaint;
-  render();
+  // Round 93: cached snapshot paints synchronously (render(false)
+  // has no await on that path), then a background refresh replaces
+  // it only if the disk state actually changed.
+  if (cached) {
+    render(false);
+    render(true);
+  } else {
+    render();
+  }
 }

@@ -271,6 +271,13 @@
 /* The all-downloads empty page is the whole pane: the list stretches
    and the quiet block centres in it, as in the picked mock. */
 .dl-list.dl-empty { min-height: 100%; box-sizing: border-box; padding-bottom: 4px; }
+/* Round 93 (user report): the empty state sat a few px left, then
+   moved right once loading finished — the page scrollbar toggling
+   (skeleton/entry animation overflows, settled empty page does not)
+   changed #view's content width by the 11px scrollbar, shifting the
+   centred block by half of it. Reserving the gutter keeps the width
+   — and every centred page — still, scrollbar or not. */
+#view { scrollbar-gutter: stable; }
 .dl-list.dl-empty .quiet-empty { flex: 1; min-height: 0; }
 
 /* ================================= profile ================================= */

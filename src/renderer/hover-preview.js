@@ -1,5 +1,5 @@
 // Card hover preview (feature 5): resting the pointer on a poster card
-// for ~600ms opens a floating preview — backdrop art, title, score /
+// for ~320ms opens a floating preview — backdrop art, title, score /
 // rating / type / sub-dub meta, genres and synopsis when the detail
 // record has them, and Play + My List quick actions.
 //
@@ -10,9 +10,14 @@
 //  - Family mode: a sync-adult title never previews, and an R+ title
 //    with no genre data in hand only previews after its detail record
 //    clears it (the same rule cards.js applies to the card itself).
-//  - Detail data is lazy: fetched once per title per session, only
-//    after the preview actually opens, cached in a Map. The card's own
-//    fields paint first, so the preview is instant even offline.
+//  - Detail data is prefetched during the hover wait (after a short
+//    intent pause, so sweeping across cards fetches nothing), once per
+//    title per session, cached in a Map; the banner art is preloaded
+//    and decoded in the same window, so the preview opens complete.
+//    The card's own fields still paint first if detail is slow.
+//  - Moving the pointer off the card + preview removes it instantly:
+//    no leave grace, no fade-out. Moving onto the preview itself
+//    (Play / My List) keeps it, as the pointer is still on it.
 //  - Play follows the hero's established pattern ("Watch Now" opens the
 //    title page, where Play lives) because openPlayerFor is app.js
 //    private — cards have no direct-play hook. A cancelable
@@ -31,9 +36,22 @@ import { el, toast } from "./dom.js";
 import { icon } from "./icons.js";
 import { openSignIn } from "./modal.js";
 
-const HOVER_MS = 600;
-const LEAVE_GRACE_MS = 140; // card -> overlay pointer travel
+const HOVER_MS = 320;
+const PREFETCH_MS = 90; // intent pause before prefetching detail/art
 const detailCache = new Map(); // id -> Promise<detail|null>
+const detailValue = new Map(); // id -> detail|null once resolved
+const artCache = new Map(); // url -> Promise, decoded ahead of paint
+const failedArt = new Set(); // banner URLs that errored: poster next time
+const statusCache = new Map(); // id -> Promise<status|null>
+
+function preloadArt(url) {
+  if (!url || artCache.has(url)) return;
+  const img = new Image();
+  img.decoding = "async";
+  img.fetchPriority = "high";
+  img.src = url;
+  artCache.set(url, img.decode?.().catch(() => {}) || Promise.resolve());
+}
 
 function detailFor(id) {
   if (!detailCache.has(id)) {
@@ -43,9 +61,21 @@ function detailFor(id) {
         .getAnime(id)
         .then((d) => d?.anime || d || null)
         .catch(() => null)
+        .then((d) => {
+          detailValue.set(id, d);
+          if (d) preloadArt(api.assetUrl(d.banner || d.poster));
+          return d;
+        })
     );
   }
   return detailCache.get(id);
+}
+
+function statusFor(id) {
+  if (!statusCache.has(id)) {
+    statusCache.set(id, library.listStatus(id).catch(() => null));
+  }
+  return statusCache.get(id);
 }
 
 /** Overlay top-left for a card rect, clamped inside the viewport.
@@ -68,9 +98,11 @@ function ensureStyles() {
     .card-preview{position:fixed;z-index:90;width:min(320px,calc(100vw - 16px));
       background:var(--card);color:var(--text);border:1px solid var(--line-2);
       border-radius:var(--r-lg);box-shadow:var(--shadow-lg);overflow:hidden;
-      opacity:0;transform:scale(.96);transform-origin:50% 30%;pointer-events:none;
-      transition:opacity 160ms var(--ease),transform 160ms var(--ease)}
-    .card-preview.on{opacity:1;transform:scale(1);pointer-events:auto}
+      opacity:0;transform:scale(.97);transform-origin:50% 30%;pointer-events:none}
+    /* Transition lives on .on only: opening eases in, removing .on
+       (pointer moved away) disappears instantly, no fade-out. */
+    .card-preview.on{opacity:1;transform:scale(1);pointer-events:auto;
+      transition:opacity 110ms var(--ease),transform 110ms var(--ease)}
     .card-preview .cp-art{position:relative;aspect-ratio:16/9;background:var(--raised)}
     .card-preview .cp-art img{width:100%;height:100%;object-fit:cover;display:block}
     .card-preview .cp-art::after{content:"";position:absolute;inset:0;
@@ -111,14 +143,32 @@ let overlay = null;
 let current = null; // { item, card, gen }
 let gen = 0;
 let hoverTimer = null;
-let leaveTimer = null;
+let prefetchTimer = null;
 let lastScrollAt = 0;
 
 function buildOverlay() {
   ensureStyles();
   overlay = el("div", { class: "card-preview", "aria-hidden": "true" });
-  overlay.addEventListener("pointerenter", () => clearTimeout(leaveTimer));
-  overlay.addEventListener("pointerleave", () => scheduleHide());
+  overlay.addEventListener("pointerleave", (e) => {
+    // Back onto the card keeps it; anywhere else, instant remove.
+    // Coordinate check, not relatedTarget: some webviews report a
+    // stale relatedTarget when the overlay appears under the pointer.
+    const r = current?.cardRect;
+    if (r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) return;
+    hide();
+  });
+  // Instant remove: any pointer move outside both the card and the
+  // preview closes it on that same move — no grace timer, no fade.
+  // Rects are cached at show time, so this is two comparisons, no
+  // layout read per move. Scroll/resize hide anyway, so the cached
+  // rects can never go stale while open.
+  document.addEventListener("pointermove", (e) => {
+    if (!current || e.pointerType === "touch") return;
+    const { x, y } = { x: e.clientX, y: e.clientY };
+    const inRect = (r) => r && x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
+    if (!inRect(current.cardRect) && !inRect(current.overlayRect)) hide();
+  }, { passive: true });
+  window.addEventListener("blur", () => hide());
   // A click anywhere on the preview that is not a button opens the
   // title, same as clicking the card under it.
   overlay.addEventListener("click", (e) => {
@@ -141,16 +191,11 @@ function buildOverlay() {
 
 function hide() {
   clearTimeout(hoverTimer);
-  clearTimeout(leaveTimer);
-  hoverTimer = leaveTimer = null;
+  clearTimeout(prefetchTimer);
+  hoverTimer = prefetchTimer = null;
   gen++;
   current = null;
   overlay?.classList.remove("on");
-}
-
-function scheduleHide() {
-  clearTimeout(leaveTimer);
-  leaveTimer = setTimeout(hide, LEAVE_GRACE_MS);
 }
 
 function metaNodes(item) {
@@ -170,7 +215,8 @@ function metaNodes(item) {
 
 function paint(item, detail) {
   const d = detail ? { ...item, ...detail } : item;
-  const art = api.assetUrl(d.banner || d.poster);
+  const banner = api.assetUrl(d.banner);
+  const art = banner && !failedArt.has(banner) ? banner : api.assetUrl(d.poster);
   const genres = (d.genres || []).slice(0, 4);
   const playBtn = el(
     "button",
@@ -200,9 +246,9 @@ function paint(item, detail) {
     );
     listBtn.dataset.status = status || "";
   };
-  library.listStatus(item.id).then((st) => {
+  statusFor(item.id).then((st) => {
     if (current?.item.id === item.id && listBtn.isConnected) paintList(st);
-  }).catch(() => {});
+  });
   listBtn.onclick = async () => {
     if (!auth.isSignedIn()) {
       hide();
@@ -213,10 +259,12 @@ function paint(item, detail) {
     try {
       if (listBtn.dataset.status) {
         await library.listRemove(item.id);
+        statusCache.set(item.id, Promise.resolve(null));
         paintList(null);
         toast("Removed from My List");
       } else {
         await library.listSet(d, "watching");
+        statusCache.set(item.id, Promise.resolve("watching"));
         paintList("watching");
         toast("Added to My List");
       }
@@ -226,8 +274,17 @@ function paint(item, detail) {
       listBtn.disabled = false;
     }
   };
+  const artImg = art
+    ? el("img", { src: art, alt: "", decoding: "async", fetchpriority: "high", draggable: "false" })
+    : null;
+  // Banner CDN can 403/block: fall back to the poster once instead of
+  // a blank art box.
+  const poster = api.assetUrl(d.poster);
+  if (artImg && poster && poster !== art) {
+    artImg.onerror = () => { artImg.onerror = null; failedArt.add(art); artImg.src = poster; };
+  }
   overlay.replaceChildren(
-    el("div", { class: "cp-art" }, art ? el("img", { src: art, alt: "", decoding: "async", draggable: "false" }) : null),
+    el("div", { class: "cp-art" }, artImg),
     el(
       "div",
       { class: "cp-body" },
@@ -256,8 +313,9 @@ async function show(card, item, myGen) {
     if (myGen !== gen || !card.isConnected) return;
     if (isFamilyMode() && detail && isAdultTitle(detail)) return;
   }
+  if (!detail && detailValue.has(item.id)) detail = detailValue.get(item.id);
   if (!overlay) buildOverlay();
-  current = { item, card, gen: myGen };
+  current = { item, card, gen: myGen, cardRect: null, overlayRect: null };
   paint(item, detail);
   // Measure, then place: fixed overlay, clamped, no layout shift.
   overlay.classList.remove("on");
@@ -269,11 +327,12 @@ async function show(card, item, myGen) {
   const pos = previewPosition(rect, w, h, window.innerWidth, window.innerHeight);
   overlay.style.left = pos.left + "px";
   overlay.style.top = pos.top + "px";
-  // Next frame so the scale/opacity transition has a from-state
-  // (skipped entirely under reduced motion via CSS).
-  requestAnimationFrame(() => {
-    if (current?.gen === myGen) overlay.classList.add("on");
-  });
+  current.cardRect = rect;
+  current.overlayRect = overlay.getBoundingClientRect();
+  // Force the from-state, then open in the same frame (no rAF wait):
+  // the transition still eases in, one frame sooner.
+  void overlay.offsetWidth;
+  if (current?.gen === myGen) overlay.classList.add("on");
   if (!detail) {
     detailFor(item.id).then((d) => {
       if (!d || current?.gen !== myGen) return;
@@ -288,6 +347,8 @@ async function show(card, item, myGen) {
       const p = previewPosition(r, overlay.offsetWidth, overlay.offsetHeight, window.innerWidth, window.innerHeight);
       overlay.style.left = p.left + "px";
       overlay.style.top = p.top + "px";
+      current.cardRect = r;
+      current.overlayRect = overlay.getBoundingClientRect();
     });
   }
 }
@@ -300,15 +361,29 @@ export function attachHoverPreview(card, item) {
     // proof of a hovering pointer, and some webviews report hover:none
     // even with a mouse attached.
     if (e.pointerType === "touch") return;
-    clearTimeout(leaveTimer);
     clearTimeout(hoverTimer);
+    clearTimeout(prefetchTimer);
     const myGen = ++gen;
+    // Prefetch inside the hover wait: detail + banner decode + list
+    // status are ready before the preview opens, so it paints whole.
+    prefetchTimer = setTimeout(() => {
+      if (myGen !== gen) return;
+      preloadArt(api.assetUrl(item.banner || item.poster));
+      detailFor(item.id);
+      statusFor(item.id);
+    }, PREFETCH_MS);
     hoverTimer = setTimeout(() => show(card, item, myGen), HOVER_MS);
   });
   card.addEventListener("pointerleave", (e) => {
     if (e.pointerType === "touch") return;
     clearTimeout(hoverTimer);
-    if (current?.card === card) scheduleHide();
+    clearTimeout(prefetchTimer);
+    // Onto the preview itself keeps it (Play / My List); anywhere
+    // else removes it instantly. Coordinate check for the same
+    // stale-relatedTarget reason as the overlay leave above.
+    const r = current?.overlayRect;
+    const ontoPreview = r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    if (current?.card === card && !ontoPreview) hide();
   });
   // Pressing on the card is a click in progress, not a hover.
   card.addEventListener("pointerdown", () => hide());
