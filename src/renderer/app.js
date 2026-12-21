@@ -59,6 +59,37 @@ document.addEventListener("contextmenu", (e) => {
 document.addEventListener("dragstart", (e) => {
   if (!isTextField(e.target)) e.preventDefault();
 });
+/* Whole-app drag lock, JS half (CSS half at the end of styles.css):
+   no stray text selection smearing across a page/dialog, and no
+   dropping dragged text/files onto the app surface. Text fields keep
+   select + drop, same exception as above. */
+document.addEventListener("selectstart", (e) => {
+  if (!isTextField(e.target)) e.preventDefault();
+});
+for (const type of ["dragover", "drop"]) {
+  document.addEventListener(type, (e) => {
+    if (!isTextField(e.target)) e.preventDefault();
+  });
+}
+/* scrollLeft snap: every scroller except the intentional horizontal
+   shelves/rails (and text fields, which scroll sideways while typing)
+   is locked to scrollLeft 0, so no pane can sit shifted sideways even
+   if a wide child, a horizontal wheel or a scrollbar drag gets it
+   there. Scroll does not bubble, so listen in the capture phase;
+   setting it back fires one more scroll event with scrollLeft 0,
+   which the guard lets through. */
+const HORIZONTAL_SCROLLER =
+  ".row-items, .rank-row, .an-chars, .av-tabs, .sf-chips, .ml-chip-row, .wp-ranges";
+document.addEventListener(
+  "scroll",
+  (e) => {
+    const t = e.target;
+    if (!(t instanceof Element) || !t.scrollLeft) return;
+    if (isTextField(t) || t.closest(HORIZONTAL_SCROLLER)) return;
+    t.scrollLeft = 0;
+  },
+  true
+);
 
 /* Round 38: the heavy route/player modules load on first use, not at
    boot. Together player+anime+downloads(+comments/watchparty)+

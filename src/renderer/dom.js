@@ -304,6 +304,10 @@ export function openAt(menu, anchor, { width = 252 } = {}) {
   // with no way to reach its last items; contain it and scroll.
   menu.style.maxHeight = Math.max(160, window.innerHeight - 24) + "px";
   menu.style.overflowY = "auto";
+  // Drag lock (styles.css): anchored menus never shift sideways or
+  // chain a wheel past their ends to the page behind them.
+  menu.style.overflowX = "hidden";
+  menu.style.overscrollBehavior = "contain";
   document.body.append(menu);
   menu.style.top = Math.max(12, Math.min(r.bottom + 8, window.innerHeight - menu.offsetHeight - 16)) + "px";
   openMenu = menu;

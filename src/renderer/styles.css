@@ -211,8 +211,9 @@
    out of its card and drag around the window); app.js cancels dragstart and
    the context menu app-wide on top of this, text fields excepted. */
 * { -webkit-user-select: none; user-select: none; }
-input, textarea, [contenteditable="true"] { -webkit-user-select: text; user-select: text; }
-img, a { -webkit-user-drag: none; }
+input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]):not([type="button"]):not([type="submit"]):not([type="reset"]),
+textarea, [contenteditable="true"] { -webkit-user-select: text; user-select: text; }
+img, a, video { -webkit-user-drag: none; }
 ::selection { background: rgba(255, 48, 72, 0.5); }
 [data-theme="light"] ::selection { background: rgba(255, 48, 72, 0.3); }
 
@@ -1963,3 +1964,75 @@ body.reduce-motion .hero-in.leaving { animation: none; opacity: 0; }
 }
 body.reduce-motion .p-load-card { animation: none; }
 body.reduce-motion .p-load-art-img { transition: none; }
+
+/* ---------- whole-app drag lock ----------
+   Native-app surface, not a web page (user report: dialogs, sheets and
+   pages could be rubber-dragged sideways/down). One rule set for every
+   scroller in the app, stated here at the end of the first sheet so it
+   wins over the overflow shorthands above; later sheets only restate
+   the same locks (settings sheet, watch page, glass shelves).
+   - Vertical scrollers: overflow-x hidden (overflow-y:auto alone
+     computes overflow-x to auto, which is what let panes shift
+     sideways), overscroll contained so a drag/wheel past either end
+     neither rubber-bands nor scrolls the page behind a dialog/sheet,
+     and touch pans only on the axis the pane owns.
+   - Intentional horizontal shelves/rails: overflow-y hidden and
+     overscroll contained on x only. Vertical wheel still chains to
+     the page (round 71: contain on both axes froze page scroll with
+     the mouse over a thumbnail or the shelf scrollbar).
+   - In-page panes (.chat, watch Recommended .wp-side) follow the
+     shelf rule on y for the same reason; dialogs/sheets/menus contain.
+   - Backdrops never chain a wheel/drag to the page behind them.
+   app.js adds the belt and braces: scrollLeft snaps back to 0 on any
+   non-horizontal scroller, and selection/drag/drop are cancelled
+   app-wide, text fields excepted. */
+#view,
+#sidebar #nav,
+.modal,
+.dl-opt-body,
+.fs-body,
+.av-grid,
+.opt-langs,
+.pick-list,
+.an-menu,
+.popover,
+#suggest,
+.gif-grid,
+.w2g-list,
+.p-menu,
+.pm-list,
+.pf-dd-menu {
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+}
+/* Long dropdowns (subtitle language) scroll inside the menu instead
+   of stretching the sheet/page scroll area sideways or down. */
+.pf-dd-menu {
+  max-height: min(320px, calc(100vh - 24px));
+  overflow-y: auto;
+}
+.chat,
+.wp-side {
+  overflow-x: hidden;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+  touch-action: pan-y;
+}
+.row-items,
+.rank-row,
+.an-chars,
+.av-tabs,
+.sf-chips,
+.ml-chip-row,
+.wp-ranges {
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  overscroll-behavior-y: auto;
+  touch-action: pan-x pan-y;
+}
+#modal-root,
+.modal-backdrop,
+.stg-overlay {
+  overscroll-behavior: none;
+}
