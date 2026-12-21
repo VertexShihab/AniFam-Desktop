@@ -899,10 +899,13 @@ body.reduce-motion .arrive { animation: none !important; }
   --faint: #6b6b78;
 }
 
-/* DM Sans was the pre-R41 UI face; Inter stays in dark. Form controls
-   inherit from body, so this one rule covers the whole light UI. */
+/* Font parity (2026-12-21, user report): light was DM Sans while dark
+   was Inter, so text looked a different size on theme switch. Both
+   themes now share the one picked face (--app-font, fonts.js; DM
+   Sans by default) at the same sizes; only colour and glass differ.
+   Form controls inherit from body. */
 [data-theme="light"] body {
-  font-family: "DM Sans", "Segoe UI", system-ui, sans-serif;
+  font-family: var(--app-font, "DM Sans", "Segoe UI", system-ui, sans-serif);
 }
 
 /* Text selection was the browser default before R41 (red alpha is the
@@ -991,7 +994,7 @@ html[data-theme="light"].sidebar-collapsed .side-settings { height: 44px; }
   border-color: var(--accent-edge);
   background: var(--ov-2);
 }
-[data-theme="light"] #searchbox { font-size: 12.5px; }
+/* #searchbox size is the shared base 15px in both themes. */
 [data-theme="light"] #searchbox::placeholder { color: var(--muted); }
 
 /* Icon buttons (pre-R41): 9px radius, ov-2 hover, 0.94 press. */
@@ -1001,16 +1004,16 @@ html[data-theme="light"].sidebar-collapsed .side-settings { height: 44px; }
 
 /* Headings (pre-R41): section 24px bold at -0.4 tracking (size was
    already 24 in the old glass layer), hero title -0.8 tracking. */
-[data-theme="light"] .section h2 { font-weight: 700; letter-spacing: -0.4px; }
+[data-theme="light"] .section h2 { font-weight: 800; letter-spacing: -0.3px; }
 [data-theme="light"] .hero-info h1 { letter-spacing: -0.8px; }
 
 /* Buttons (pre-R41): 12x24, radius 8, hairline border, bold label,
    ov-3 hover with a 1px lift, primary carries its shadow. */
 [data-theme="light"] .btn {
-  padding: 12px 24px;
-  border-radius: var(--r);
+  padding: 10px 20px;
+  border-radius: 18px;
   border-color: var(--line);
-  font-weight: 700;
+  font-weight: 600;
 }
 [data-theme="light"] .btn:hover { background: var(--ov-3); transform: translateY(-1px); }
 [data-theme="light"] .btn.primary { box-shadow: 0 6px 18px rgba(0, 0, 0, 0.22); }
@@ -1030,8 +1033,8 @@ html[data-theme="light"].sidebar-collapsed .side-settings { height: 44px; }
   transform: scale(1.045);
   filter: brightness(1.06);
 }
-[data-theme="light"] .card .t { font-size: 13px; letter-spacing: -0.05px; }
-[data-theme="light"] .card .s { font-size: 11.5px; letter-spacing: 0.1px; }
+[data-theme="light"] .card .t { font-size: 14.5px; letter-spacing: -0.1px; }
+[data-theme="light"] .card .s { font-size: 13px; letter-spacing: 0; }
 [data-theme="light"] .card .progress,
 [data-theme="light"] .cw-bar { background: var(--ov-3); }
 
@@ -1045,15 +1048,15 @@ html[data-theme="light"].sidebar-collapsed .side-settings { height: 44px; }
   color: var(--text-strong);
 }
 [data-theme="light"] .opt-pill {
-  min-height: 0;
-  padding: 8px 16px;
-  border-radius: var(--pill);
+  min-height: 34px;
+  padding: 7px 14px;
+  border-radius: 10px;
   background: transparent;
   border: 1px solid var(--line);
   color: var(--muted);
-  font-weight: 700;
-  font-size: 12px;
-  letter-spacing: 0.4px;
+  font-weight: 600;
+  font-size: 13.5px;
+  letter-spacing: 0;
 }
 [data-theme="light"] .opt-pill:hover:not(.on) {
   background: transparent;
@@ -1244,14 +1247,18 @@ body.settings-open #bg-art .bg-layer { will-change: auto; }
 }
 /* Nav: Aeri entries are semibold at rest, selected is white 0.10
    (already), hover 0.05 (already). Weight is the missing step. */
-[data-theme="dark"] #sidebar #nav a { font-weight: 500; }
-[data-theme="dark"] #sidebar #nav a.active { font-weight: 600; }
-[data-theme="dark"] .brand-word { letter-spacing: -0.4px; }
+[data-theme="dark"] #sidebar #nav a,
+[data-theme="light"] #sidebar #nav a { font-weight: 500; }
+[data-theme="dark"] #sidebar #nav a.active,
+[data-theme="light"] #sidebar #nav a.active { font-weight: 600; }
+[data-theme="dark"] .brand-word,
+[data-theme="light"] .brand-word { letter-spacing: -0.4px; }
 /* Top bar buttons: Aeri Controls hover 0.08, not 0.10. */
 [data-theme="dark"] .icon-btn:hover { background: rgba(255, 255, 255, 0.08); }
 /* Headings: 24 bold with a hair of tightening, Aeri's section voice. */
 [data-theme="dark"] .section h2 { letter-spacing: -0.3px; }
-[data-theme="dark"] .sec-link { font-weight: 600; }
+[data-theme="dark"] .sec-link,
+[data-theme="light"] .sec-link { font-weight: 600; }
 /* Chips/pills: Aeri rest white 0.09 (already), hover +0.06, no border. */
 [data-theme="dark"] .pill:hover,
 [data-theme="dark"] .opt-pill:hover,

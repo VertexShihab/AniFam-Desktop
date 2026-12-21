@@ -45,6 +45,7 @@ import { openSignIn } from "./modal.js";
 import * as store from "./store.js";
 import * as theme from "./theme.js";
 import { THEME_PRESETS, applyThemePreset, clearThemePreset, getAppliedPresetId } from "./themes.js";
+import { FONTS, DEFAULT_FONT, getFont, setFont, fontFamily } from "./fonts.js";
 import { parseListImport, serializeListCsv, serializeListJson } from "./listio.js";
 import { paintAppVersion, manualCheckForUpdates, appVersion } from "./updater.js";
 import { buildLogReport, diagnosticsCounts, logFileName } from "./diagnostics.js";
@@ -92,12 +93,17 @@ let logStatus = null;
 
 const GROUPS = [
   ["Watching", [
-    ["playback", "Playback", "play"],
+    ["playback", "Playback", "playOutline"],
     ["subtitles", "Subtitles", "subtitles"],
     ["content", "Content", "shield"],
   ]],
   ["Look", [
     ["appearance", "Appearance", "droplet"],
+    // Appearance's two big galleries live on their own pages under
+    // it (user 2026-12-21: not everything crammed into Appearance) —
+    // indented sub-rows in the nav, current pick shown beside them.
+    ["themes", "Theme presets", "gridView", "sub"],
+    ["fonts", "Font", "edit", "sub"],
   ]],
   ["App", [
     ["general", "General", "gear"],
@@ -107,6 +113,21 @@ const GROUPS = [
   ]],
 ];
 const TAB_LABEL = Object.fromEntries(GROUPS.flatMap(([, tabs]) => tabs.map(([id, label]) => [id, label])));
+const TAB_ICON = Object.fromEntries(GROUPS.flatMap(([, tabs]) => tabs.map(([id, , ico]) => [id, ico])));
+// One plain line per page, shown under its title in the column —
+// what this page controls, before any card. No marketing copy.
+const TAB_DESC = {
+  playback: "Autoplay, quality, speed and how the picture fills the player.",
+  subtitles: "Language and how subtitle text looks, with a live preview.",
+  content: "What shows up in the catalogue on this computer.",
+  appearance: "Theme, accent colour and motion. Applied the moment you pick it.",
+  themes: "Curated looks that set accent and background tint together.",
+  fonts: "One font for the whole app, in every theme.",
+  general: "Sidebar, episode order and how AniFam behaves on Windows.",
+  data: "Backups and your list, kept on this computer.",
+  shortcuts: "Keyboard shortcuts for the app and the player.",
+  about: "Version, updates and diagnostics for this install.",
+};
 
 /* ------------------------------- row pieces ------------------------------- */
 
@@ -133,8 +154,20 @@ function toggleControl(checked, onChange, label) {
   return el("label", { class: "pf-sw stg-sw" }, input, el("span", { class: "track" }));
 }
 
-const toggleRow = (title, desc, checked, onChange, opts) =>
-  row(title, desc, toggleControl(checked, onChange, title), opts);
+const toggleRow = (title, desc, checked, onChange, opts) => {
+  const control = toggleControl(checked, onChange, title);
+  const r = row(title, desc, control, opts);
+  // The whole row is the target, not just the 44px switch — but a
+  // click on the switch itself must toggle once, not twice.
+  r.node.classList.add("stg-row-toggle");
+  r.node.addEventListener("click", (e) => {
+    if (e.target.closest(".stg-sw")) return;
+    const input = control.querySelector("input");
+    input.checked = !input.checked;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  return r;
+};
 
 // A native select in this window opens its list and loses it again
 // before the pointer can land on an option, so the choice is drawn
@@ -333,7 +366,7 @@ function playbackSections(user, signedIn) {
   const aspect = aspects.some(([v]) => v === prefs.aspect) ? prefs.aspect : "fit";
 
   return [
-    { title: "Playback", rows: accountRows },
+    { title: signedIn ? "Your account" : "Playback", rows: accountRows },
     {
       title: "Player",
       rows: [
@@ -396,7 +429,7 @@ function subtitleSections() {
   // options and defaults; the player applies it on the next episode.
   const prefs = playerPrefs();
   const style = { size: "m", color: "white", edge: "shadow", bg: "soft", ...(prefs.subStyle || {}) };
-  const saveStyle = (patch) => savePlayerPref("subStyle", { ...style, ...patch });
+  const saveStyle = (patch) => { Object.assign(style, patch); savePlayerPref("subStyle", { ...style }); };
   const pos = Number.isFinite(Number(prefs.subPos)) && prefs.subPos != null
     ? Math.max(8, Math.min(92, Math.round(Number(prefs.subPos))))
     : 84;
@@ -407,6 +440,7 @@ function subtitleSections() {
     ["cyan", "Cyan", "#7ee8ff"],
     ["green", "Green", "#a6f28f"],
   ];
+  let paintPreviewRef = null;
   const swatches = el("div", { class: "stg-sub-swatches", role: "group", "aria-label": "Subtitle colour" });
   const paintSwatches = () => {
     for (const sw of swatches.children) {
@@ -424,7 +458,7 @@ function subtitleSections() {
         title: label,
         "aria-label": `Subtitle colour ${label}`,
         style: `--sw:${hex}`,
-        onclick: () => { style.color = value; saveStyle({ color: value }); paintSwatches(); },
+        onclick: () => { style.color = value; saveStyle({ color: value }); paintSwatches(); paintPreviewRef?.(); },
       },
       el("span", { class: "ac-sw-ok", html: icon("check", 13) })
     );
@@ -441,6 +475,7 @@ function subtitleSections() {
     currentPos = Math.max(8, Math.min(92, next));
     posValue.textContent = `${currentPos}%`;
     savePlayerPref("subPos", currentPos);
+    paintPreviewRef?.();
   };
   const stepper = el(
     "div",
@@ -450,10 +485,45 @@ function subtitleSections() {
     el("button", { class: "stg-step-btn", type: "button", "aria-label": "Move subtitles down", onclick: () => stepPos(currentPos + 4) }, "+")
   );
 
+  // Live preview: a dark frame with one subtitle line wearing the
+  // exact size / colour / outline / backdrop / position picked
+  // below, so the style is judged here, not mid-episode. Values
+  // mirror player.js's cue rendering (size scale, edge, bg).
+  const previewLine = el("span", { class: "stg-sub-preview-line" }, "The journey begins at dawn.");
+  const previewFrame = el(
+    "div",
+    { class: "stg-sub-preview", "aria-hidden": "true" },
+    el("span", { class: "stg-sub-preview-tag" }, "Preview"),
+    previewLine
+  );
+  const paintPreview = () => {
+    const hex = (colours.find(([v]) => v === style.color) || colours[0])[2];
+    const scale = { s: 0.82, m: 1, l: 1.22, xl: 1.48 }[style.size] || 1;
+    previewLine.style.color = hex;
+    previewLine.style.fontSize = `${Math.round(17 * scale)}px`;
+    previewLine.style.textShadow =
+      style.edge === "shadow"
+        ? "0 1px 3px rgba(0,0,0,.9), 0 0 8px rgba(0,0,0,.65)"
+        : style.edge === "outline"
+          ? "-1px 0 0 #000, 1px 0 0 #000, 0 -1px 0 #000, 0 1px 0 #000"
+          : "none";
+    previewLine.style.background =
+      style.bg === "solid" ? "rgba(0,0,0,.88)" : style.bg === "soft" ? "rgba(0,0,0,.55)" : "transparent";
+    previewLine.style.bottom = `${Math.max(4, 100 - currentPos)}%`;
+  };
+  // Every style control repaints the preview as it saves.
+  const saveStylePaint = (patch) => { saveStyle(patch); paintPreview(); };
+  paintPreviewRef = paintPreview;
+  paintPreview();
+  const previewRow = {
+    node: el("div", { class: "stg-row stack stg-sub-preview-row" },
+      el("div", { class: "stg-ctl" }, previewFrame)),
+    hay: "subtitle preview sample look",
+  };
+
   return [
     {
-      title: "Subtitles",
-      note: "How subtitles look in the player. Delay stays per anime, in the player's subtitle panel.",
+      title: "Language",
       rows: [
         row(
           "Default language",
@@ -466,10 +536,17 @@ function subtitleSections() {
           ),
           { search: "subtitle default language english off last used track" }
         ),
+      ],
+    },
+    {
+      title: "Style",
+      note: "Delay stays per anime, in the player's subtitle panel.",
+      rows: [
+        previewRow,
         row(
           "Size",
           "How large the subtitle text is.",
-          segmented([["s", "S"], ["m", "M"], ["l", "L"], ["xl", "XL"]], style.size, (v) => saveStyle({ size: v }), "Subtitle size"),
+          segmented([["s", "S"], ["m", "M"], ["l", "L"], ["xl", "XL"]], style.size, (v) => saveStylePaint({ size: v }), "Subtitle size"),
           { search: "subtitle size text large small" }
         ),
         row("Colour", "The colour of the subtitle text.", swatches, {
@@ -478,13 +555,13 @@ function subtitleSections() {
         row(
           "Outline",
           "What separates the text from the picture behind it.",
-          segmented([["off", "None"], ["shadow", "Shadow"], ["outline", "Outline"]], style.edge, (v) => saveStyle({ edge: v }), "Subtitle outline"),
+          segmented([["off", "None"], ["shadow", "Shadow"], ["outline", "Outline"]], style.edge, (v) => saveStylePaint({ edge: v }), "Subtitle outline"),
           { search: "subtitle outline shadow edge" }
         ),
         row(
           "Backdrop",
           "A box behind the subtitle line.",
-          segmented([["off", "Off"], ["soft", "Box"], ["solid", "Solid"]], style.bg, (v) => saveStyle({ bg: v }), "Subtitle backdrop"),
+          segmented([["off", "Off"], ["soft", "Box"], ["solid", "Solid"]], style.bg, (v) => saveStylePaint({ bg: v }), "Subtitle backdrop"),
           { search: "subtitle backdrop background box" }
         ),
         row(
@@ -501,7 +578,8 @@ function subtitleSections() {
 function contentSections() {
   return [
     {
-      title: "Content",
+      title: "Catalogue",
+      note: "Applies to Home, search, genres and direct play on this computer.",
       rows: [
         toggleRow(
           "Family mode",
@@ -515,7 +593,7 @@ function contentSections() {
   ];
 }
 
-function appearanceSections() {
+function appearanceSections(part = "appearance") {
   const themeRow = row(
     "Theme",
     "Auto follows your Windows setting.",
@@ -546,7 +624,7 @@ function appearanceSections() {
   ];
   const accentStatus = el("em", {});
   const modeChips = [
-    ["poster", "Poster tint (auto)", "var(--tint, #ff3048)"],
+    ["poster", "Poster tint (auto)", "linear-gradient(135deg,#8191dc,#8b5cf6)"],
     ["red", "AniFam red", "#ff3048"],
   ].map(([mode, label, dot]) => {
     const chip = el(
@@ -674,7 +752,7 @@ function appearanceSections() {
           "span",
           {
             class: "thm-preview-pill",
-            style: `background:${preset.accent || "#ff3048"}`,
+            style: `background:${preset.accent || "#8191dc"}`,
           }
         ),
         el(
@@ -683,7 +761,7 @@ function appearanceSections() {
             class: "thm-preview-light",
             style: `background:${preset.light?.["--bg"] || "#f6f4f8"}`,
           },
-          el("span", { style: `background:${preset.accent || "#ff3048"}` })
+          el("span", { style: `background:${preset.accent || "#8191dc"}` })
         )
       ),
       el(
@@ -707,6 +785,8 @@ function appearanceSections() {
       applyThemePreset(preset.id);
       markAccent();
       markGallery();
+      const v = document.querySelector('.stg-nav-row[data-tab="themes"] .stg-nav-value');
+      if (v) v.textContent = preset.name.replace(" (default)", "");
     };
     applyBtn.onclick = apply;
     // The whole card is the tap target, marketplace-style; the
@@ -759,7 +839,85 @@ function appearanceSections() {
     hay: `Theme presets marketplace gallery apply ${THEME_PRESETS.map((p) => p.name).join(" ")}`,
   };
 
-  return [
+  /* Font picker (fonts.js): one face for the whole app — dark,
+     light and every theme preset. Each card previews in its own
+     face; DM Sans is the default. Applies instantly, persisted. */
+  const fontCards = FONTS.map((font) => {
+    const applyBtn = el("button", { class: "btn small thm-apply", type: "button" }, "Apply");
+    const card = el(
+      "div",
+      { class: "thm-card fnt-card", "data-font": font.id, style: `font-family:${fontFamily(font.id)}` },
+      el("div", { class: "fnt-preview", "aria-hidden": "true" },
+        el("span", { class: "fnt-aa" }, "Aa"),
+        el("span", { class: "fnt-sample" }, "Continue Watching · EP 12")
+      ),
+      el("div", { class: "thm-meta" },
+        el("b", {}, font.id === DEFAULT_FONT ? `${font.name} (default)` : font.name),
+        el("em", {}, font.desc)
+      ),
+      el("div", { class: "thm-foot" }, el("span", {}), applyBtn)
+    );
+    const apply = () => {
+      setFont(font.id);
+      markFonts();
+      const v = document.querySelector('.stg-nav-row[data-tab="fonts"] .stg-nav-value');
+      if (v) v.textContent = font.name;
+    };
+    applyBtn.onclick = apply;
+    card.onclick = (e) => { if (e.target !== applyBtn) apply(); };
+    return { font, card, applyBtn };
+  });
+  function markFonts() {
+    const applied = getFont();
+    for (const { font, card, applyBtn } of fontCards) {
+      const on = font.id === applied;
+      card.classList.toggle("on", on);
+      applyBtn.disabled = on;
+      applyBtn.classList.toggle("primary", on);
+      applyBtn.textContent = on ? "Applied" : "Apply";
+      applyBtn.setAttribute("aria-pressed", on ? "true" : "false");
+      applyBtn.setAttribute("aria-label", on ? `${font.name} font applied` : `Apply ${font.name} font`);
+    }
+  }
+  markFonts();
+  const fontNode = el(
+    "div",
+    { class: "stg-row stack" },
+    el("span", { class: "pf-sw-text" },
+      el("b", {}, "App font"),
+      el("em", {}, "One font for the whole app, in dark, light and every theme. DM Sans is the default.")
+    ),
+    el("div", { class: "stg-ctl" },
+      el("div", { class: "thm-grid", role: "group", "aria-label": "App font" },
+        ...fontCards.map(({ card }) => card)))
+  );
+  const fontRow = {
+    node: fontNode,
+    hay: `Font typeface app font ${FONTS.map((f) => f.name).join(" ")}`,
+  };
+
+  // Jump rows on the Appearance page itself: the current pick and a
+  // chevron into the sub-page, so the galleries are discoverable
+  // without scrolling one long page.
+  const jumpRow = (tab, title, value) => {
+    const node = el(
+      "button",
+      {
+        class: "stg-link-row",
+        type: "button",
+        onclick: () => document.querySelector(`.stg-nav-row[data-tab="${tab}"]`)?.click(),
+      },
+      el("span", { class: "pf-sw-text" }, el("b", {}, title)),
+      el("span", { class: "stg-link-value" }, value),
+      el("span", { class: "stg-link-chev", "aria-hidden": "true", html: icon("chevronRight", 15) })
+    );
+    return { node, hay: "customize look" };
+  };
+  const appliedPreset = THEME_PRESETS.find((p) => p.id === getAppliedPresetId());
+  const appliedFont = FONTS.find((f) => f.id === getFont());
+
+  const sections = {
+    appearance: [
     {
       title: "Appearance",
       note: "Kept on this computer and applied the moment you pick it.",
@@ -779,10 +937,29 @@ function appearanceSections() {
       ],
     },
     {
+      title: "Customize",
+      rows: [
+        jumpRow("themes", "Theme presets", appliedPreset?.name || "Poster (default)"),
+        jumpRow("fonts", "Font", appliedFont?.name || "DM Sans"),
+      ],
+    },
+    ],
+    themes: [
+    {
       title: "Theme presets",
+      note: "Applies instantly in dark and light, and stays until you pick another.",
       rows: [galleryRow],
     },
-  ];
+    ],
+    fonts: [
+    {
+      title: "Font",
+      note: "One font for the whole app — every theme, the player and picture-in-picture.",
+      rows: [fontRow],
+    },
+    ],
+  };
+  return sections[part] || sections.appearance;
 }
 
 /* Reset every device setting back to its default. Account, My List,
@@ -807,7 +984,7 @@ function resetRow() {
     const keys = [
       PLAYER_PREFS_KEY, FAMILY_MODE_KEY, "anifam.theme", "anifam.accent",
       "anifam.accent.meta", "anifam.accent.bg", "anifam.accent-mode",
-      "anifam.accent-custom", "anifam.theme-preset", "anifam.reduce-motion", "anifam.sidebar-state",
+      "anifam.accent-custom", "anifam.theme-preset", "anifam.font", "anifam.reduce-motion", "anifam.sidebar-state",
       "anifam.ep-sort", "anifam.start-with-windows", "anifam.close-to-tray",
     ];
     try {
@@ -822,6 +999,7 @@ function resetRow() {
     document.body.classList.remove("reduce-motion");
     document.documentElement.classList.remove("sidebar-collapsed");
     theme.setTheme("auto");
+    setFont(DEFAULT_FONT);
     clearThemePreset();
     setAccentMode("poster");
     backdropDirty = true;
@@ -844,7 +1022,7 @@ function generalSections() {
   } catch { /* ignore */ }
   return [
     {
-      title: "General",
+      title: "App",
       rows: [
         toggleRow(
           "Collapse sidebar",
@@ -879,6 +1057,11 @@ function generalSections() {
           ),
           { search: "episode order sort latest first newest oldest list" }
         ),
+      ],
+    },
+    {
+      title: "Windows",
+      rows: [
         toggleRow(
           "Start with Windows",
           "Open AniFam when you sign in to Windows.",
@@ -911,8 +1094,11 @@ function generalSections() {
           },
           { search: "close tray system tray quit hide background" }
         ),
-        resetRow(),
       ],
+    },
+    {
+      title: "Reset",
+      rows: [resetRow()],
     },
   ];
 }
@@ -977,7 +1163,7 @@ function dataSections(user, signedIn) {
     el(
       "span",
       { class: "pf-sw-text" },
-      el("b", {}, "Backup"),
+      el("b", {}, "List and progress"),
       el("em", {}, "Your list and watch progress live only on this PC. Export a backup file, and import it on this PC or another to get them back.")
     ),
     el(
@@ -1077,7 +1263,7 @@ function dataSections(user, signedIn) {
     el(
       "span",
       { class: "pf-sw-text" },
-      el("b", {}, "My List export / import"),
+      el("b", {}, "Export / import"),
       el(
         "em",
         {},
@@ -1102,9 +1288,14 @@ function dataSections(user, signedIn) {
 
   return [
     {
-      title: "My data",
+      title: "Backup",
       rows: [
         { node: backupNode, hay: "Backup export import my list watch progress data file json restore" },
+      ],
+    },
+    {
+      title: "My List",
+      rows: [
         {
           node: listNode,
           hay: "My List export import csv json spreadsheet tracker titles file merge",
@@ -1118,7 +1309,7 @@ function shortcutSections() {
   // The player's own keys guide (player.js KEYS_GUIDE) plus the app's
   // own shortcuts, listed here so they can be found without opening
   // an episode. Read-only: the keys themselves are fixed.
-  const keys = [
+  const appKeys = [
     ["Ctrl+K", "Search anime"],
     ["Ctrl+1 – Ctrl+7", "Home · Genres · Community · My List · History · Downloads · Profile"],
     ["Ctrl+,", "Settings"],
@@ -1126,6 +1317,9 @@ function shortcutSections() {
     ["Ctrl+D", "Dark · light theme"],
     ["Ctrl+R", "Reload page"],
     ["Ctrl+W", "Close dialog · Settings · mini player / back from watch page"],
+    ["Esc", "Close dialog · Settings · menu · player"],
+  ];
+  const playerKeys = [
     ["Space / K", "Play · pause"],
     ["← →", "Back · forward 10s"],
     ["↑ ↓", "Volume"],
@@ -1138,18 +1332,16 @@ function shortcutSections() {
     ["F", "Fullscreen"],
     ["F11", "Window fullscreen"],
     ["I", "Picture-in-picture"],
-    ["Esc", "Close dialog · Settings · menu · player"],
   ];
+  const keyRows = (list) =>
+    list.map(([k, label]) =>
+      row(label, null, el("kbd", { class: "stg-kbd" }, k), {
+        search: `keyboard shortcut key ${k}`,
+      })
+    );
   return [
-    {
-      title: "Shortcuts",
-      note: "Keyboard shortcuts for the app and the player.",
-      rows: keys.map(([k, label]) =>
-        row(label, null, el("kbd", { class: "stg-kbd" }, k), {
-          search: `keyboard shortcut key ${k}`,
-        })
-      ),
-    },
+    { title: "App", grid: true, rows: keyRows(appKeys) },
+    { title: "Player", grid: true, rows: keyRows(playerKeys) },
   ];
 }
 
@@ -1195,6 +1387,7 @@ function diagnosticsSettings(user, signedIn) {
     accentMode: getAccentMode(),
     accentCustom: getCustomAccent(),
     themePreset: getAppliedPresetId(),
+    font: getFont(),
     familyMode: isFamilyMode(),
     reduceMotion: document.body.classList.contains("reduce-motion"),
     sidebarCollapsed: document.documentElement.classList.contains("sidebar-collapsed"),
@@ -1285,24 +1478,28 @@ function exportLogsRow(user, signedIn) {
 }
 
 function aboutSections(user, signedIn) {
+  // The app's own mark and name lead the page, the way the sidebar
+  // brand does — version beside it, painted from Rust on render.
+  const brandNode = el(
+    "div",
+    { class: "stg-row stg-about-brand" },
+    el("img", { class: "stg-about-mark", src: "logo-light.png", alt: "" }),
+    el(
+      "span",
+      { class: "pf-sw-text" },
+      el("b", {}, "AniFam"),
+      el("em", {}, "The Windows app for watching anime.")
+    ),
+    el("b", { class: "stg-value version-value" }, "…")
+  );
   return [
     {
       title: "About",
       rows: [
-        row(
-          "Version",
-          null,
-          // The real build version from Rust, painted on render —
-          // never a hardcoded string.
-          el("b", { class: "stg-value version-value" }, "…"),
-          { search: "version build about" }
-        ),
-        row("Design", null, el("b", { class: "stg-value" }, "Glass redesign"), {
-          search: "design glass about",
-        }),
+        { node: brandNode, hay: "AniFam version build about app" },
         row(
           "Updates",
-          "Dark theme stays near-black and takes its colour from the cover you're playing.",
+          "AniFam checks on launch; check again now if you just heard about a release.",
           el(
             "button",
             { class: "btn small", type: "button", onclick: (e) => manualCheckForUpdates(e.currentTarget) },
@@ -1310,8 +1507,11 @@ function aboutSections(user, signedIn) {
           ),
           { search: "updates check version upgrade" }
         ),
-        exportLogsRow(user, signedIn),
       ],
+    },
+    {
+      title: "Diagnostics",
+      rows: [exportLogsRow(user, signedIn)],
     },
   ];
 }
@@ -1320,7 +1520,9 @@ const BUILDERS = {
   playback: playbackSections,
   subtitles: subtitleSections,
   content: contentSections,
-  appearance: appearanceSections,
+  appearance: () => appearanceSections("appearance"),
+  themes: () => appearanceSections("themes"),
+  fonts: () => appearanceSections("fonts"),
   general: generalSections,
   data: dataSections,
   shortcuts: shortcutSections,
@@ -1355,9 +1557,9 @@ function sectionNode(tabLabel, section, rows, searching) {
       )
     );
   }
-  const card = el("div", { class: "stg-card" });
+  const card = el("div", { class: "stg-card" + (section.grid ? " stg-card-grid" : "") });
   rows.forEach(({ node }, i) => {
-    if (i > 0) card.append(el("div", { class: "stg-divider", "aria-hidden": "true" }));
+    if (i > 0 && !section.grid) card.append(el("div", { class: "stg-divider", "aria-hidden": "true" }));
     card.append(node);
   });
   wrap.append(card);
@@ -1388,13 +1590,34 @@ function renderBody(body, user, signedIn) {
     }
   }
 
+  if (!searching) {
+    column.prepend(
+      el(
+        "div",
+        { class: "stg-page-head" },
+        el("span", { class: "stg-page-ico", "aria-hidden": "true", html: icon(TAB_ICON[activeTab], 20) }),
+        el(
+          "span",
+          { class: "stg-page-text" },
+          el("h2", {}, TAB_LABEL[activeTab]),
+          el("p", {}, TAB_DESC[activeTab] || "")
+        )
+      )
+    );
+  } else if (shown > 0) {
+    column.prepend(
+      el("p", { class: "stg-search-count", "aria-live": "polite" },
+        `${shown} setting${shown === 1 ? "" : "s"} match "${query.trim()}"`)
+    );
+  }
   if (searching && shown === 0) {
     column.append(
       el(
         "div",
         { class: "stg-empty" },
         el("span", { class: "stg-empty-ico", html: icon("search", 32) }),
-        el("p", {}, `No settings match "${query.trim()}"`)
+        el("p", {}, `No settings match "${query.trim()}"`),
+        el("span", { class: "stg-empty-hint" }, "Try a shorter word — \"theme\", \"speed\" or \"font\".")
       )
     );
   }
@@ -1494,7 +1717,21 @@ function renderSheet(user, signedIn) {
           ? "narrow-page"
           : "narrow-list";
     crumbPage.textContent =
-      narrow && !narrowPage ? "Settings" : searching ? "Search results" : TAB_LABEL[activeTab];
+      narrow && !narrowPage
+        ? "Settings"
+        : searching
+          ? "Search results"
+          : activeTab === "themes" || activeTab === "fonts"
+            ? `Appearance › ${TAB_LABEL[activeTab]}`
+            : TAB_LABEL[activeTab];
+    // Sub-row current picks (preset / font name) stay fresh after an
+    // Apply on their pages.
+    const presetName = THEME_PRESETS.find((p) => p.id === getAppliedPresetId())?.name;
+    const fontName = FONTS.find((f) => f.id === getFont())?.name;
+    for (const [id, node] of navRows) {
+      const value = node.querySelector(".stg-nav-value");
+      if (value) value.textContent = id === "themes" ? (presetName || "").replace(" (default)", "") : id === "fonts" ? fontName || "" : "";
+    }
     backBtn.hidden = !(narrow && narrowPage && !searching);
     for (const [id, node] of navRows) {
       const on = !searching && id === activeTab;
@@ -1593,12 +1830,13 @@ function renderSheet(user, signedIn) {
   const navScroll = el("div", { class: "stg-nav-scroll" });
   for (const [group, tabs] of GROUPS) {
     navScroll.append(el("div", { class: "stg-nav-group" }, group));
-    for (const [id, label, ico] of tabs) {
+    for (const [id, label, ico, kind] of tabs) {
       const node = el(
         "button",
         {
-          class: "stg-nav-row",
+          class: "stg-nav-row" + (kind === "sub" ? " sub" : ""),
           type: "button",
+          "data-tab": id,
           onclick: () => {
             activeTab = id;
             if (query) {
@@ -1611,8 +1849,9 @@ function renderSheet(user, signedIn) {
             paintBody();
           },
         },
-        el("span", { class: "stg-nav-ico", html: icon(ico, 16) }),
+        el("span", { class: "stg-nav-ico", html: icon(ico, kind === "sub" ? 14 : 16) }),
         el("span", { class: "stg-nav-label" }, label),
+        kind === "sub" ? el("span", { class: "stg-nav-value" }) : null,
         el("span", { class: "stg-nav-chev", "aria-hidden": "true", html: icon("chevronRight", 14) })
       );
       navRows.set(id, node);

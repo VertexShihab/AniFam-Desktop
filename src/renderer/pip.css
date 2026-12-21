@@ -13,7 +13,7 @@ html, body.pip-body {
   height: 100%;
   overflow: hidden;
   background: #000;
-  font-family: "Inter", "DM Sans", system-ui, sans-serif;
+  font-family: var(--app-font, "DM Sans", system-ui, sans-serif);
   user-select: none;
   -webkit-user-select: none;
 }

@@ -357,9 +357,9 @@ body.reduce-motion .p-ambient { transition: none; }
    light surfaces), the popup takes the same tinted surfaces instead
    of the plain copies above — same mixes, same bases. Untinted
    light keeps the plain values, exactly like the app. The popup
-   also takes the app's light face (DM Sans; dark stays Inter). */
+   also takes the app face (Inter in both themes, font parity). */
 [data-theme="light"] .p-menu {
-  font-family: "DM Sans", "Segoe UI", system-ui, sans-serif;
+  font-family: var(--app-font, "DM Sans", "Segoe UI", system-ui, sans-serif);
 }
 [data-theme="light"][data-tinted="1"] .p-menu {
   --bg: color-mix(in srgb, rgb(var(--tint-rgb)) 7%, #f6f4f8);

@@ -52,6 +52,11 @@
   --stg-selected: rgba(255, 255, 255, 0.09);
   --stg-search-fill: rgba(255, 255, 255, 0.07);
   --stg-toggle-off: rgba(255, 255, 255, 0.16);
+  /* Settings' own marker colour (user 2026-12-21: no red here).
+     Periwinkle — the update-progress colour he picked — instead of
+     the poster accent, which read red on the nav icon, the applied
+     preset card edge and the accent-mode chip. */
+  --stg-mark: #8191dc;
   position: relative;
   display: grid;
   grid-template:
@@ -90,6 +95,7 @@
   --stg-selected: rgba(0, 0, 0, 0.09);
   --stg-search-fill: var(--ov-1);
   --stg-toggle-off: rgba(0, 0, 0, 0.16);
+  --stg-mark: #5566b8;
 }
 
 /* ------------------------- category column ------------------------- */
@@ -199,7 +205,7 @@
 .stg-nav-row:hover { background: var(--stg-hover); color: var(--text); }
 .stg-nav-row.on { background: var(--stg-selected); color: var(--text); }
 .stg-nav-ico { display: grid; place-items: center; width: 20px; flex: none; }
-.stg-nav-row.on .stg-nav-ico { color: var(--accent); }
+.stg-nav-row.on .stg-nav-ico { color: var(--stg-mark); }
 .stg-nav-label { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .stg-nav-chev { display: none; place-items: center; color: var(--faint); flex: none; }
 
@@ -348,9 +354,9 @@
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
   transition: transform 160ms var(--ease);
 }
-.stg-sw input:checked + .track { background: var(--accent); }
+.stg-sw input:checked + .track { background: var(--stg-mark); }
 .stg-sw input:checked + .track::after { transform: translateX(18px); background: #fff; }
-.stg-sw input:focus-visible + .track { outline: 2px solid var(--accent-soft); outline-offset: 2px; }
+.stg-sw input:focus-visible + .track { outline: 2px solid color-mix(in srgb, var(--stg-mark) 65%, transparent); outline-offset: 2px; }
 
 /* Dropdown: ytm-rs's 36px glass button; the menu opens below it now
    that the card no longer clips its corners. */
@@ -429,7 +435,7 @@
   border-bottom-width: 2px;
   border-radius: 6px;
   background: var(--ov-1);
-  font: 600 12px "Inter", "DM Sans", system-ui, sans-serif;
+  font: 600 12px var(--app-font, "DM Sans", system-ui, sans-serif);
   color: var(--muted);
   white-space: nowrap;
 }
@@ -593,8 +599,8 @@ body.reduce-motion .stg-sheet { transform: none; }
 [data-theme="light"] .thm-card { background: rgba(0, 0, 0, 0.03); }
 .thm-card:hover { border-color: var(--line-2); transform: translateY(-1px); }
 .thm-card.on {
-  border-color: var(--accent-edge);
-  box-shadow: inset 0 0 0 1px var(--accent-edge);
+  border-color: color-mix(in srgb, var(--stg-mark) 55%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--stg-mark) 55%, transparent);
 }
 .thm-preview {
   position: relative;
@@ -664,7 +670,28 @@ body.reduce-motion .stg-sheet { transform: none; }
   border: 1px solid var(--line-2);
 }
 .thm-apply { min-width: 84px; }
+/* Font picker cards reuse .thm-card; the preview shows the face
+   itself — big Aa plus a real UI line — in that card's own font. */
+.fnt-preview {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  min-height: 52px;
+  padding: 6px 2px 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.fnt-aa { font-size: 40px; font-weight: 700; line-height: 1; color: var(--text); }
+.fnt-sample { font-size: 14.5px; font-weight: 600; color: var(--muted); }
 .thm-apply:disabled { opacity: 1; cursor: default; }
+/* Accent-mode chip (Poster tint / AniFam red) selected state: the
+   sheet's marker colour, not the accent — the accent is the thing
+   being picked and its red wash read as decoration (user
+   2026-12-21). The labelled AniFam-red dot itself stays red. */
+.stg .ac-chip.on {
+  border-color: color-mix(in srgb, var(--stg-mark) 55%, transparent);
+  background: color-mix(in srgb, var(--stg-mark) 16%, transparent);
+}
 @media (max-width: 640px) {
   .thm-grid { grid-template-columns: minmax(0, 1fr); }
 }
@@ -688,3 +715,265 @@ body.reduce-motion .thm-card:hover { transform: none; }
   --stg-selected: rgba(255, 255, 255, 0.10);
   --stg-search-fill: rgba(255, 255, 255, 0.09);
 }
+
+/* Appearance sub-pages (2026-12-21): Theme presets and Font sit
+   under Appearance in the nav instead of one long crammed page.
+   Indented rows with a guide line and the current pick beside the
+   label; the Appearance page carries matching jump rows. Quiet
+   glass, sheet tokens only — no new colour. */
+.stg-nav-row.sub {
+  height: 30px;
+  margin-left: 20px;
+  width: calc(100% - 20px);
+  padding-left: 12px;
+  border-left: 1px solid var(--line);
+  border-radius: 0 8px 8px 0;
+  font-size: 13px;
+  font-weight: 500;
+}
+.stg-nav-row.sub .stg-nav-ico { width: 16px; color: var(--faint); }
+.stg-nav-row.sub.on .stg-nav-ico { color: var(--stg-mark); }
+.stg-nav-value {
+  flex: none;
+  max-width: 72px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--faint);
+}
+.stg-nav-row.on .stg-nav-value { color: var(--muted); }
+.stg-nav-row:focus-visible,
+.stg-link-row:focus-visible,
+.thm-card:focus-within {
+  outline: 2px solid color-mix(in srgb, var(--stg-mark) 65%, transparent);
+  outline-offset: -2px;
+}
+.stg-link-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 58px;
+  padding: 13px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.stg-link-row .pf-sw-text { flex: 1; min-width: 0; }
+.stg-link-row .pf-sw-text b { font-size: 14.5px; font-weight: 600; }
+.stg-link-value { font-size: 13px; font-weight: 500; color: var(--muted); }
+.stg-link-chev { display: grid; place-items: center; color: var(--faint); flex: none; }
+.stg-link-row:hover .stg-link-chev { color: var(--text); }
+@media (max-width: 859px) {
+  .stg-nav-row.sub { height: 38px; }
+}
+.stg-nav-row.sub { gap: 8px; }
+.stg-nav-value { max-width: 60px; font-size: 11px; }
+.stg-nav-row.sub { gap: 6px; padding-left: 8px; font-size: 12.5px; }
+.stg-nav-row.sub .stg-nav-ico { width: 14px; }
+.stg-nav-value { max-width: 52px; margin-left: auto; }
+
+/* Whole-settings UI/UX pass (2026-12-21, user: puro app settings,
+   not just Appearance). Direction: quiet glass chrome, periwinkle
+   marker, poster colour stays in the backdrop — craft in spacing,
+   grouping and control consistency, no new colour or glow.
+   - nav icons sit in soft tiles, rows a touch taller, sub-row
+     labels no longer truncate beside their value;
+   - every page opens with icon + title + one plain line;
+   - toggle rows are one big target with a hover wash;
+   - buttons / dropdowns / segmented share one height language;
+   - subtitles get a live preview frame; shortcuts read as a
+     compact two-column grid; About leads with the app mark;
+   - Reset sits in its own card, apart from everyday toggles. */
+.stg { grid-template-columns: 248px minmax(0, 1fr); }
+.stg-nav { padding: 16px 12px 12px; }
+.stg-search { height: 36px; border-radius: 10px; }
+.stg-nav-group {
+  padding: 20px 10px 8px;
+  font-size: 11px;
+  letter-spacing: 0.8px;
+  text-transform: uppercase;
+}
+.stg-nav-group:first-child { padding-top: 12px; }
+.stg-nav-row { height: 36px; gap: 10px; border-radius: 9px; }
+.stg-nav-ico {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  background: var(--ov-1);
+  color: var(--muted);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.stg-nav-row:hover .stg-nav-ico { color: var(--text); }
+.stg-nav-row.on .stg-nav-ico {
+  background: color-mix(in srgb, var(--stg-mark) 18%, transparent);
+  color: var(--stg-mark);
+}
+.stg-nav-row.sub { margin-left: 18px; width: calc(100% - 18px); height: 32px; }
+.stg-nav-row.sub .stg-nav-ico { width: 22px; height: 22px; border-radius: 6px; background: transparent; }
+.stg-nav-row.sub.on .stg-nav-ico { background: color-mix(in srgb, var(--stg-mark) 18%, transparent); }
+.stg-nav-value { max-width: 64px; }
+
+/* Page header inside the column. */
+.stg-page-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 2px 2px 20px;
+}
+.stg-page-ico {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--stg-mark) 16%, transparent);
+  color: var(--stg-mark);
+}
+.stg-page-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.stg-page-text h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.3px;
+  color: var(--text);
+}
+.stg-page-text p { margin: 0; font-size: 13px; line-height: 1.45; color: var(--muted); }
+.stg-search-count {
+  margin: 2px 2px 16px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.stg-empty-hint { margin-top: 6px; font-size: 13px; color: var(--faint); }
+
+/* Rows: calmer rhythm, toggle rows answer hover as one target. */
+.stg-card { padding: 4px 20px; border-radius: 16px; }
+.stg-row { min-height: 60px; }
+.stg-row-toggle { cursor: pointer; border-radius: 10px; margin: 0 -10px; padding-left: 10px; padding-right: 10px; transition: background-color var(--fast) var(--ease); }
+.stg-row-toggle:hover { background: var(--stg-hover); }
+.stg-section + .stg-section { margin-top: 26px; }
+.stg-section-head h3 { font-size: 15px; letter-spacing: -0.1px; }
+
+/* One control language: 36px tall, 10px radius, quiet fill,
+   visible focus, pressed state. */
+.stg .btn {
+  min-height: 36px;
+  padding: 8px 16px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  transition: background-color var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+.stg .btn.small { min-height: 34px; padding: 7px 14px; font-size: 13px; }
+.stg .btn:active { transform: translateY(1px); }
+.stg .btn:focus-visible,
+.stg-dd-btn:focus-visible,
+.stg .pf-seg-btn:focus-visible,
+.stg-step-btn:focus-visible,
+.stg-head-btn:focus-visible,
+.stg-search-clear:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--stg-mark) 65%, transparent);
+  outline-offset: 2px;
+}
+.stg-seg { padding: 3px; border-radius: 10px; background: var(--ov-1); border: 0; }
+.stg-seg .pf-seg-btn { min-height: 30px; border-radius: 7px; font-size: 13px; }
+.stg-dd-btn { border-radius: 10px; }
+.stg-dd-menu { border-radius: 12px; padding: 5px; }
+.stg .pf-dd-item { border-radius: 8px; padding: 9px 10px; font-size: 13px; }
+.stg .pf-dd-ok { color: var(--stg-mark); }
+.stg-stepper { border-radius: 10px; }
+.stg .bk-row .btn { flex: none; }
+
+/* Subtitle live preview frame. */
+.stg-sub-preview-row { padding-top: 14px; }
+.stg-sub-preview {
+  position: relative;
+  width: 100%;
+  height: 168px;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid var(--line-2);
+  background:
+    radial-gradient(120% 90% at 78% 8%, rgba(129, 145, 220, 0.35), transparent 55%),
+    radial-gradient(90% 80% at 12% 90%, rgba(255, 122, 0, 0.22), transparent 55%),
+    linear-gradient(160deg, #23202e 0%, #14121c 55%, #0c0a12 100%);
+}
+.stg-sub-preview-tag {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  padding: 3px 8px;
+  border-radius: var(--pill);
+  background: rgba(0, 0, 0, 0.45);
+  color: rgba(255, 255, 255, 0.85);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.4px;
+}
+.stg-sub-preview-line {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 88%;
+  padding: 2px 10px;
+  border-radius: 6px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-align: center;
+  white-space: nowrap;
+  transition: bottom var(--fast) var(--ease), font-size var(--fast) var(--ease);
+}
+
+/* Shortcuts: compact two-column grid instead of 20 tall rows. */
+.stg-card-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 28px;
+  padding-top: 8px;
+  padding-bottom: 8px;
+}
+.stg-card-grid .stg-row { min-height: 44px; padding: 8px 0; gap: 12px; }
+.stg-card-grid .stg-row .pf-sw-text b { font-size: 13px; font-weight: 500; color: var(--muted); }
+.stg-kbd { border-radius: 7px; padding: 5px 9px; box-shadow: 0 1px 0 var(--line-2); }
+@media (max-width: 1120px) {
+  .stg-card-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* About brand row. */
+.stg-about-brand { min-height: 72px; }
+.stg-about-mark {
+  width: 46px;
+  height: 46px;
+  flex: none;
+  border-radius: 12px;
+  object-fit: cover;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+}
+.stg-about-brand .pf-sw-text b { font-size: 17px; letter-spacing: -0.2px; }
+
+@media (max-width: 1120px) {
+  .stg[data-mode="wide"] { grid-template-columns: 216px minmax(0, 1fr); }
+}
+@media (max-width: 859px) {
+  .stg-nav-row { height: 44px; }
+  .stg-nav-row.sub { height: 40px; }
+  .stg-page-head { margin-bottom: 16px; }
+  .stg-sub-preview { height: 140px; }
+  .stg-sub-preview-line { white-space: normal; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stg-row-toggle, .stg .btn, .stg-nav-ico, .stg-sub-preview-line { transition: none; }
+  .stg .btn:active { transform: none; }
+}
+body.reduce-motion .stg-row-toggle,
+body.reduce-motion .stg .btn,
+body.reduce-motion .stg-nav-ico,
+body.reduce-motion .stg-sub-preview-line { transition: none; }
+body.reduce-motion .stg .btn:active { transform: none; }
+.stg.stg-scrolling .stg-row-toggle,
+.stg.stg-scrolling .stg .btn { transition: none; }

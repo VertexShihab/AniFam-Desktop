@@ -46,7 +46,7 @@ export const THEME_PRESETS = [
     accent: null, // poster mode, no pinned colour, no surface vars
     dark: null,
     light: null,
-    swatches: ["#0c0a0e", "#1c1820", "#ff3048", "#f6f4f8"],
+    swatches: ["#0c0a0e", "#1c1820", "#8191dc", "#f6f4f8"],
   },
   {
     id: "crimson",

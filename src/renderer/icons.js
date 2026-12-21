@@ -67,6 +67,11 @@ const BODIES = {
   menu: `<path d="M4 6.5h16M4 12h16M4 17.5h16" />`,
   refresh: `<path d="M20 12a8 8 0 1 1-2.34-5.66" /><path d="M20 3.5V8h-4.5" />`,
   play: solid("M7 4.6v14.8L19.5 12z"),
+  // Settings-category variant: a plain outline triangle on the same
+  // grid/stroke/currentColor as the other category icons (shield,
+  // droplet, gear…), so Playback reads as one of the set — not a
+  // colourful/filled mark of its own. Transport play above stays solid.
+  playOutline: `<path d="M7.8 5.2v13.6L18.2 12z" />`,
   // Solid, like play: two stroked bars at any weight read thinner than the
   // filled triangle next to them.
   pause: solid("M8 5h2.8v14H8zM13.2 5H16v14h-2.8z"),
