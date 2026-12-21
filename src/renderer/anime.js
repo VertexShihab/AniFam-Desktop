@@ -632,10 +632,12 @@ export function episodesSection(anime, opts = {}) {
       sortBtn,
       rangeRail ? null : rangeBtn,
       rangeDlBtn
-    ),
-    rangeRail,
-    body
+    )
   );
+  // Native append() stringifies null into a visible "null" text node
+  // (single-range titles have no rail) — only append a real rail.
+  if (rangeRail) wrap.append(rangeRail);
+  wrap.append(body);
 
   function paint() {
     clear(body);

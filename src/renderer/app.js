@@ -26,7 +26,7 @@ import {
 } from "./dom.js";
 import { icon, winGlyph } from "./icons.js";
 import { listView } from "./list.js";
-import { openSignIn, requireSignIn } from "./modal.js";
+import { closeModal, openSignIn, requireSignIn } from "./modal.js";
 import { initMediaKeys } from "./mediakeys.js";
 import { initGamepad } from "./gamepad.js";
 import * as store from "./store.js";
@@ -929,6 +929,27 @@ function ensurePlayer() {
         remountWatch();
         watchSession?.page.setMini(false);
       },
+      // Feature 8 shell sync: PiP placeholder wording, and on return
+      // the shell follows whichever episode PiP ended on (Up next may
+      // have moved it). Returning false lets the player resume and
+      // decide full-player vs mini by where the user is browsing.
+      onEnterPip: () => watchSession?.page.setMini(true, "pip"),
+      onExitPip: () => {
+        remountWatch();
+        watchSession?.page.setMini(false);
+      },
+      onPipReturn: (ctx) => {
+        activeCtx = ctx;
+        if (watchSession && sameAnime(watchSession.ctx?.animeId, ctx.animeId)) {
+          watchSession.ctx = ctx;
+          watchSession.page.setData({
+            ctx,
+            anime: watchSession.anime || partialAnime(ctx),
+            episodes: watchSession.episodes,
+          });
+        }
+        return false;
+      },
       onOpen: (ctx) => mediaKeys?.update(ctx),
       onNext: () => stepEpisode(1),
       onPrev: () => stepEpisode(-1),
@@ -1253,6 +1274,15 @@ async function playRecommended(item) {
   }
   playWatchEpisode(target, item);
 }
+
+/* Feature 5: card hover preview Play — direct play (resume episode,
+   else episode 1) through the same path as Recommended. */
+window.addEventListener("anifam:play-anime", (e) => {
+  const anime = e.detail?.anime;
+  if (!anime?.id) return;
+  e.preventDefault();
+  playRecommended(anime);
+});
 
 function remountWatch() {
   if (!watchSession || !player) return;
@@ -1923,6 +1953,18 @@ async function historyView(gen) {
   // state below already explains itself, so no stats block then.
   const stats = rows.length ? (await import("./stats.js")).statsSection() : null;
   if (gen != null && !isNavCurrent(gen)) return;
+  // Round 80 (feature 10): windowed rendering for very large history
+  // lists — only rows near the viewport exist in the DOM, spacers keep
+  // the scrollbar identical. Below the threshold every row renders
+  // exactly as before. See virtual-list.js.
+  const { createVirtualList } = await import("./virtual-list.js");
+  if (gen != null && !isNavCurrent(gen)) return;
+  const vlist = createVirtualList({
+    container: list,
+    estimateHeight: () => 108, // 82px poster + padding/borders
+    renderItem: (entry) => buildRow(entry),
+    keyOf: (entry) => entry.episodeId,
+  });
 
   function paint() {
     clear(view);
@@ -1948,6 +1990,7 @@ async function historyView(gen) {
     wrap.replaceChildren(...[head, stats, list].filter(Boolean));
 
     if (!rows.length) {
+      vlist.destroy();
       list.append(
         el(
           "div",
@@ -1960,81 +2003,84 @@ async function historyView(gen) {
       return;
     }
 
-    const frag = document.createDocumentFragment();
-    for (const entry of rows) {
-      const done = entry.time >= entry.duration - 15;
-      const pct = Math.min(100, Math.round(((entry.time || 0) / entry.duration) * 100));
-      const meta = [
-        entry.epNumber ? `Episode ${entry.epNumber}` : null,
-        done ? "Watched" : `${fmtTime(entry.time || 0)} of ${fmtTime(entry.duration)}`,
-        entry.ts ? fmtDate(entry.ts) : null,
-      ]
-        .filter(Boolean)
-        .join(" · ");
-      const resume = () =>
-        openPlayerFor({
-          animeId: entry.animeId,
-          animeTitle: entry.animeTitle,
-          poster: entry.poster,
-          slug: entry.slug,
-          epId: entry.episodeId,
-          epNumber: entry.epNumber,
-          epTitle: entry.epTitle,
-          track: entry.track,
-        });
-      const remove = histRemoveTemplate().cloneNode(true);
-      const rowEl = el(
-        "div",
-        {
-          class: "cw-row hist-row",
-          role: "button",
-          tabindex: "0",
-          "aria-label": `${entry.animeTitle || "Unknown anime"}, episode ${entry.epNumber ?? ""}`,
-          onclick: resume,
-          onkeydown: (e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              resume();
-            }
-          },
+    vlist.setItems(rows);
+  }
+
+  function buildRow(entry) {
+    const done = entry.time >= entry.duration - 15;
+    const pct = Math.min(100, Math.round(((entry.time || 0) / entry.duration) * 100));
+    const meta = [
+      entry.epNumber ? `Episode ${entry.epNumber}` : null,
+      done ? "Watched" : `${fmtTime(entry.time || 0)} of ${fmtTime(entry.duration)}`,
+      entry.ts ? fmtDate(entry.ts) : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const resume = () =>
+      openPlayerFor({
+        animeId: entry.animeId,
+        animeTitle: entry.animeTitle,
+        poster: entry.poster,
+        slug: entry.slug,
+        epId: entry.episodeId,
+        epNumber: entry.epNumber,
+        epTitle: entry.epTitle,
+        track: entry.track,
+      });
+    const remove = histRemoveTemplate().cloneNode(true);
+    const rowEl = el(
+      "div",
+      {
+        class: "cw-row hist-row",
+        role: "button",
+        tabindex: "0",
+        "aria-label": `${entry.animeTitle || "Unknown anime"}, episode ${entry.epNumber ?? ""}`,
+        onclick: resume,
+        onkeydown: (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            resume();
+          }
         },
-        el(
-          "div",
-          { class: "cw-poster" },
-          img(api.assetUrl(entry.poster), entry.animeTitle || "", ""),
-          entry.epNumber ? el("span", { class: "cw-ep" }, `EP ${entry.epNumber}`) : null
-        ),
-        el(
-          "div",
-          { class: "cw-body" },
-          el("div", { class: "cw-title" }, entry.animeTitle || "Unknown anime"),
-          el("div", { class: "cw-meta" }, meta),
-          done ? null : el("div", { class: "cw-bar" }, el("i", { style: `width:${pct}%` }))
-        ),
-        done ? el("span", { class: "hist-done" }, "Watched") : null,
-        remove
-      );
-      remove.onclick = (e) => {
-        e.stopPropagation();
-        store.clearProgress(entry.episodeId);
-        rows.splice(rows.indexOf(entry), 1);
-        // Round 38: drop just this row. The old paint() rebuilt every
-        // row (800 of them) to remove one; the stats block above was
-        // built once and reused by paint() anyway, so nothing else on
-        // screen changes except the count. The last row falls back to
-        // paint() for the empty state.
-        if (!rows.length) {
-          paint();
-        } else {
-          rowEl.remove();
-          const count = wrap.querySelector(".cw-count");
-          if (count) count.textContent = `${rows.length} episode${rows.length === 1 ? "" : "s"}`;
-        }
-        toast("Removed from history");
-      };
-      frag.append(rowEl);
-    }
-    list.append(frag);
+      },
+      el(
+        "div",
+        { class: "cw-poster" },
+        img(api.assetUrl(entry.poster), entry.animeTitle || "", ""),
+        entry.epNumber ? el("span", { class: "cw-ep" }, `EP ${entry.epNumber}`) : null
+      ),
+      el(
+        "div",
+        { class: "cw-body" },
+        el("div", { class: "cw-title" }, entry.animeTitle || "Unknown anime"),
+        el("div", { class: "cw-meta" }, meta),
+        done ? null : el("div", { class: "cw-bar" }, el("i", { style: `width:${pct}%` }))
+      ),
+      done ? el("span", { class: "hist-done" }, "Watched") : null,
+      remove
+    );
+    remove.onclick = (e) => {
+      e.stopPropagation();
+      store.clearProgress(entry.episodeId);
+      rows.splice(rows.indexOf(entry), 1);
+      // Round 38: drop just this row. The old paint() rebuilt every
+      // row (800 of them) to remove one; the stats block above was
+      // built once and reused by paint() anyway, so nothing else on
+      // screen changes except the count. The last row falls back to
+      // paint() for the empty state.
+      if (!rows.length) {
+        paint();
+      } else {
+        // Round 80: hand the shortened list back to the windowed
+        // renderer — surviving rows are reused, the window refills
+        // from below, and the scroll position stays put.
+        vlist.setItems(rows);
+        const count = wrap.querySelector(".cw-count");
+        if (count) count.textContent = `${rows.length} episode${rows.length === 1 ? "" : "s"}`;
+      }
+      toast("Removed from history");
+    };
+    return rowEl;
   }
 
   paint();
@@ -2761,7 +2807,7 @@ function paintThemeBtn() {
   const resolved = resolvedTheme();
   if (themeBtn) {
     themeBtn.innerHTML = icon(resolved === "dark" ? "sun" : "moon", 16);
-    themeBtn.title = `Theme: ${resolved} (click for ${resolved === "dark" ? "light" : "dark"})`;
+    themeBtn.title = `Theme: ${resolved} (click or Ctrl+D for ${resolved === "dark" ? "light" : "dark"})`;
   }
   // Tint survives a theme flip in both themes now (light = soft pastel
   // wash); with no stored tint, fall back to the default violet.
@@ -2800,7 +2846,7 @@ function paintSidebarToggle() {
   const ico = document.getElementById("sidebar-toggle-ico");
   if (ico) ico.innerHTML = icon(collapsed ? "chevronRight" : "chevronLeft", 18);
   if (sidebarToggle) {
-    sidebarToggle.title = collapsed ? "Expand sidebar" : "Collapse sidebar";
+    sidebarToggle.title = collapsed ? "Expand sidebar (Ctrl+B)" : "Collapse sidebar (Ctrl+B)";
     sidebarToggle.setAttribute("aria-label", collapsed ? "Expand sidebar" : "Collapse sidebar");
     sidebarToggle.setAttribute("aria-expanded", String(!collapsed));
     const label = sidebarToggle.querySelector(".nav-label");
@@ -2808,10 +2854,24 @@ function paintSidebarToggle() {
   }
 }
 paintSidebarToggle();
-sidebarToggle?.addEventListener("click", () => {
+function toggleSidebar() {
   const collapsed = document.documentElement.classList.toggle("sidebar-collapsed");
   try { localStorage.setItem("anifam.sidebar-state", collapsed ? "collapsed" : "expanded"); } catch { /* ignore */ }
   paintSidebarToggle();
+}
+sidebarToggle?.addEventListener("click", toggleSidebar);
+// Ctrl/Cmd+B toggles the sidebar from anywhere in the app (the VS Code
+// convention; no other app or player shortcut uses it — the player's
+// _key ignores Ctrl/Cmd combos entirely). Plain B stays free for
+// typing, and Shift/Alt combos belong to the OS/browser. In player
+// fullscreen the sidebar is not on screen, so the press is ignored
+// rather than silently flipping the persisted state behind the video.
+window.addEventListener("keydown", (e) => {
+  if (e.code !== "KeyB" || !(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+  if (document.fullscreenElement) return;
+  e.preventDefault();
+  if (e.repeat) return;
+  toggleSidebar();
 });
 
 // The sidebar gear opens the Settings sheet over the current page:
@@ -2822,6 +2882,126 @@ settingsBtn?.addEventListener("click", () => {
   if (location.hash === "#/settings") route();
   else location.hash = "#/settings";
 });
+
+/* Round 77: app shortcuts (Settings > Shortcuts lists them all).
+   Ctrl/Cmd+1..7 jump to the sidebar pages in sidebar order,
+   Ctrl/Cmd+, toggles Settings, Ctrl/Cmd+D flips the theme,
+   Ctrl/Cmd+R reloads the current page (the top-bar reload button),
+   and Ctrl/Cmd+W closes the top layer: dialog, then Settings, then
+   the player — from the watch page that is Back to the preserved
+   page, from the mini card it closes playback. It never closes the
+   app window. Plain Esc closes one layer at a time in the same
+   order (popover, dialog, Settings, search suggestions/bar), then
+   the player's own Esc takes over (menu, countdown, mini restore,
+   close). The player's _key ignores Ctrl/Cmd combos, so none of
+   these fight playback keys; Shift/Alt combos stay with the OS.
+   In element fullscreen the page shortcuts are ignored (their
+   surfaces are not on screen), except Ctrl+W, which closes the
+   player and leaves fullscreen with it. A dialog owns the screen
+   the same way: only Esc and Ctrl+W answer while one is open. */
+const PAGE_SHORTCUTS = ["#/", "#/genres", "#/community", "#/mylist", "#/history", "#/downloads", "#/profile"];
+const modalIsOpen = () => !document.getElementById("modal-root").hidden;
+const settingsIsOpen = () => !!settingsMod?.isSettingsOpen?.();
+const watchIsMounted = () =>
+  !!player?.isOpen && !!watchSession?.mounted && view.contains(watchSession.page.node);
+
+function goToPage(hash) {
+  if (settingsIsOpen()) {
+    // Already on that page behind the sheet: just close the sheet,
+    // no reload. Any other page routes normally, which closes the
+    // sheet on its way in (and shrinks a watch page to mini).
+    if (settingsBackdropHash === hash && !watchIsMounted()) settingsMod.closeSettings();
+    else location.hash = hash;
+    return;
+  }
+  if (watchIsMounted()) {
+    if (hash !== watchSession.returnHash) {
+      location.hash = hash;
+      return;
+    }
+    // Deliberate jump to the page underneath the watch page (the
+    // Home-from-watch case): route() alone would only refresh the
+    // watch data, so unmount to mini first, then route for real.
+    watchSession.scroll = view.scrollTop;
+    watchSession.preserved = null;
+    watchSession.mounted = false;
+    if (!player.miniMode) player.enterMini();
+    detachPlayerRoot();
+    route();
+    return;
+  }
+  if (location.hash === hash) route();
+  else location.hash = hash;
+}
+
+window.addEventListener("keydown", (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+  const digit = /^Digit([1-7])$/.exec(e.code) || /^Numpad([1-7])$/.exec(e.code);
+  const action = digit ? "page" : { Comma: "settings", KeyD: "theme", KeyR: "reload", KeyW: "close" }[e.code];
+  if (!action) return;
+  // preventDefault even when the layer guards below ignore the
+  // press: Ctrl+R/W/D must never reload, close or bookmark the
+  // WebView itself.
+  e.preventDefault();
+  if (e.repeat) return;
+  if (action === "close") {
+    closePopovers();
+    suggestBox.hidden = true;
+    if (modalIsOpen()) closeModal();
+    else if (settingsIsOpen()) settingsMod.closeSettings();
+    else if (player?.isOpen) player.close();
+    return;
+  }
+  if (modalIsOpen() || document.fullscreenElement) return;
+  if (action === "page") goToPage(PAGE_SHORTCUTS[Number(digit[1]) - 1]);
+  else if (action === "settings") {
+    if (settingsIsOpen()) settingsMod.closeSettings();
+    else if (location.hash === "#/settings") route();
+    else location.hash = "#/settings";
+  } else if (action === "theme") {
+    setTheme(resolvedTheme() === "dark" ? "light" : "dark");
+  } else if (action === "reload" && !settingsIsOpen()) {
+    route();
+  }
+});
+
+/* Esc, one layer at a time. Capture on window so this runs before
+   the player's document-capture handler and the modal/settings
+   bubble handlers; layers it does not own are left untouched: a
+   Settings dropdown and the Settings search text answer first
+   (settings.js), and with nothing above the player the player's
+   own Esc runs (menu, countdown, mini restore, close). */
+window.addEventListener(
+  "keydown",
+  (e) => {
+    if (e.key !== "Escape" || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    if (document.querySelector(".stg-dd-menu:not([hidden])")) return;
+    const stgSearch = document.querySelector(".stg-search-input");
+    if (settingsIsOpen() && document.activeElement === stgSearch && stgSearch.value) return;
+    const closeLayer = (fn) => {
+      e.preventDefault();
+      e.stopPropagation();
+      fn();
+    };
+    if (document.querySelector(".popover, .an-menu")) return closeLayer(closePopovers);
+    // closeModal also clears the community post dialog, which
+    // mounts into #modal-root without openModal and had no Esc.
+    if (modalIsOpen()) return closeLayer(closeModal);
+    // Settings over the watch page / mini card is the top layer:
+    // Esc closes the sheet, not the player behind it.
+    if (settingsIsOpen()) return closeLayer(() => settingsMod.closeSettings());
+    if (!suggestBox.hidden) return closeLayer(() => { suggestBox.hidden = true; });
+    if (document.activeElement === searchBox && searchForm.classList.contains("open")) {
+      return closeLayer(closeSearch);
+    }
+    // A text field (episode search and friends) owns the first Esc:
+    // blur it, so the next Esc reaches the player/page. Range
+    // inputs are not text fields here — seek/volume Esc stays the
+    // player's, as before.
+    if (isTextField(e.target)) return closeLayer(() => e.target.blur?.());
+  },
+  true
+);
 
 // Reduce motion is read from storage on startup; the switch itself lives in
 // the Settings sheet (motion.md: motion is optional, never the only signal).
@@ -2909,7 +3089,7 @@ syncWinMax();
    anchor, one SVG, a label (round 43) and the native title tooltip.
    It is built here rather than in index.html, as before. */
 const myListNav = document.querySelector('#nav a[data-nav="#/mylist"]');
-const historyNav = el("a", { href: "#/history", "data-nav": "#/history", "data-icon": "clock", title: "History" }, el("span", { class: "nav-ico" }), el("span", { class: "nav-label" }, "History"));
+const historyNav = el("a", { href: "#/history", "data-nav": "#/history", "data-icon": "clock", title: "History (Ctrl+5)" }, el("span", { class: "nav-ico" }), el("span", { class: "nav-label" }, "History"));
 historyNav.addEventListener("click", () => {
   if (historyNav.getAttribute("href") === location.hash) route();
 });
@@ -2928,7 +3108,7 @@ function paintListBadge(count) {
   }
   badge.textContent = count > 99 ? "99+" : String(count);
   badge.hidden = count <= 0;
-  anchor.title = count > 0 ? `My list — ${count} show${count === 1 ? "" : "s"} with new episodes` : "My list";
+  anchor.title = count > 0 ? `My list — ${count} show${count === 1 ? "" : "s"} with new episodes (Ctrl+4)` : "My list (Ctrl+4)";
 }
 
 // Sidebar + top-bar icons (icons.js). data-icon on each nav link.

@@ -1082,6 +1082,215 @@ fn open_with_shell(target: &str) -> bool {
     }
 }
 
+/* --------------------- picture-in-picture window -------------------------- */
+
+/// Feature 8: the always-on-top PiP window (label `pip`, pip.html).
+///
+/// Native video PiP (`requestPictureInPicture`) cannot carry AniFam's own
+/// chrome — no CC / Cast / settings at the top, no Up next list — so PiP
+/// is a second Tauri window instead: frameless, resizable, draggable by
+/// its top bar, `always_on_top` so it floats over other apps. A live HLS
+/// stream cannot move between webviews, so playback hands off by state
+/// (episode, time, track, server, quality, subtitle — shaped by
+/// player.js, relayed here untouched as JSON): the PiP window restarts
+/// the stream at that time, the main player suspends, and closing or
+/// expanding PiP returns the then-current state for the main player to
+/// resume from. `handoff` is the state PiP was opened with (kept so a
+/// PiP reload can re-read it); `last` is the freshest state PiP reported,
+/// which is what an unexpected PiP death (crash, OS kill) resumes from;
+/// `clean_close` marks closes that already returned their state, so the
+/// Destroyed handler does not resume playback a second time.
+#[derive(Default)]
+struct PipState {
+    handoff: Mutex<Option<serde_json::Value>>,
+    last: Mutex<Option<serde_json::Value>>,
+    clean_close: AtomicBool,
+}
+
+const PIP_LABEL: &str = "pip";
+const PIP_WIDTH: f64 = 480.0;
+const PIP_HEIGHT: f64 = 270.0;
+/// Extra height the Up next / settings / cast panel adds under the video.
+const PIP_PANEL_HEIGHT: f64 = 248.0;
+/// A handoff/report is one episode's state — anything near this size is
+/// not that, and relaying it would only waste the IPC channel.
+const PIP_PAYLOAD_MAX: usize = 256 * 1024;
+
+fn pip_payload_ok(payload: &serde_json::Value) -> bool {
+    payload.is_object() && payload.to_string().len() <= PIP_PAYLOAD_MAX
+}
+
+/// Open (or re-focus and re-hand-off) the PiP window with `payload` as
+/// the playback state to resume from. Created from Rust, not JS, so the
+/// renderer needs no window-creation permission; the window itself only
+/// needs drag/resize/listen (capabilities/default.json).
+#[tauri::command]
+fn pip_open(
+    app: AppHandle,
+    state: State<'_, PipState>,
+    payload: serde_json::Value,
+) -> Result<(), String> {
+    if !pip_payload_ok(&payload) {
+        return Err("invalid PiP state".to_string());
+    }
+    *state.handoff.lock().unwrap() = Some(payload.clone());
+    *state.last.lock().unwrap() = Some(payload.clone());
+    state.clean_close.store(false, Ordering::SeqCst);
+
+    if let Some(win) = app.get_webview_window(PIP_LABEL) {
+        // Already floating: hand it the new episode and bring it forward
+        // instead of stacking a second PiP window.
+        let _ = app.emit("pip:handoff", payload);
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        PIP_LABEL,
+        tauri::WebviewUrl::App("pip.html".into()),
+    )
+    .title("AniFam — Picture in picture")
+    .inner_size(PIP_WIDTH, PIP_HEIGHT)
+    .min_inner_size(320.0, 180.0)
+    .decorations(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .resizable(true)
+    .focused(true)
+    // Same UA as the main window (tauri.conf.json): the builder-created
+    // window does not inherit the config window's userAgent.
+    .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+    .background_color(tauri::window::Color(12, 10, 14, 255));
+
+    // Land bottom-right over the main window, where the in-app mini card
+    // sits, so the pop-out reads as the same player leaving the page.
+    if let Some(main) = app.get_webview_window("main") {
+        if let (Ok(pos), Ok(size), Ok(scale)) = (
+            main.outer_position(),
+            main.inner_size(),
+            main.scale_factor(),
+        ) {
+            if scale > 0.0 {
+                let x = pos.x as f64 / scale + size.width as f64 / scale - PIP_WIDTH - 24.0;
+                let y = pos.y as f64 / scale + size.height as f64 / scale - PIP_HEIGHT - 24.0;
+                builder = builder.position(x.max(8.0), y.max(8.0));
+            }
+        }
+    }
+
+    builder.build().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// The state PiP was opened with. Read, not taken: a PiP reload (or a
+/// second read after a failed first load) must find the same handoff.
+#[tauri::command]
+fn pip_get_handoff(state: State<'_, PipState>) -> Option<serde_json::Value> {
+    state.handoff.lock().unwrap().clone()
+}
+
+/// PiP's heartbeat: freshest playback state, relayed to the main player
+/// (which suspends itself on the first report and keeps the state as
+/// its resume point if the PiP window dies without returning).
+#[tauri::command]
+fn pip_report(app: AppHandle, state: State<'_, PipState>, payload: serde_json::Value) {
+    if !pip_payload_ok(&payload) {
+        return;
+    }
+    *state.last.lock().unwrap() = Some(payload.clone());
+    let _ = app.emit("pip:state", payload);
+}
+
+/// PiP closing on purpose (expand / close buttons, Esc): return the
+/// current state to the main player, close the window, and optionally
+/// bring the main window forward (expand does; plain close leaves the
+/// user's focus where it is and playback resumes in the main player).
+#[tauri::command]
+fn pip_return(
+    app: AppHandle,
+    state: State<'_, PipState>,
+    payload: serde_json::Value,
+    focus: bool,
+) {
+    if pip_payload_ok(&payload) {
+        *state.last.lock().unwrap() = Some(payload.clone());
+    }
+    state.clean_close.store(true, Ordering::SeqCst);
+    let last = state.last.lock().unwrap().clone();
+    let _ = app.emit(
+        "pip:return",
+        serde_json::json!({ "state": last, "focus": focus }),
+    );
+    if let Some(win) = app.get_webview_window(PIP_LABEL) {
+        let _ = win.close();
+    }
+    if focus {
+        show_main_window(&app);
+    }
+}
+
+/// The main player asks PiP to return (watch-page placeholder button,
+/// mini restore, I key). PiP answers with `pip_return` carrying its
+/// live state; if the window is already gone, the last reported state
+/// is returned directly so the main player never waits on a dead window.
+#[tauri::command]
+fn pip_request_return(app: AppHandle, state: State<'_, PipState>) {
+    if app.get_webview_window(PIP_LABEL).is_some() {
+        let _ = app.emit("pip:return-request", true);
+    } else {
+        state.clean_close.store(true, Ordering::SeqCst);
+        let last = state.last.lock().unwrap().clone();
+        let _ = app.emit(
+            "pip:return",
+            serde_json::json!({ "state": last, "focus": true }),
+        );
+        show_main_window(&app);
+    }
+}
+
+/// Close PiP without an explicit return payload. Called from the main
+/// window (player closing, a new main episode taking over) it is
+/// silent. Called from the PiP window itself it still hands the last
+/// reported state back as `pip:closed`, so the main player resumes
+/// instead of sitting on its placeholder forever.
+#[tauri::command]
+fn pip_close(window: Window, app: AppHandle, state: State<'_, PipState>) {
+    state.clean_close.store(true, Ordering::SeqCst);
+    if window.label() == PIP_LABEL {
+        let last = state.last.lock().unwrap().clone();
+        let _ = app.emit("pip:closed", serde_json::json!({ "state": last }));
+    }
+    if let Some(win) = app.get_webview_window(PIP_LABEL) {
+        let _ = win.close();
+    }
+}
+
+/// Grow/shrink the PiP window for its panel (Up next / settings / cast)
+/// under the video, keeping the user's chosen width. The video keeps
+/// its height; the panel is the added strip.
+#[tauri::command]
+fn pip_panel(app: AppHandle, open: bool) {
+    let Some(win) = app.get_webview_window(PIP_LABEL) else {
+        return;
+    };
+    let (Ok(size), Ok(scale)) = (win.inner_size(), win.scale_factor()) else {
+        return;
+    };
+    if scale <= 0.0 {
+        return;
+    }
+    let width = size.width as f64 / scale;
+    let height = size.height as f64 / scale;
+    let next = if open {
+        height + PIP_PANEL_HEIGHT
+    } else {
+        (height - PIP_PANEL_HEIGHT).max(180.0)
+    };
+    let _ = win.set_size(tauri::LogicalSize::new(width, next));
+}
+
 /* --------------------------- window / theme -------------------------------- */
 
 /// Custom frameless title-bar controls (`main.js` `window-minimize` etc.).
@@ -1336,11 +1545,14 @@ async fn check_update() -> UpdateCheckResult {
     }
 }
 
-/// Download the Windows installer for an update into the user's Downloads
-/// folder, with `update:progress` events (`{ downloaded, total, path }`),
+/// Download the Windows installer for an update into the app-data
+/// `updates` folder (never the user's Downloads — old installers used
+/// to pile up there; the startup cleanup removes the ones already
+/// there), with `update:progress` events (`{ downloaded, total, path }`),
 /// then launch it and close the app so the installer can replace the
 /// running files (round 10). The URL must be a release asset for this
-/// repo, and the filename is kept inside the Downloads folder.
+/// repo, and the filename is kept inside the update folder. If the
+/// app-data folder cannot be resolved, the OS temp folder stands in.
 ///
 /// Round 27: async, like `check_update`. This used to be a sync command
 /// driving a blocking download, so it ran on the main thread and the
@@ -1372,9 +1584,14 @@ async fn download_update(
     state.cancel.store(false, Ordering::SeqCst);
     let dir = app
         .path()
-        .download_dir()
-        .map_err(|e| format!("no downloads folder: {e}"))?;
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create downloads folder: {e}"))?;
+        .app_data_dir()
+        .map(|d| anifam_core::update::update_dir(&d))
+        .unwrap_or_else(|_| std::env::temp_dir().join("anifam").join("updates"));
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create update folder: {e}"))?;
+    // Sweep installers at/below the running version out of the update
+    // folder first; the target is newer, so its file/`.part` (a
+    // resumable retry) is never touched.
+    let _ = anifam_core::update::cleanup_old_installers(&dir, env!("CARGO_PKG_VERSION"));
     let file = Path::new(&filename)
         .file_name()
         .ok_or_else(|| "bad installer filename".to_string())?;
@@ -1520,6 +1737,7 @@ fn main() {
         .manage(PendingAuth(Mutex::new(None)))
         .manage(UpdateDownloadState::default())
         .manage(TrayState::default())
+        .manage(PipState::default())
         .setup(|app| {
             // Downloads root: on Windows an existing
             // `%APPDATA%\AniFam\downloads` wins, so Electron downloads
@@ -1539,6 +1757,37 @@ fn main() {
                 last_progress: Mutex::new(HashMap::new()),
                 metas: Mutex::new(HashMap::new()),
             });
+
+            // Old update installers: the update download used to land
+            // in the user's Downloads and stay there forever. Sweep
+            // installers at/below the running version out of Downloads
+            // and the app-data update folder on a background thread —
+            // exact AniFam installer names only (see
+            // `anifam_core::update::cleanup_old_installers`), a newer
+            // hand-downloaded installer is kept, and launch never
+            // waits on it.
+            {
+                let mut dirs = vec![anifam_core::update::update_dir(&app_data)];
+                if let Ok(downloads) = app.path().download_dir() {
+                    dirs.push(downloads);
+                }
+                std::thread::spawn(move || {
+                    for dir in &dirs {
+                        let out = anifam_core::update::cleanup_old_installers(
+                            dir,
+                            env!("CARGO_PKG_VERSION"),
+                        );
+                        if !out.removed.is_empty() || !out.failed.is_empty() {
+                            eprintln!(
+                                "[anifam] installer cleanup in {}: removed {}, failed {}",
+                                dir.display(),
+                                out.removed.len(),
+                                out.failed.len()
+                            );
+                        }
+                    }
+                });
+            }
 
             // Close-to-tray from the last session: restore the tray
             // icon before the window can be closed into it.
@@ -1574,16 +1823,53 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                let app = window.app_handle();
-                if let Some(state) = app.try_state::<TrayState>() {
-                    if state.close_to_tray.load(Ordering::SeqCst)
-                        && !state.quitting.load(Ordering::SeqCst)
-                    {
+            let app = window.app_handle();
+            match event {
+                WindowEvent::CloseRequested { api, .. } => {
+                    // Close-to-tray is the MAIN window's behaviour only:
+                    // applying it to the PiP window would hide PiP instead
+                    // of closing it, stranding playback with no way back.
+                    if window.label() != "main" {
+                        return;
+                    }
+                    let hide_to_tray = app
+                        .try_state::<TrayState>()
+                        .map(|state| {
+                            state.close_to_tray.load(Ordering::SeqCst)
+                                && !state.quitting.load(Ordering::SeqCst)
+                        })
+                        .unwrap_or(false);
+                    if hide_to_tray {
+                        // PiP keeps floating and playing over other apps
+                        // while the main window sits in the tray.
                         api.prevent_close();
                         let _ = window.hide();
+                    } else if let Some(pip) = app.get_webview_window(PIP_LABEL) {
+                        // The app is really closing: PiP must not outlive
+                        // it as an orphan window with nowhere to return to.
+                        if let Some(state) = app.try_state::<PipState>() {
+                            state.clean_close.store(true, Ordering::SeqCst);
+                        }
+                        let _ = pip.close();
                     }
                 }
+                WindowEvent::Destroyed => {
+                    // PiP died without returning (crash, OS kill): hand
+                    // the main player the last reported state so playback
+                    // resumes there instead of vanishing with the window.
+                    if window.label() == PIP_LABEL {
+                        if let Some(state) = app.try_state::<PipState>() {
+                            if !state.clean_close.load(Ordering::SeqCst) {
+                                let last = state.last.lock().unwrap().clone();
+                                let _ = app.emit(
+                                    "pip:closed",
+                                    serde_json::json!({ "state": last }),
+                                );
+                            }
+                        }
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -1620,7 +1906,14 @@ fn main() {
             cancel_update_download,
             social_login,
             social_cancel,
-            open_external
+            open_external,
+            pip_open,
+            pip_get_handoff,
+            pip_report,
+            pip_return,
+            pip_request_return,
+            pip_close,
+            pip_panel
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

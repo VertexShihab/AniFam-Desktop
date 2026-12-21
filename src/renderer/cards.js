@@ -2,6 +2,7 @@ import * as api from "./api.js";
 import * as store from "./store.js";
 import { familyFilter, familyVerdict, isFamilyMode, needsFamilyCheck } from "./family.js";
 import { el, img } from "./dom.js";
+import { attachHoverPreview } from "./hover-preview.js";
 
 /** The poster card used by every shelf and grid in the app. */
 export function card(item, { familyCheck = true } = {}) {
@@ -38,6 +39,7 @@ export function card(item, { familyCheck = true } = {}) {
      hentai/erotica (those hide under R+) or plain action (which must
      stay). Check its detail genres and pull the card only if it is
      really adult. Own-library cards pass familyCheck:false. */
+  attachHoverPreview(node, item);
   if (familyCheck && needsFamilyCheck(item)) {
     familyVerdict(item, api.getAnime).then((adult) => {
       if (adult && isFamilyMode()) node.remove();

@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <!-- Same CSP as index.html: the PiP window loads the same renderer
+       modules, the same proxy/loopback media and the same posters. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'self' tauri: asset:; img-src 'self' https: data: tauri: asset:; media-src 'self' https: blob: http://127.0.0.1:*; connect-src 'self' tauri: asset: ipc: http://ipc.localhost https: blob: http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:;" />
+  <title>AniFam — Picture in picture</title>
+  <link rel="stylesheet" href="styles.css" />
+  <link rel="stylesheet" href="pip.css" />
+  <script type="module" src="theme.js"></script>
+</head>
+<body class="pip-body">
+  <div id="pip-root">
+    <div id="pip-stage">
+      <video id="pip-video" playsinline></video>
+      <div id="pip-poster" aria-hidden="true"></div>
+
+      <!-- Top bar: drag region + title, then CC / Cast / player settings
+           / Up next / expand / close at the TOP of the PiP window (user
+           placement, feature 8) — the same cluster order as the main
+           player's top-right actions. -->
+      <header id="pip-top" data-tauri-drag-region="deep">
+        <div id="pip-title-wrap">
+          <div id="pip-title">AniFam</div>
+          <div id="pip-sub"></div>
+        </div>
+        <span class="pip-grow"></span>
+        <button id="pip-cc" class="pbtn" type="button" title="Subtitles (C)" aria-label="Subtitles"></button>
+        <button id="pip-cast" class="pbtn" type="button" title="Cast to TV" aria-label="Cast to TV"></button>
+        <button id="pip-settings" class="pbtn" type="button" title="Player settings" aria-label="Player settings"></button>
+        <button id="pip-upnext" class="pbtn" type="button" title="Up next" aria-label="Up next"></button>
+        <button id="pip-expand" class="pbtn" type="button" title="Back to AniFam" aria-label="Back to AniFam"></button>
+        <button id="pip-close" class="pbtn" type="button" title="Close PiP (playback returns to AniFam)" aria-label="Close picture in picture"></button>
+      </header>
+
+      <div id="pip-loading" hidden>
+        <div class="pip-spinner" aria-hidden="true"></div>
+        <div id="pip-stage-label" role="status">Loading episode…</div>
+      </div>
+
+      <div id="pip-error" hidden>
+        <div id="pip-error-text" role="alert"></div>
+        <div class="pip-error-btns">
+          <button id="pip-retry" class="pip-btn primary" type="button">Retry</button>
+          <button id="pip-error-return" class="pip-btn" type="button">Back to AniFam</button>
+        </div>
+      </div>
+
+      <div id="pip-countdown" hidden>
+        <div class="pip-next-kicker">Up next</div>
+        <div id="pip-countdown-title"></div>
+        <div id="pip-countdown-count" aria-live="polite"></div>
+        <div class="pip-error-btns">
+          <button id="pip-countdown-cancel" class="pip-btn" type="button">Cancel</button>
+          <button id="pip-countdown-now" class="pip-btn primary" type="button">Play now</button>
+        </div>
+      </div>
+
+      <div id="pip-toast" hidden></div>
+
+      <!-- Bottom transport: prev / play / next, seek, time, volume. -->
+      <footer id="pip-bottom">
+        <button id="pip-prev" class="pbtn" type="button" title="Previous episode (P)" aria-label="Previous episode"></button>
+        <button id="pip-play" class="pbtn" type="button" title="Play/Pause (Space)" aria-label="Play or pause"></button>
+        <button id="pip-next" class="pbtn" type="button" title="Next episode (N)" aria-label="Next episode"></button>
+        <span id="pip-cur" class="pip-time">0:00</span>
+        <input id="pip-seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek" />
+        <span id="pip-dur" class="pip-time">--:--</span>
+        <button id="pip-mute" class="pbtn" type="button" title="Mute (M)" aria-label="Mute"></button>
+        <input id="pip-vol" type="range" min="0" max="100" value="100" step="1" aria-label="Volume" />
+      </footer>
+
+      <div id="pip-resize" aria-hidden="true" title="Resize"></div>
+    </div>
+
+    <!-- Panel under the video (window grows via pip_panel): Up next
+         list, player settings, or the cast picker — one at a time. -->
+    <section id="pip-panel" hidden>
+      <div id="pip-panel-head">
+        <span id="pip-panel-title">Up next</span>
+        <button id="pip-panel-close" class="pip-panel-x" type="button" aria-label="Close panel"></button>
+      </div>
+      <div id="pip-panel-body"></div>
+    </section>
+  </div>
+
+  <script src="tauri-bridge.js"></script>
+  <script type="module" src="pip.js"></script>
+</body>
+</html>

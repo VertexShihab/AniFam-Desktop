@@ -1,10 +1,11 @@
-import { assetUrl, play as apiPlay } from "./api.js";
+import { assetUrl, getEpisodes, play as apiPlay } from "./api.js";
 import { samplePoster } from "./accent.js";
 import { el } from "./dom.js";
 import { openDownloadOptions } from "./downloads.js";
 import { icon } from "./icons.js";
 import { flushProgress, queueProgress } from "./library.js";
 import { getProgress, saveProgress } from "./store.js";
+import { attachReplayed } from "./replayed.js";
 import { PartySync } from "./watchparty.js";
 import {
   failPlayback,
@@ -107,6 +108,24 @@ const MINI_SVG = (size) =>
   `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" ` +
   `stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
   `<rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="12" width="8" height="5" rx="1" fill="currentColor" stroke="none"/></svg>`;
+
+/* PiP-window glyph (feature 8): the mini rect-in-rect with an arrow
+   leaving the frame — this one pops OUT of the app into its own
+   always-on-top window, the mini card stays inside the page. Same
+   24px grid / 1.75 stroke as MINI_SVG. */
+const PIP_SVG = (size) =>
+  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" ` +
+  `stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+  `<path d="M14 4h6v6"/><path d="M20 4l-7 7"/><path d="M19 13v5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h5"/>` +
+  `<rect x="11" y="14" width="6" height="4" rx="1" fill="currentColor" stroke="none"/></svg>`;
+
+/* Up next glyph (feature 8, mini card + PiP share it): list with play
+   heads, same grid/stroke. pip.js carries its own copy. */
+const UPNEXT_SVG = (size) =>
+  `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" ` +
+  `stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
+  `<path d="M11 6h10M11 12h10M11 18h10"/><path d="M4 4.5v5l4.5-2.5z" fill="currentColor" stroke="none"/>` +
+  `<path d="M4 13.5v5l4.5-2.5z" fill="currentColor" stroke="none"/></svg>`;
 
 /* Round 34: the CC toggle's filled/outline pair, copied from Himitsu
    Android's latest player (himitsu-push ccSvg/toggleRectSvg): one
@@ -476,6 +495,19 @@ export class Player {
     this.menuOpen = false;
     this.miniMode = false;
     this.pipOn = false;
+    // Feature 8: the always-on-top PiP window (pip.html). pipWindow is
+    // true while that window owns playback and this player is suspended
+    // behind its placeholder; _pipPending covers the handshake between
+    // pip_open resolving and PiP's first state report (only then does
+    // this player suspend, so a PiP that fails to load never silences
+    // the main player). _pipLastState is PiP's freshest report — the
+    // resume point if the window dies without returning.
+    this.pipWindow = false;
+    this._pipPending = false;
+    this._pipPendingTimer = null;
+    this._pipLastState = null;
+    this._pipQualityHeight = null;
+    this._miniUpNextOpen = false;
     this.menuFocus = "speed";
     this.keysOpen = false;
     // Round 39: Subtitle style is a collapsible section like Keyboard
@@ -640,6 +672,11 @@ export class Player {
 
     // Cue paint lives in its own sheet so a style change is one string write
     // rather than a class on every cue.
+    // Most-replayed heatmap (feature 3): local-only, from this user's
+    // own replays on this PC — see replayed.js. Lives inside the seek
+    // track so storyboard hover/drag behaviour is untouched.
+    this._replayed = attachReplayed({ trackEl: this.trackEl, seek: this.seek, video: this.video });
+
     this._cueStyle = document.createElement("style");
     document.head.append(this._cueStyle);
 
@@ -647,6 +684,12 @@ export class Player {
     this._paintSubs();
     this._paintSubStyle();
     this._paintAspect();
+    // Feature 8: PiP window state relay (Rust pip_report/pip_return).
+    // Registered once for the player's life; every handler no-ops
+    // unless this player handed playback to PiP.
+    window.desktop?.onPipState?.((state) => this._onPipState(state));
+    window.desktop?.onPipReturn?.((payload) => this._onPipReturn(payload));
+    window.desktop?.onPipClosed?.((payload) => this._onPipReturn(payload));
   }
 
   /* ------------------------------ wiring ------------------------------ */
@@ -691,21 +734,34 @@ export class Player {
     // fullscreen); created here like the mini button, index.html stays
     // untouched. _paintAspect keeps title/aria naming the live mode.
     this.aspectBtn = el("button", { id: "p-aspect", class: "pbtn", type: "button", title: "Aspect ratio (A)", "aria-label": "Aspect ratio", html: ASPECT_SVG(18), onclick: () => this._cycleAspect(1) });
-    $("p-full").before(this.aspectBtn, this.miniBtn);
+    // PiP button (feature 8): pops playback out into the always-on-top
+    // PiP window (pip.html) with CC/Cast/settings at its top and an Up
+    // next panel. Sits between Mini (in-page card) and Fullscreen.
+    this.pipBtn = el("button", { id: "p-pip", class: "pbtn", type: "button", title: "Picture-in-picture — always on top (I)", "aria-label": "Picture in picture", html: PIP_SVG(18), onclick: () => this._togglePip() });
+    $("p-full").before(this.aspectBtn, this.miniBtn, this.pipBtn);
     // Mini bar: the only chrome the floating card keeps. Built here for the
-    // same reason — index.html is not this round's file.
+    // same reason — index.html is not this round's file. Feature 8 adds
+    // Up next (list overlay in the card) and pop-out to the PiP window;
+    // the bar itself is the card's drag handle (movable mini).
     this.miniPlayBtn = el("button", { id: "p-mini-play", class: "pbtn", type: "button", title: "Play/Pause (Space)", "aria-label": "Play or pause", html: icon("play", 17), onclick: () => this._toggle() });
     this.miniTitleEl = el("span", { id: "p-mini-title", class: "p-mini-title" });
     this.miniBar = el(
       "div",
-      { id: "p-mini-bar", class: "p-mini-bar" },
+      { id: "p-mini-bar", class: "p-mini-bar", title: "Drag to move" },
       this.miniPlayBtn,
       this.miniTitleEl,
+      el("button", { id: "p-mini-upnext", class: "pbtn", type: "button", title: "Up next", "aria-label": "Up next", html: UPNEXT_SVG(17), onclick: () => this._toggleMiniUpNext() }),
+      el("button", { id: "p-mini-pip", class: "pbtn", type: "button", title: "Picture-in-picture — always on top (I)", "aria-label": "Picture in picture", html: PIP_SVG(17), onclick: () => this._togglePip() }),
       el("button", { id: "p-mini-restore", class: "pbtn", type: "button", title: "Back to player", "aria-label": "Back to full player", html: icon("fullscreen", 18), onclick: () => this.exitMini() }),
       el("button", { id: "p-mini-close", class: "pbtn", type: "button", title: "Close player (Esc)", "aria-label": "Close player", html: icon("close", 16), onclick: () => this.close() })
     );
     this.miniBar.hidden = true;
     this.shell.append(this.miniBar);
+    // Mini Up next overlay (feature 8): the next episodes over the card,
+    // above the mini bar. Hidden outside mini by CSS.
+    this.miniUpNextEl = el("div", { id: "p-mini-upnext-list", class: "p-mini-upnext", hidden: true });
+    this.shell.append(this.miniUpNextEl);
+    this._wireMiniDrag();
     $("p-cast").innerHTML = icon("cast", 18);
     // Round 16 item 2: the settings gear, Cast and the CC toggle move out
     // of the crowded bottom bar into a top-right cluster in row 2, over the
@@ -1185,6 +1241,20 @@ export class Player {
 
   _key(e) {
     if (this.root.hidden) return;
+    // Feature 8: while the PiP window owns playback this player is
+    // suspended — transport keys must not act on the empty element.
+    // I / Esc bring playback back; everything else is PiP's (or the
+    // page being browsed under the placeholder).
+    if (this.pipWindow) {
+      if (e.code === "KeyI" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const t = e.target;
+        if (!(t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable))) {
+          e.preventDefault();
+          this._requestPipReturn();
+        }
+      }
+      return;
+    }
     // A dialog sits above the player; space and arrows belong to it, not the stream.
     if (!document.getElementById("modal-root").hidden) return;
     // Escape is answered BEFORE the input guard below: the seek slider is an
@@ -1366,7 +1436,7 @@ export class Player {
      TV, and play on the ended frame resumes this episode rather than
      accepting the countdown. */
   play() {
-    if (this.root.hidden) return;
+    if (this.root.hidden || this.pipWindow) return;
     if (this.castActive) {
       if (this.castPaused) this._toggleCastPlayback();
       return;
@@ -1386,7 +1456,7 @@ export class Player {
   }
 
   togglePlayback() {
-    if (this.root.hidden) return;
+    if (this.root.hidden || this.pipWindow) return;
     this._toggle();
   }
 
@@ -1421,13 +1491,18 @@ export class Player {
     return this.miniMode;
   }
 
+  /** Feature 8: the PiP window owns playback; this player is suspended. */
+  get isPipWindow() {
+    return this.pipWindow;
+  }
+
   volumeBy(delta) {
-    if (this.root.hidden) return;
+    if (this.root.hidden || this.pipWindow) return;
     this._volumeBy(delta);
   }
 
   toggleFullscreen() {
-    if (this.root.hidden || this.miniMode) return;
+    if (this.root.hidden || this.miniMode || this.pipWindow) return;
     if (document.fullscreenElement) {
       this._leavingFullscreen = true;
       document.exitFullscreen();
@@ -1438,12 +1513,12 @@ export class Player {
   }
 
   toggleSubtitles() {
-    if (this.root.hidden) return;
+    if (this.root.hidden || this.pipWindow) return;
     this._toggleSubtitles();
   }
 
   openSettings() {
-    if (this.root.hidden || this.miniMode) return;
+    if (this.root.hidden || this.miniMode || this.pipWindow) return;
     this.toggleMenu("speed");
   }
 
@@ -3223,11 +3298,224 @@ export class Player {
     else { this._siteSbSchedule(0); this._spSchedulePrewarm(); this._sbSchedule(); }
   }
 
-  /* Picture-in-picture (round 15, AniStation's behaviour; button removed
-     round 35, I key kept): the OS window floats over any app while the
-     episode keeps playing here. WebKitGTK may not offer it — then the
-     toast says so instead of failing silently. */
+  /* Picture-in-picture, feature 8: the always-on-top PiP WINDOW
+     (pip.html) is the PiP now — native video PiP floats the bare
+     <video>, so CC / Cast / player settings cannot sit at its top and
+     there is no Up next list. The window carries all three. A live
+     HLS stream cannot move between webviews, so playback hands off by
+     state (episode, time, track, server, pinned quality, subtitle):
+     PiP restarts the stream at that time, this player suspends behind
+     the watch-page placeholder once PiP reports in, and expand/close
+     returns the live state to resume from here. Native PiP stays as
+     the fallback when the window cannot open (browser, old backend). */
   async _togglePip() {
+    if (this.pipWindow || this._pipPending) {
+      this._requestPipReturn();
+      return;
+    }
+    if (document.pictureInPictureElement) {
+      await document.exitPictureInPicture().catch(() => {});
+      return;
+    }
+    if (this.root.hidden || !this.ctx) return;
+    if (this.castActive) {
+      this._toast("Stop casting before opening PiP", 3200);
+      return;
+    }
+    if (this.party) {
+      this._toast("PiP is unavailable during a watch party", 3200);
+      return;
+    }
+    if (typeof window.desktop?.pipOpen !== "function") {
+      return this._togglePipNative();
+    }
+    const state = this._pipHandoffState();
+    this._pipPending = true;
+    this._pipLastState = state;
+    try {
+      await window.desktop.pipOpen(state);
+    } catch {
+      this._pipPending = false;
+      return this._togglePipNative();
+    }
+    // PiP has 8s to report in; until it does, this player keeps
+    // playing, so a PiP window that fails to load never silences it.
+    clearTimeout(this._pipPendingTimer);
+    this._pipPendingTimer = setTimeout(() => {
+      if (!this._pipPending) return;
+      this._pipPending = false;
+      window.desktop?.pipClose?.().catch(() => {});
+      this._toast("Picture-in-picture could not start", 3600);
+    }, 8000);
+  }
+
+  _pipHandoffState() {
+    const pinned =
+      this.hls && this.hls.autoLevelEnabled === false && this.levels?.length
+        ? this.levels[this.hls.currentLevel]?.height || null
+        : null;
+    return {
+      ctx: { ...this.ctx },
+      adjacent: this.adjacent,
+      time: this.video.currentTime || 0,
+      duration: this.video.duration || 0,
+      playing: !this.video.paused && !this.video.ended,
+      volume: this.video.volume,
+      muted: this.video.muted,
+      speed: this.speed,
+      serverIndex: this.serverIndex,
+      qualityHeight: pinned,
+      subLabel: this.subIndex >= 0 ? this.subTracks[this.subIndex]?.el.label || null : null,
+      subOnLabel:
+        this.subTracks[this.subOnIndex]?.el.label ||
+        (this.subIndex >= 0 ? this.subTracks[this.subIndex]?.el.label : null) ||
+        null,
+      castActive: null,
+      ready: false,
+    };
+  }
+
+  /** PiP's heartbeat. The first report completes the handoff: this
+   *  player suspends (stream torn down, placeholder up) and PiP owns
+   *  playback until it returns. */
+  _onPipState(state) {
+    if (!state?.ctx) return;
+    this._pipLastState = state;
+    if (this._pipPending) {
+      this._pipPending = false;
+      clearTimeout(this._pipPendingTimer);
+      this._suspendForPip();
+    }
+  }
+
+  _suspendForPip() {
+    this.pipWindow = true;
+    this._save(true);
+    flushProgress();
+    this.closeMenu();
+    this._dismissCountdown();
+    this._destroySeekPreview();
+    this._siteSbPause();
+    if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+    if (document.fullscreenElement) {
+      this._leavingFullscreen = true;
+      document.exitFullscreen?.()?.catch(() => {});
+    }
+    // Tear the stream down: PiP restarted it, and a paused hls.js here
+    // would keep buffering a second copy behind the placeholder.
+    this._gen++;
+    this._spInvalidate();
+    this._playUrl = null;
+    this._usingMse = false;
+    if (this.hls) { this.hls.destroy(); this.hls = null; }
+    this.video.pause();
+    this.video.removeAttribute("src");
+    this.video.load();
+    // A play() promise from the outgoing manifest can resolve after
+    // the first pause and flip the element back to "playing" an empty
+    // MSE source; pause again so the suspended state is honest.
+    this.video.pause();
+    this._clearSubtitleTracks();
+    this._spinnerHide();
+    this._loadStageHide();
+    // The mini card and the PiP window never show at once.
+    this.miniMode = false;
+    this._miniUpNextOpen = false;
+    this.miniUpNextEl.hidden = true;
+    this.miniBar.hidden = true;
+    this.root.classList.remove("mini", "idle", "clean");
+    this.root.classList.add("pip-out");
+    this._ambientSync();
+    // Watch-page placeholder, same surface as mini. A shell that
+    // implements onEnterPip paints its own wording; otherwise the mini
+    // placeholder is reused and its copy corrected to name PiP.
+    if (this.hooks.onEnterPip) this.hooks.onEnterPip();
+    else {
+      this.hooks.onEnterMini?.();
+      const strong = document.querySelector(".wp-mini-placeholder strong");
+      const span = document.querySelector(".wp-mini-placeholder span");
+      if (strong) strong.textContent = "Playing in picture-in-picture";
+      if (span) span.textContent = "The episode keeps playing in the always-on-top window.";
+    }
+  }
+
+  _requestPipReturn() {
+    window.desktop?.pipRequestReturn?.().catch(() => {});
+  }
+
+  /** PiP returned (expand/close), died, or was asked back: resume here
+   *  from its live state — same episode or wherever Up next took it. */
+  async _onPipReturn(payload) {
+    if (!this.pipWindow && !this._pipPending) return;
+    const state = payload?.state || this._pipLastState;
+    const focus = payload?.focus !== false;
+    this.pipWindow = false;
+    this._pipPending = false;
+    clearTimeout(this._pipPendingTimer);
+    this.root.classList.remove("pip-out");
+    if (!state?.ctx) {
+      // Nothing to resume: restore the placeholder-less player shell.
+      this.hooks.onExitPip?.() ?? this.hooks.onExitMini?.();
+      return;
+    }
+    this._pipLastState = state;
+    this._pipQualityHeight = state.qualityHeight || null;
+    if (typeof state.volume === "number") this.video.volume = state.volume;
+    this.video.muted = !!state.muted;
+    if (state.speed) this.speed = state.speed;
+    this.serverIndex = state.serverIndex || 0;
+    // A cast started in PiP keeps playing on the TV; this player takes
+    // over its controls instead of starting a second local stream.
+    this.castActive = state.castActive || null;
+    this.castPaused = !!state.castActive && state.playing === false;
+    this._paintCast();
+    this._paintMute();
+
+    // Optional shell sync (app.js): activeCtx / watch page follow the
+    // episode PiP ended on. Without it the player still resumes the
+    // right episode; only the watch page title can lag one episode.
+    const handled = this.hooks.onPipReturn?.(state.ctx, state);
+    if (!handled) {
+      // Expand (or a watch page still mounted under the placeholder)
+      // restores the full player; closing PiP while browsing elsewhere
+      // lands playback in the movable mini card instead.
+      const inSlot = this.root.parentElement?.classList?.contains("wp-slot");
+      await this.open({ ...state.ctx });
+      this._seekAfterLoad(state.time || 0, state.playing !== false && !this.castActive);
+      if (focus || inSlot) {
+        if (this.hooks.onExitPip) this.hooks.onExitPip();
+        else this.hooks.onExitMini?.();
+      } else {
+        this.enterMini();
+      }
+    } else {
+      this._seekAfterLoad(state.time || 0, state.playing !== false && !this.castActive);
+    }
+    this._paintPlay();
+  }
+
+  /** Seek (and pause, if PiP was paused) once the resumed stream has
+   *  metadata — open() auto-plays on manifest and the loadedmetadata
+   *  resume would otherwise land on the last saved progress instead. */
+  _seekAfterLoad(time, playing) {
+    const v = this.video;
+    const apply = () => {
+      if (time > 0 && v.duration && time < v.duration - 0.5) v.currentTime = time;
+      if (!playing) v.pause();
+    };
+    if (v.readyState >= 1 && v.duration) apply();
+    else v.addEventListener("loadedmetadata", apply, { once: true });
+    if (!playing) {
+      const hold = () => v.pause();
+      v.addEventListener("playing", hold, { once: true });
+      setTimeout(() => v.removeEventListener("playing", hold), 15000);
+    }
+  }
+
+  /* Native video PiP (round 15): fallback only, when the PiP window
+     cannot open. The OS window floats over any app while the episode
+     keeps playing here; no AniFam chrome can ride along. */
+  async _togglePipNative() {
     const v = this.video;
     try {
       if (document.pictureInPictureElement) {
@@ -3257,9 +3545,13 @@ export class Player {
      floating card that keeps playing while the page underneath is browsed).
      AniFam's player is a fixed overlay, so there is nothing to re-parent —
      the root stops covering the screen (pointer-events none, transparent)
-     and the shell becomes the card; the page beneath takes clicks again. */
+     and the shell becomes the card; the page beneath takes clicks again.
+     Feature 8: the card is movable (drag its bar; position remembered)
+     and carries an Up next list. While the PiP window owns playback the
+     card never appears — route changes calling enterMini() no-op, and
+     exitMini() (placeholder button, mini restore) asks PiP to return. */
   enterMini() {
-    if (this.root.hidden || this.miniMode) return;
+    if (this.root.hidden || this.miniMode || this.pipWindow || this._pipPending) return;
     if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
     if (document.fullscreenElement) {
       this._leavingFullscreen = true;
@@ -3276,13 +3568,20 @@ export class Player {
     this._paintMiniTitle();
     this.miniBar.hidden = false;
     this.root.classList.add("mini");
+    this._applyMiniPos();
     this._ambientSync();
     this.hooks.onEnterMini?.();
   }
 
   exitMini() {
+    if (this.pipWindow || this._pipPending) {
+      this._requestPipReturn();
+      return;
+    }
     if (!this.miniMode) return;
     this.miniMode = false;
+    this._miniUpNextOpen = false;
+    this.miniUpNextEl.hidden = true;
     this._trackRect = null;
     this.root.classList.remove("mini");
     this.miniBar.hidden = true;
@@ -3294,6 +3593,166 @@ export class Player {
     this._siteSbSchedule(0);
     this._spSchedulePrewarm();
     this._sbSchedule();
+  }
+
+  /* Movable mini (feature 8): drag the mini bar (buttons excluded) to
+     move the card anywhere in the window; the spot is remembered in
+     prefs and clamped back on-screen on every enter/resize. Inline
+     left/top override the stylesheet's fixed right/bottom corner. */
+  _wireMiniDrag() {
+    let drag = null;
+    this.miniBar.addEventListener("pointerdown", (e) => {
+      if (!this.miniMode || e.button !== 0) return;
+      if (e.target.closest("button")) return;
+      const rect = this.shell.getBoundingClientRect();
+      drag = { dx: e.clientX - rect.left, dy: e.clientY - rect.top, moved: false };
+      try {
+        this.miniBar.setPointerCapture?.(e.pointerId);
+      } catch {
+        /* synthetic pointer: move/up on the bar still track */
+      }
+      e.preventDefault();
+    });
+    this.miniBar.addEventListener("pointermove", (e) => {
+      if (!drag) return;
+      drag.moved = true;
+      this._placeMini(e.clientX - drag.dx, e.clientY - drag.dy);
+    });
+    const end = () => {
+      if (!drag) return;
+      if (drag.moved) {
+        const rect = this.shell.getBoundingClientRect();
+        savePrefs({ miniPos: { x: Math.round(rect.left), y: Math.round(rect.top) } });
+      }
+      drag = null;
+    };
+    this.miniBar.addEventListener("pointerup", end);
+    this.miniBar.addEventListener("pointercancel", end);
+    window.addEventListener("resize", () => {
+      if (this.miniMode) this._applyMiniPos();
+    }, { passive: true });
+  }
+
+  _placeMini(x, y) {
+    const w = this.shell.offsetWidth || 360;
+    const h = this.shell.offsetHeight || 202;
+    const cx = Math.max(8, Math.min(window.innerWidth - w - 8, x));
+    const cy = Math.max(8, Math.min(window.innerHeight - h - 8, y));
+    this.shell.style.left = `${cx}px`;
+    this.shell.style.top = `${cy}px`;
+    this.shell.style.right = "auto";
+    this.shell.style.bottom = "auto";
+  }
+
+  _applyMiniPos() {
+    const pos = prefs().miniPos;
+    if (pos && isFinite(pos.x) && isFinite(pos.y)) this._placeMini(pos.x, pos.y);
+  }
+
+  /* Mini Up next (feature 8): the next episodes over the card. The
+     list is the real episode list; a downloaded row plays its offline
+     copy. Picking one keeps the card up (open() would restore the
+     full player, so mini is re-entered once the episode loads). */
+  async _toggleMiniUpNext() {
+    this._miniUpNextOpen = !this._miniUpNextOpen;
+    this.miniUpNextEl.hidden = !this._miniUpNextOpen;
+    if (!this._miniUpNextOpen) return;
+    const host = this.miniUpNextEl;
+    host.replaceChildren(el("div", { class: "p-mini-upnext-empty" }, "Loading episodes…"));
+    let episodes = null;
+    try {
+      episodes = (await getEpisodes(this.ctx?.animeId))?.data || [];
+    } catch {
+      episodes = null;
+    }
+    if (!this._miniUpNextOpen) return;
+    const i = episodes
+      ? episodes.findIndex((e) => String(e.id) === String(this.ctx?.epId))
+      : -1;
+    let rows = i >= 0 ? episodes.slice(i + 1, i + 13) : [];
+    if (!rows.length && this.adjacent.next?.id) rows = [this.adjacent.next];
+    if (!rows.length) {
+      host.replaceChildren(
+        el(
+          "div",
+          { class: "p-mini-upnext-empty" },
+          episodes ? "No more episodes after this one." : "Episodes could not be loaded."
+        )
+      );
+      return;
+    }
+    host.replaceChildren(
+      el("div", { class: "p-mini-upnext-head" }, "Up next"),
+      ...rows.map((ep) => {
+        const no = ep.number ?? "";
+        const named = ep.title && ep.title !== `Episode ${no}` && ep.title !== String(no);
+        return el(
+          "button",
+          {
+            class: "p-mini-upnext-row",
+            type: "button",
+            title: `Play episode ${no}`,
+            onclick: () => this._playMiniEpisode(ep),
+          },
+          el("span", { class: "p-mini-upnext-no" }, String(no)),
+          el("span", { class: "p-mini-upnext-title" }, named ? ep.title : `Episode ${no}`)
+        );
+      })
+    );
+  }
+
+  async _playMiniEpisode(ep) {
+    if (!ep?.id || !this.ctx) return;
+    this._miniUpNextOpen = false;
+    this.miniUpNextEl.hidden = true;
+    const c = this.ctx;
+    let ctx = null;
+    try {
+      const dl = await import("./downloads.js");
+      const { port, queue } = await dl.downloadedQueueData(c.track || "sub");
+      const entry = (queue || []).find((e) => String(e.epId) === String(ep.id));
+      if (entry && port) {
+        const withSource = dl.withOfflineSource(entry, port);
+        ctx = {
+          offline: withSource.offline,
+          animeId: entry.animeId,
+          animeTitle: entry.animeTitle,
+          poster: entry.poster,
+          slug: entry.slug,
+          epId: entry.epId,
+          epNumber: entry.epNumber,
+          epTitle: entry.epTitle,
+          track: entry.track || c.track || "sub",
+          tracks: [entry.track || c.track || "sub"],
+        };
+      }
+    } catch {
+      /* streaming below */
+    }
+    if (!ctx) {
+      let track = c.track || "sub";
+      if (track === "dub" && ep.has_dub === false) track = "sub";
+      if (track === "sub" && ep.has_sub === false && ep.has_dub) track = "dub";
+      ctx = {
+        animeId: c.animeId,
+        animeTitle: c.animeTitle,
+        poster: c.poster,
+        slug: c.slug,
+        rating: c.rating,
+        genres: c.genres,
+        epId: ep.id,
+        epNumber: ep.number,
+        epTitle: ep.title ?? null,
+        track,
+        tracks:
+          ep.has_sub != null || ep.has_dub != null
+            ? [...(ep.has_sub ? ["sub"] : []), ...(ep.has_dub ? ["dub"] : [])]
+            : c.tracks,
+      };
+    }
+    const wasMini = this.miniMode;
+    await this.open(ctx);
+    if (wasMini && !this.miniMode) this.enterMini();
   }
 
   _paintMiniTitle() {
@@ -3342,6 +3801,18 @@ export class Player {
   }
 
   async open(ctx) {
+    // Feature 8: opening an episode here while PiP owns playback means
+    // the main window takes over — the PiP window closes without
+    // returning (its state would only fight the episode just opened).
+    // _onPipReturn clears pipWindow before its own open(), so the
+    // resume path never trips this.
+    if (this.pipWindow || this._pipPending) {
+      this.pipWindow = false;
+      this._pipPending = false;
+      clearTimeout(this._pipPendingTimer);
+      this.root.classList.remove("pip-out");
+      window.desktop?.pipClose?.().catch(() => {});
+    }
     // A new episode restores the full player (AniStation does the same) —
     // the mini card is for browsing between episodes, not for watching
     // the next one.
@@ -3373,6 +3844,7 @@ export class Player {
     loadHls().catch(() => {});
     this._trackRect = null;
     this.ctx = { ...ctx };
+    this._replayed?.setEpisode(ctx.epId);
     this._diagAttempt = startPlaybackAttempt({
       animeId: ctx.animeId ?? null,
       animeTitle: ctx.animeTitle || "",
@@ -3428,11 +3900,22 @@ export class Player {
     // window must not outlive the player (a PiP window would keep the audio
     // going with no way back to it).
     if (document.pictureInPictureElement) document.exitPictureInPicture().catch(() => {});
+    // Feature 8: closing the player closes the PiP window too, without
+    // a return — playback ends everywhere, it does not bounce back.
+    if (this.pipWindow || this._pipPending) {
+      this.pipWindow = false;
+      this._pipPending = false;
+      clearTimeout(this._pipPendingTimer);
+      this.root.classList.remove("pip-out");
+      window.desktop?.pipClose?.().catch(() => {});
+    }
     if (this.miniMode) {
       this.miniMode = false;
       this.root.classList.remove("mini");
       this.miniBar.hidden = true;
     }
+    this._miniUpNextOpen = false;
+    if (this.miniUpNextEl) this.miniUpNextEl.hidden = true;
     this._gen++;
     // Closing while the player is the fullscreen element hides every node the
     // browser is still presenting, which leaves the whole app black and dead
@@ -3654,6 +4137,14 @@ export class Player {
           })),
         });
         this._applyQualityCap();
+        // Feature 8: a quality pinned in PiP returns pinned here.
+        if (this._pipQualityHeight) {
+          const idx = (hls.levels || []).findIndex(
+            (l) => (l.height || 0) === this._pipQualityHeight
+          );
+          if (idx >= 0) hls.currentLevel = idx;
+          this._pipQualityHeight = null;
+        }
         // Round 32: remember the lowest variant for the preview clones
         // (they load it directly instead of re-fetching the master),
         // then pre-warm the hover clone and schedule storyboard
@@ -3738,7 +4229,9 @@ export class Player {
   _autoplayBlocked() {
     // Round 49: a play() rejected because close() paused/emptied the
     // element must not retry playback (or toast) on a closed player.
-    if (this.root.hidden) return;
+    // Feature 8: same while suspended for PiP — the rejection is the
+    // suspend itself, not an autoplay block.
+    if (this.root.hidden || this.pipWindow) return;
     this.video.muted = true;
     this._paintMute();
     this.video.play().catch(() => {});

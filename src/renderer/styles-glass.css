@@ -1169,3 +1169,109 @@ body.settings-open #bg-art .bg-layer { animation-play-state: paused; }
    the drift resumes. A poster crossfade behind the open sheet
    still transitions, just without the pre-promotion. */
 body.settings-open #bg-art .bg-layer { will-change: auto; }
+
+/* ==========================================================================
+   Aeri dark premium pass (2026-12-21, user: Aeri dark theme deep analysis,
+   AniFam dark better but not properly premium yet). Every rule is scoped
+   [data-theme="dark"] — light computed styles are untouched.
+   Values read from Aeri/ytm-rs actual code (ytm-rs-local @ e422991):
+   assets/themes/presets/aeri.json (kawarp, solid #0c0a0e, scrim 0.3,
+   sidebar glass, card 8 / thumb 5 / panel 14 / search 21, text-dim
+   #b2acba), src/preset.rs defaults (Background saturation 1.5 -> page
+   x0.9 = 1.35, scale 1.2 -> page 1.12, page_dim 0.5, dither 0.006;
+   NavItem 42px hover 0.05 selected 0.10; ChipLook 34px semibold;
+   CardLook title 14.5 semibold, image zoom 1.06 dim 0.28, lift 0,
+   card_fill 0, card_stroke 0; RowLook 56px hover 0.07 radius 8;
+   MenuLook row 36 hover 0.12; heading 24 bold; Controls fill 0.10
+   hover 0.08), src/theme.rs (BG #0c0a0e, TEXT #f2f0f5, DIM #b2acba,
+   FAINT #827c8c, surface #1c1820, menu #26222a, glass white-alpha,
+   panel = black alpha, popup shadow 0 8px 28px black 50%),
+   src/ui/shell.rs background() (page saturation/dim/scale above,
+   shade gradient black 0.12 -> 0.55), src/shader.rs (vignette
+   1 - dot(c,c)*0.3, dither anti-banding).
+   AniFam already carried most tokens; the gaps were presentation:
+   blur(90px) flattened the Kawarp colour pools into one dark wash,
+   the hero gradient buried its art, and cards/hero/rank numerals
+   carried borders and lift Aeri does not use. Quiet chrome, the
+   poster carries the colour. */
+[data-theme="dark"] {
+  --gutter: 36px;
+}
+/* Backdrop: Kawarp is a 64x64 texture domain-warped, so colour pools
+   survive; a 90px CSS blur erased them. 52px keeps the pools soft
+   without flattening, saturation/dim stay Aeri's page values. */
+[data-theme="dark"] #bg-art .bg-layer {
+  inset: -4%;
+  filter: blur(52px) saturate(1.35) brightness(var(--bg-dim, 0.5)) contrast(1.03);
+}
+/* Dither: Aeri's shader adds +-0.006 noise so smooth gradients do not
+   band. A static SVG turbulence at the same order of magnitude. */
+[data-theme="dark"] #bg-scrim::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  opacity: 0.05;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+}
+/* Hero: art is the bright element. Aeri immersive headers wash the
+   title side only; AniFam's 0.96/0.75 gradient buried the banner. */
+[data-theme="dark"] .hero {
+  border-color: transparent;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+}
+[data-theme="dark"] .hero-bg::after {
+  background: linear-gradient(90deg, rgba(12, 10, 14, 0.88) 0%, rgba(12, 10, 14, 0.52) 46%, rgba(12, 10, 14, 0.06) 100%),
+    linear-gradient(0deg, rgba(12, 10, 14, 0.72) 2%, transparent 52%);
+}
+[data-theme="dark"] .hero-info h1 { letter-spacing: -0.8px; }
+/* Cards: Aeri card_fill 0 / card_stroke 0 / lift 0 — no border, no
+   lift, the art zooms and dims inside its frame (already 1.06/0.72).
+   A soft contact shadow seats the poster on the backdrop instead. */
+[data-theme="dark"] .card { transition: none; }
+[data-theme="dark"] .card:hover { transform: none; }
+[data-theme="dark"] .card .art {
+  border-color: transparent;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.38);
+}
+[data-theme="dark"] .card .t { letter-spacing: -0.1px; }
+/* Rank numerals: quieter outline so the poster, not the number,
+   carries the shelf. */
+[data-theme="dark"] .rank-no {
+  color: rgba(255, 255, 255, 0.03);
+  -webkit-text-stroke: 2px rgba(255, 255, 255, 0.28);
+}
+/* Nav: Aeri entries are semibold at rest, selected is white 0.10
+   (already), hover 0.05 (already). Weight is the missing step. */
+[data-theme="dark"] #sidebar #nav a { font-weight: 500; }
+[data-theme="dark"] #sidebar #nav a.active { font-weight: 600; }
+[data-theme="dark"] .brand-word { letter-spacing: -0.4px; }
+/* Top bar buttons: Aeri Controls hover 0.08, not 0.10. */
+[data-theme="dark"] .icon-btn:hover { background: rgba(255, 255, 255, 0.08); }
+/* Headings: 24 bold with a hair of tightening, Aeri's section voice. */
+[data-theme="dark"] .section h2 { letter-spacing: -0.3px; }
+[data-theme="dark"] .sec-link { font-weight: 600; }
+/* Chips/pills: Aeri rest white 0.09 (already), hover +0.06, no border. */
+[data-theme="dark"] .pill:hover,
+[data-theme="dark"] .opt-pill:hover,
+[data-theme="dark"] .fw-filter:hover { background: rgba(255, 255, 255, 0.15); }
+/* Rows: Aeri RowLook hover white 0.07, radius 8, no separator. */
+[data-theme="dark"] .eprow:hover,
+[data-theme="dark"] .cw-row:hover { background: rgba(255, 255, 255, 0.07); }
+/* Menus/dialogs: Aeri surface #1c1820 / menu #26222a (already the
+   --card/--raised tokens), popup shadow 0 8px 28px black 50%, one
+   inset hairline so the edge reads on a coloured backdrop. */
+[data-theme="dark"] #suggest,
+[data-theme="dark"] .an-menu,
+[data-theme="dark"] .popover {
+  border-color: rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 28px rgba(0, 0, 0, 0.5);
+}
+/* Scrollbar: quiet white-alpha thumb over the backdrop. */
+[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.18);
+  background-clip: content-box;
+}
+[data-theme="dark"] ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+  background-clip: content-box;
+}

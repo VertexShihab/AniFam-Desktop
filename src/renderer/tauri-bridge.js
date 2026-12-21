@@ -69,7 +69,22 @@
       castPause: function () { return Promise.reject(new Error(UNAVAILABLE)); },
       castResume: function () { return Promise.reject(new Error(UNAVAILABLE)); },
       castStop: function () { return Promise.resolve(); },
-      castStatus: function () { return Promise.resolve({ active: false, device: null }); }
+      castStatus: function () { return Promise.resolve({ active: false, device: null }); },
+      // Feature 8: no second window outside Tauri — pipOpen rejects so
+      // the player falls back to native video PiP, and the rest are
+      // harmless no-ops (nothing is listening on the other side).
+      pipOpen: fail,
+      pipGetHandoff: function () { return Promise.resolve(null); },
+      pipReport: function () { return Promise.resolve(); },
+      pipReturn: function () { return Promise.resolve(); },
+      pipRequestReturn: function () { return Promise.resolve(); },
+      pipClose: function () { return Promise.resolve(); },
+      pipPanel: function () { return Promise.resolve(); },
+      onPipState: function () { return function () {}; },
+      onPipReturn: function () { return function () {}; },
+      onPipClosed: function () { return function () {}; },
+      onPipReturnRequest: function () { return function () {}; },
+      onPipHandoff: function () { return function () {}; }
     };
     window.__anifamProxy = {
       base: function () { return Promise.resolve(''); },
@@ -239,7 +254,40 @@
     // decode or quantize fails; the caller falls back to canvas sampling.
     posterPalette: function (url) {
       return invoke('poster_palette', { url: url });
-    }
+    },
+    // Feature 8: always-on-top PiP window (pip.html). The window is
+    // created by Rust (pip_open) — the renderer never creates windows
+    // itself. Playback state (episode/time/track/quality/subtitle)
+    // travels as one JSON payload both ways: pipOpen hands it to PiP,
+    // pipReport is PiP's heartbeat back, pipReturn closes PiP and
+    // returns the live state for the main player to resume from.
+    pipOpen: function (payload) {
+      return invoke('pip_open', { payload: payload });
+    },
+    pipGetHandoff: function () {
+      return invoke('pip_get_handoff', {});
+    },
+    pipReport: function (payload) {
+      return invoke('pip_report', { payload: payload });
+    },
+    pipReturn: function (payload, focus) {
+      return invoke('pip_return', { payload: payload, focus: !!focus });
+    },
+    pipRequestReturn: function () {
+      return invoke('pip_request_return', {});
+    },
+    pipClose: function () {
+      return invoke('pip_close', {});
+    },
+    // Grow/shrink the PiP window for the panel under the video.
+    pipPanel: function (open) {
+      return invoke('pip_panel', { open: !!open });
+    },
+    onPipState: function (fn) { return onEvent('pip:state', fn); },
+    onPipReturn: function (fn) { return onEvent('pip:return', fn); },
+    onPipClosed: function (fn) { return onEvent('pip:closed', fn); },
+    onPipReturnRequest: function (fn) { return onEvent('pip:return-request', fn); },
+    onPipHandoff: function (fn) { return onEvent('pip:handoff', fn); }
   };
 
   // Proxy helper used by player.js. The Rust proxy forwards media requests

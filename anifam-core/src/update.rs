@@ -199,6 +199,129 @@ pub fn setup_asset_name(version: &str) -> String {
     format!("AniFam_{version}_x64-setup.exe")
 }
 
+/// The version in a filename that is EXACTLY an AniFam installer name
+/// this app ships (or shipped), else `None`. This is the only pattern
+/// the startup cleanup may delete by, so it stays deliberately narrow:
+///
+/// - `AniFam_<x.y.z>_x64-setup.exe` (the update asset, every release)
+/// - `AniFam_<x.y.z>-setup.exe` (the asset-picker fallback name)
+/// - `AniFam_<x.y.z>_x64_en-US.msi` (the other Windows asset)
+/// - `AniFam-Setup-<x.y.z>.exe` (the old Electron installer)
+/// - any of those with the in-progress `.part` suffix, or a browser
+///   duplicate suffix (`…-setup (1).exe`)
+///
+/// The version must be a plain three-part number — no `v` prefix, no
+/// pre-release, no missing/extra parts — and matching is
+/// case-insensitive because the Downloads folder this guards lives on
+/// Windows. Anything else (`AniFam backup.exe`, `AniFam_2.3_x64…`,
+/// another app's setup) returns `None` and is never touched.
+pub fn installer_version_from_name(name: &str) -> Option<SemVer> {
+    let mut s = name.to_ascii_lowercase();
+    if let Some(stripped) = s.strip_suffix(".part") {
+        s = stripped.to_string();
+    }
+    // Browser duplicate: `AniFam_2.3.46_x64-setup (1).exe`.
+    for ext in [".exe", ".msi"] {
+        if let Some(stem) = s.strip_suffix(ext) {
+            if let Some(open) = stem.rfind(" (") {
+                let digits = stem[open + 2..].strip_suffix(')')?;
+                if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                    s = format!("{}{ext}", &stem[..open]);
+                }
+            }
+            break;
+        }
+    }
+    let version = [
+        ("anifam_", "_x64-setup.exe"),
+        ("anifam_", "-setup.exe"),
+        ("anifam_", "_x64_en-us.msi"),
+        ("anifam-setup-", ".exe"),
+    ]
+    .iter()
+    .find_map(|(prefix, suffix)| {
+        s.strip_prefix(prefix)
+            .and_then(|rest| rest.strip_suffix(suffix))
+    })?;
+    let mut parts = version.split('.');
+    let mut nums = [0u64; 3];
+    for slot in &mut nums {
+        let part = parts.next()?;
+        if part.is_empty()
+            || !part.bytes().all(|b| b.is_ascii_digit())
+            || (part.len() > 1 && part.starts_with('0'))
+        {
+            return None;
+        }
+        *slot = part.parse().ok()?;
+    }
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(SemVer {
+        major: nums[0],
+        minor: nums[1],
+        patch: nums[2],
+        pre: None,
+    })
+}
+
+/// Where update installers download to: inside the app-data folder,
+/// never the user's Downloads (installers used to pile up there).
+pub fn update_dir(app_data: &Path) -> PathBuf {
+    app_data.join("updates")
+}
+
+/// What one cleanup pass did, for logging/tests.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct InstallerCleanup {
+    pub removed: Vec<PathBuf>,
+    pub failed: Vec<PathBuf>,
+}
+
+/// Delete AniFam installers at or below the running version from one
+/// folder (the user's Downloads, or the app-data update folder).
+/// Only regular files whose name matches
+/// [`installer_version_from_name`] are candidates — never folders,
+/// symlinks, other apps' files, or a NEWER installer the user may
+/// have downloaded by hand and not run yet. An unparseable running
+/// version deletes nothing (fail closed). Best-effort: a file that
+/// cannot be removed (locked, read-only) is reported in `failed`
+/// and left for the next launch.
+pub fn cleanup_old_installers(dir: &Path, current: &str) -> InstallerCleanup {
+    let mut out = InstallerCleanup::default();
+    let Some(current) = SemVer::parse(current) else {
+        return out;
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if !kind.is_file() || kind.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Some(version) = installer_version_from_name(name) else {
+            continue;
+        };
+        if version.cmp_semver(&current) == Ordering::Greater {
+            continue; // newer than the running build: keep
+        }
+        let path = entry.path();
+        match std::fs::remove_file(&path) {
+            Ok(()) => out.removed.push(path),
+            Err(_) => out.failed.push(path),
+        }
+    }
+    out.removed.sort();
+    out.failed.sort();
+    out
+}
+
 /// Build the release info for a tag learned from the redirect endpoint,
 /// where no asset list is available: the installer URL follows the
 /// repo's fixed naming (`AniFam_<ver>_x64-setup.exe`, the name every
@@ -993,7 +1116,7 @@ async fn finish_part(
     }
     tokio::fs::rename(part, dest).await.map_err(|e| {
         dl_failed(format!(
-            "The installer could not be saved to your Downloads folder: {e}"
+            "The installer could not be saved: {e}"
         ))
     })?;
     Ok(dest.to_path_buf())
@@ -1022,7 +1145,7 @@ async fn stream_to_part<F: FnMut(u64, Option<u64>)>(
     }
     .map_err(|e| {
         dl_failed(format!(
-            "The installer could not be saved to your Downloads folder: {e}"
+            "The installer could not be saved: {e}"
         ))
     })?;
     let mut done: u64 = start;
@@ -1044,7 +1167,7 @@ async fn stream_to_part<F: FnMut(u64, Option<u64>)>(
             Ok(Some(bytes)) => {
                 file.write_all(&bytes).await.map_err(|e| {
                     dl_failed(format!(
-                        "The installer could not be saved to your Downloads folder: {e}"
+                        "The installer could not be saved: {e}"
                     ))
                 })?;
                 done += bytes.len() as u64;
@@ -1063,7 +1186,7 @@ async fn stream_to_part<F: FnMut(u64, Option<u64>)>(
     }
     file.sync_all().await.map_err(|e| {
         dl_failed(format!(
-            "The installer could not be saved to your Downloads folder: {e}"
+            "The installer could not be saved: {e}"
         ))
     })?;
     // Final state always reported (unknown-total downloads end here).
@@ -1139,6 +1262,106 @@ mod tests {
         assert!(!is_newer("2.3.1", "not-a-version"));
         // A pre-release of a newer version still counts as an update.
         assert!(is_newer("2.3.1", "v2.4.0-beta.1"));
+    }
+
+    #[test]
+    fn installer_name_pattern_is_exact() {
+        let v = |n: &str| installer_version_from_name(n).map(|s| (s.major, s.minor, s.patch));
+        assert_eq!(v("AniFam_2.3.46_x64-setup.exe"), Some((2, 3, 46)));
+        assert_eq!(v("AniFam_2.3.46_x64-setup.exe.part"), Some((2, 3, 46)));
+        assert_eq!(v("AniFam_2.3.46_x64_en-US.msi"), Some((2, 3, 46)));
+        assert_eq!(v("AniFam_2.4.0-setup.exe"), Some((2, 4, 0)));
+        assert_eq!(v("AniFam-Setup-2.1.3.exe"), Some((2, 1, 3)));
+        // Browser duplicate + Windows case-insensitivity.
+        assert_eq!(v("AniFam_2.3.45_x64-setup (1).exe"), Some((2, 3, 45)));
+        assert_eq!(v("anifam_2.3.45_X64-SETUP.EXE"), Some((2, 3, 45)));
+        // Anything else is not ours to delete.
+        for name in [
+            "AniFam_2.3_x64-setup.exe",
+            "AniFam_2.3.46.1_x64-setup.exe",
+            "AniFam_v2.3.46_x64-setup.exe",
+            "AniFam_2.3.46-beta_x64-setup.exe",
+            "AniFam_02.3.46_x64-setup.exe",
+            "AniFam_2.3.46_x64-setup.exe.bak",
+            "AniFam_2.3.46_x64-setup (copy).exe",
+            "AniFam backup.exe",
+            "AniFam.exe",
+            "MovieBox_1.0.27_x64-setup.exe",
+            "setup.exe",
+        ] {
+            assert_eq!(v(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn update_downloads_go_to_app_data_not_downloads() {
+        assert_eq!(
+            update_dir(Path::new("/data/net.anifam.desktop")),
+            PathBuf::from("/data/net.anifam.desktop/updates")
+        );
+    }
+
+    #[test]
+    fn cleanup_removes_only_old_anifam_installers() {
+        let dir = std::env::temp_dir().join(format!(
+            "anifam-cleanup-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let seed = |name: &str| std::fs::write(dir.join(name), b"x").expect("seed");
+        // At/below current 2.3.46: removed.
+        seed("AniFam_2.3.45_x64-setup.exe");
+        seed("AniFam_2.3.46_x64-setup.exe");
+        seed("AniFam_2.3.46_x64_en-US.msi");
+        seed("AniFam_2.3.44_x64-setup.exe.part");
+        seed("AniFam_2.3.43_x64-setup (1).exe");
+        seed("AniFam-Setup-2.1.3.exe");
+        // Newer than running build: kept (hand-downloaded, not run yet).
+        seed("AniFam_2.3.47_x64-setup.exe");
+        seed("AniFam_2.4.0_x64-setup.exe.part");
+        // Not the exact pattern: kept.
+        seed("AniFam backup.exe");
+        seed("MovieBox_1.0.27_x64-setup.exe");
+        seed("notes.txt");
+        // A folder with an installer name: kept.
+        std::fs::create_dir(dir.join("AniFam_2.3.40_x64-setup.exe")).expect("mkdir decoy");
+
+        let out = cleanup_old_installers(&dir, "2.3.46");
+        let removed: Vec<String> = out
+            .removed
+            .iter()
+            .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            removed,
+            [
+                "AniFam-Setup-2.1.3.exe",
+                "AniFam_2.3.43_x64-setup (1).exe",
+                "AniFam_2.3.44_x64-setup.exe.part",
+                "AniFam_2.3.45_x64-setup.exe",
+                "AniFam_2.3.46_x64-setup.exe",
+                "AniFam_2.3.46_x64_en-US.msi",
+            ]
+        );
+        assert!(out.failed.is_empty());
+        for kept in [
+            "AniFam_2.3.47_x64-setup.exe",
+            "AniFam_2.4.0_x64-setup.exe.part",
+            "AniFam backup.exe",
+            "MovieBox_1.0.27_x64-setup.exe",
+            "notes.txt",
+            "AniFam_2.3.40_x64-setup.exe",
+        ] {
+            assert!(dir.join(kept).exists(), "kept: {kept}");
+        }
+        // Unparseable running version deletes nothing; missing folder is fine.
+        let out = cleanup_old_installers(&dir, "garbage");
+        assert!(out.removed.is_empty());
+        assert!(dir.join("AniFam_2.3.47_x64-setup.exe").exists());
+        let out = cleanup_old_installers(&dir.join("nope"), "2.3.46");
+        assert_eq!(out, InstallerCleanup::default());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     fn fake_release_json() -> serde_json::Value {

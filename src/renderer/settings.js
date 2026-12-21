@@ -44,6 +44,8 @@ import { icon } from "./icons.js";
 import { openSignIn } from "./modal.js";
 import * as store from "./store.js";
 import * as theme from "./theme.js";
+import { THEME_PRESETS, applyThemePreset, clearThemePreset, getAppliedPresetId } from "./themes.js";
+import { parseListImport, serializeListCsv, serializeListJson } from "./listio.js";
 import { paintAppVersion, manualCheckForUpdates, appVersion } from "./updater.js";
 import { buildLogReport, diagnosticsCounts, logFileName } from "./diagnostics.js";
 
@@ -83,6 +85,8 @@ let returnFocus = null;
 let pendingSettings = {};
 // The backup card's last result line, kept across body rebuilds.
 let backupStatus = null;
+// The My List export/import row's last result line, same idea.
+let listStatus = null;
 // The Export logs row's last result line, same idea.
 let logStatus = null;
 
@@ -609,9 +613,15 @@ function appearanceSections() {
           ? `Pinned to ${custom}.`
           : "The classic AniFam red, everywhere.";
   }
+  // Assigned by the preset gallery below; a hand-picked accent
+  // clears any applied preset (surfaces back to stock) and the
+  // gallery repaints so no card claims a look already changed.
+  let markGallery = () => {};
   function pickAccent(mode, colour) {
+    clearThemePreset();
     setAccentMode(mode, colour);
     markAccent();
+    markGallery();
   }
   markAccent();
 
@@ -636,6 +646,119 @@ function appearanceSections() {
     hay: "Accent colour color poster tint auto anifam red custom preset",
   };
 
+  /* Theme preset gallery (themes.js): marketplace-style cards,
+     one tap applies accent + background tint together and
+     persists. The preview is a miniature of the look — dark
+     surface, accent pill, light chip — drawn from the preset's
+     own colours, so it reads the same in both themes. Poster
+     (default) is the reset back to the stock poster-following
+     look. */
+  const galleryCards = THEME_PRESETS.map((preset) => {
+    const applyBtn = el("button", { class: "btn small thm-apply", type: "button" }, "Apply");
+    const card = el(
+      "div",
+      { class: "thm-card", "data-preset": preset.id },
+      el(
+        "div",
+        {
+          class: "thm-preview",
+          "aria-hidden": "true",
+          style: preset.id === "poster"
+            ? "background:linear-gradient(135deg,#17121f 0%,#1f161b 45%,#141e29 100%)"
+            : `background:linear-gradient(135deg,${preset.dark["--bg"]} 0%,${preset.dark["--card"]} 100%)`,
+        },
+        el("span", { class: "thm-preview-bar" }),
+        el("span", { class: "thm-preview-line wide" }),
+        el("span", { class: "thm-preview-line" }),
+        el(
+          "span",
+          {
+            class: "thm-preview-pill",
+            style: `background:${preset.accent || "#ff3048"}`,
+          }
+        ),
+        el(
+          "span",
+          {
+            class: "thm-preview-light",
+            style: `background:${preset.light?.["--bg"] || "#f6f4f8"}`,
+          },
+          el("span", { style: `background:${preset.accent || "#ff3048"}` })
+        )
+      ),
+      el(
+        "div",
+        { class: "thm-meta" },
+        el("b", {}, preset.name),
+        el("em", {}, preset.desc)
+      ),
+      el(
+        "div",
+        { class: "thm-foot" },
+        el(
+          "span",
+          { class: "thm-swatches", "aria-hidden": "true" },
+          ...preset.swatches.map((c) => el("span", { class: "thm-swatch", style: `background:${c}` }))
+        ),
+        applyBtn
+      )
+    );
+    const apply = () => {
+      applyThemePreset(preset.id);
+      markAccent();
+      markGallery();
+    };
+    applyBtn.onclick = apply;
+    // The whole card is the tap target, marketplace-style; the
+    // button stays for keyboard and screen-reader users.
+    card.onclick = (e) => {
+      if (e.target !== applyBtn) apply();
+    };
+    return { preset, card, applyBtn };
+  });
+  markGallery = () => {
+    const applied = getAppliedPresetId();
+    for (const { preset, card, applyBtn } of galleryCards) {
+      const on = preset.id === applied;
+      card.classList.toggle("on", on);
+      applyBtn.disabled = on;
+      applyBtn.classList.toggle("primary", on);
+      applyBtn.textContent = on ? "Applied" : "Apply";
+      applyBtn.setAttribute("aria-pressed", on ? "true" : "false");
+      applyBtn.setAttribute(
+        "aria-label",
+        on ? `${preset.name} theme applied` : `Apply ${preset.name} theme`
+      );
+    }
+  };
+  markGallery();
+
+  const galleryNode = el(
+    "div",
+    { class: "stg-row stack" },
+    el(
+      "span",
+      { class: "pf-sw-text" },
+      el("b", {}, "Curated presets"),
+      el(
+        "em",
+        {},
+        "One tap sets the accent and the background tint together, in dark and light. " +
+          "Poster (default) hands the colour back to the anime you're viewing."
+      )
+    ),
+    el(
+      "div",
+      { class: "stg-ctl" },
+      el("div", { class: "thm-grid", role: "group", "aria-label": "Theme presets" },
+        ...galleryCards.map(({ card }) => card))
+    )
+  );
+  const galleryRow = {
+    node: galleryNode,
+    hay: `Theme presets marketplace gallery apply ${THEME_PRESETS.map((p) => p.name).join(" ")}`,
+  };
+
   return [
     {
       title: "Appearance",
@@ -654,6 +777,10 @@ function appearanceSections() {
           { search: "reduce motion animation transitions calm" }
         ),
       ],
+    },
+    {
+      title: "Theme presets",
+      rows: [galleryRow],
     },
   ];
 }
@@ -680,7 +807,7 @@ function resetRow() {
     const keys = [
       PLAYER_PREFS_KEY, FAMILY_MODE_KEY, "anifam.theme", "anifam.accent",
       "anifam.accent.meta", "anifam.accent.bg", "anifam.accent-mode",
-      "anifam.accent-custom", "anifam.reduce-motion", "anifam.sidebar-state",
+      "anifam.accent-custom", "anifam.theme-preset", "anifam.reduce-motion", "anifam.sidebar-state",
       "anifam.ep-sort", "anifam.start-with-windows", "anifam.close-to-tray",
     ];
     try {
@@ -695,6 +822,7 @@ function resetRow() {
     document.body.classList.remove("reduce-motion");
     document.documentElement.classList.remove("sidebar-collapsed");
     theme.setTheme("auto");
+    clearThemePreset();
     setAccentMode("poster");
     backdropDirty = true;
     toast("Settings reset");
@@ -731,8 +859,8 @@ function generalSections() {
             const ico = document.getElementById("sidebar-toggle-ico");
             if (ico) ico.innerHTML = icon(on ? "chevronRight" : "chevronLeft", 18);
             if (btn) {
-              btn.title = on ? "Expand sidebar" : "Collapse sidebar";
-              btn.setAttribute("aria-label", btn.title);
+              btn.title = on ? "Expand sidebar (Ctrl+B)" : "Collapse sidebar (Ctrl+B)";
+              btn.setAttribute("aria-label", on ? "Expand sidebar" : "Collapse sidebar");
               btn.setAttribute("aria-expanded", String(!on));
               const label = btn.querySelector(".nav-label");
               if (label) label.textContent = on ? "Expand" : "Collapse";
@@ -789,7 +917,7 @@ function generalSections() {
   ];
 }
 
-function dataSections() {
+function dataSections(user, signedIn) {
   /* My List + watch progress live only on this PC, so they can be
      exported to a JSON backup and imported back. Export downloads
      the file; import reads one back through the file picker and
@@ -866,20 +994,138 @@ function dataSections() {
     )
   );
 
+  /* My List on its own (listio.js): CSV for spreadsheets and
+     other trackers, JSON list-only for AniFam-to-AniFam. This is
+     the list saved on this PC — signed in, My List shows the
+     account list from the server, which can differ from the
+     local one, and imports land in the local list only. The row
+     says so plainly instead of pretending the account is what
+     moved. Import merges existing-wins: nothing already listed
+     is deleted or overwritten. */
+  const listStatusEl = el(
+    "p",
+    { class: "stg-note" },
+    listStatus ||
+      (signedIn
+        ? "Exports the list saved on this PC. Your signed-in account list lives on the server and may differ; imports add to this PC's list only, not to your account."
+        : "Just your list, without watch progress. Import merges — titles already listed stay untouched.")
+  );
+  const setListStatus = (text) => {
+    listStatus = text;
+    listStatusEl.textContent = text;
+  };
+  const downloadFile = (name, content, type) => {
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const a = el("a", { href: url, download: name });
+    document.body.append(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+  };
+  const stamp = () => new Date().toISOString().slice(0, 10);
+  const doListExport = (format) => {
+    const list = store.getList();
+    if (format === "csv") {
+      downloadFile(`anifam-my-list-${stamp()}.csv`, serializeListCsv(list), "text/csv;charset=utf-8");
+    } else {
+      downloadFile(
+        `anifam-my-list-${stamp()}.json`,
+        JSON.stringify(serializeListJson(list), null, 2),
+        "application/json"
+      );
+    }
+    setListStatus(
+      list.length
+        ? `My List ${format.toUpperCase()} downloaded — ${list.length} title${list.length === 1 ? "" : "s"} from this PC's list.`
+        : `My List ${format.toUpperCase()} downloaded — this PC's list is empty, so the file has no titles.`
+    );
+  };
+
+  const listFileInput = el("input", {
+    type: "file",
+    accept: ".csv,.json,text/csv,application/json",
+    class: "bk-file",
+    "aria-label": "Choose a My List CSV or JSON file",
+  });
+  listFileInput.onchange = async () => {
+    const file = listFileInput.files?.[0];
+    listFileInput.value = "";
+    if (!file) return;
+    try {
+      const parsed = parseListImport(await file.text(), file.name);
+      const r = store.mergeImportedList(parsed.items);
+      const skipped = r.skipped + parsed.invalid;
+      setListStatus(
+        `Imported ${r.added} new title${r.added === 1 ? "" : "s"} into this PC's list` +
+          (skipped ? ` — ${skipped} already here or invalid, left untouched.` : ".") +
+          (parsed.source === "backup"
+            ? " That was a full backup file, so only its list was imported; use Import backup above for progress too."
+            : "") +
+          (signedIn ? " Your account list was not changed." : "")
+      );
+      backdropDirty = true;
+      toast("My List imported");
+    } catch (e) {
+      toast(e?.message || "Could not read that list file");
+    }
+  };
+
+  const listNode = el(
+    "div",
+    { class: "stg-row stack" },
+    el(
+      "span",
+      { class: "pf-sw-text" },
+      el("b", {}, "My List export / import"),
+      el(
+        "em",
+        {},
+        "Export just your list as CSV (for spreadsheets and other trackers) or JSON, " +
+          "and import a CSV or JSON list back. A full backup file works here too — its list part is imported."
+      )
+    ),
+    el(
+      "div",
+      { class: "stg-ctl" },
+      el(
+        "div",
+        { class: "bk-row" },
+        el("button", { class: "btn", type: "button", onclick: () => doListExport("csv") }, "Export CSV"),
+        el("button", { class: "btn", type: "button", onclick: () => doListExport("json") }, "Export JSON"),
+        el("button", { class: "btn", type: "button", onclick: () => listFileInput.click() }, "Import list"),
+        listFileInput
+      ),
+      listStatusEl
+    )
+  );
+
   return [
     {
       title: "My data",
-      rows: [{ node: backupNode, hay: "Backup export import my list watch progress data file json restore" }],
+      rows: [
+        { node: backupNode, hay: "Backup export import my list watch progress data file json restore" },
+        {
+          node: listNode,
+          hay: "My List export import csv json spreadsheet tracker titles file merge",
+        },
+      ],
     },
   ];
 }
 
 function shortcutSections() {
   // The player's own keys guide (player.js KEYS_GUIDE) plus the app's
-  // search shortcut, listed here so they can be found without opening
+  // own shortcuts, listed here so they can be found without opening
   // an episode. Read-only: the keys themselves are fixed.
   const keys = [
     ["Ctrl+K", "Search anime"],
+    ["Ctrl+1 – Ctrl+7", "Home · Genres · Community · My List · History · Downloads · Profile"],
+    ["Ctrl+,", "Settings"],
+    ["Ctrl+B", "Collapse · expand sidebar"],
+    ["Ctrl+D", "Dark · light theme"],
+    ["Ctrl+R", "Reload page"],
+    ["Ctrl+W", "Close dialog · Settings · mini player / back from watch page"],
     ["Space / K", "Play · pause"],
     ["← →", "Back · forward 10s"],
     ["↑ ↓", "Volume"],
@@ -892,7 +1138,7 @@ function shortcutSections() {
     ["F", "Fullscreen"],
     ["F11", "Window fullscreen"],
     ["I", "Picture-in-picture"],
-    ["Esc", "Close menu · player"],
+    ["Esc", "Close dialog · Settings · menu · player"],
   ];
   return [
     {
@@ -948,6 +1194,7 @@ function diagnosticsSettings(user, signedIn) {
     resolvedTheme: theme.resolvedTheme(),
     accentMode: getAccentMode(),
     accentCustom: getCustomAccent(),
+    themePreset: getAppliedPresetId(),
     familyMode: isFamilyMode(),
     reduceMotion: document.body.classList.contains("reduce-motion"),
     sidebarCollapsed: document.documentElement.classList.contains("sidebar-collapsed"),
@@ -1390,8 +1637,9 @@ function paintGear(on) {
 }
 
 // Esc closes the sheet — one layer at a time: a dropdown menu, the
-// search text, the sign-in modal and the player each take Esc first
-// (their handlers run before this one or stop it outright). Tab
+// search text and the sign-in modal each take Esc first (their
+// handlers run before this one or stop it outright; app.js owns the
+// full layer order, sheet above the player). Tab
 // cycles inside the sheet while focus is in it; the top bar stays
 // reachable by pointer, as ytm-rs's title bar does.
 function onSheetKey(e) {
@@ -1399,8 +1647,6 @@ function onSheetKey(e) {
   if (e.key === "Escape") {
     const modal = document.getElementById("modal-root");
     if (modal && !modal.hidden) return;
-    const player = document.getElementById("player-root");
-    if (player && !player.hidden) return;
     e.preventDefault();
     closeSettings();
     return;

@@ -155,6 +155,55 @@
 #player-root.watch-page:not(:fullscreen) .p-loading .p-load-back { top: 12px; }
 #player-root.watch-page .player-bottom { padding: 12px 16px; }
 
+/* Loading card scales with the in-page player, not the window
+   (2026-12-21 report: poster/title/BUFFERING were fullscreen-sized
+   in the watch-page slot and crowded the bottom bar). The player
+   shell is a size container, so cqh/cqw here are the player's own
+   height/width; every part of the stack — poster, title, episode,
+   spinner + stage label, gaps — shrinks proportionally as the slot
+   shrinks and caps at the original fullscreen sizes, so a large
+   slot never grows it past what fullscreen shows. Fullscreen is
+   excluded outright and keeps the original stack untouched; the
+   corner mini card already hides the stack entirely. */
+#player-root.watch-page:not(:fullscreen) .p-load-card {
+  padding: 0 clamp(12px, 3cqw, 24px);
+  max-width: min(720px, 92cqw);
+}
+#player-root.watch-page:not(:fullscreen) .p-load-art {
+  width: min(clamp(56px, 21cqh, 152px), 20cqw);
+}
+#player-root.watch-page:not(:fullscreen) .p-load-art-initial {
+  font-size: clamp(20px, 6.5cqh, 44px);
+}
+#player-root.watch-page:not(:fullscreen) .p-load-art-fallback {
+  gap: clamp(6px, 1.8cqh, 12px);
+}
+#player-root.watch-page:not(:fullscreen) .p-load-art-fallback i {
+  width: clamp(16px, 4cqh, 28px);
+}
+#player-root.watch-page:not(:fullscreen) .p-load-title {
+  margin-top: clamp(8px, 2.6cqh, 18px);
+  max-width: min(560px, 84cqw);
+  font-size: clamp(15px, 3.9cqh, 26px);
+}
+#player-root.watch-page:not(:fullscreen) .p-load-ep {
+  margin-top: clamp(3px, 0.9cqh, 6px);
+  max-width: min(560px, 84cqw);
+  font-size: clamp(11px, 2.3cqh, 15px);
+}
+#player-root.watch-page:not(:fullscreen) .p-load-status {
+  margin-top: clamp(8px, 2.4cqh, 16px);
+  gap: clamp(6px, 1.5cqh, 10px);
+}
+#player-root.watch-page:not(:fullscreen) .p-load-stage {
+  font-size: clamp(10px, 2cqh, 13px);
+}
+#player-root.watch-page:not(:fullscreen).loading-stage .player-spinner {
+  width: clamp(14px, 3.1cqh, 20px);
+  height: clamp(14px, 3.1cqh, 20px);
+  border-width: clamp(2px, 0.45cqh, 3px);
+}
+
 /* Bottom bar in the mock's order: play, ±10s, volume, then prev/next,
    download, aspect, mini, fullscreen on the right. CC/Cast/settings
    stay in the top cluster. Applies in fullscreen too, so the bar
@@ -440,3 +489,82 @@ body.is-scrolling .wp-rec-thumb img { transition: none; }
   .wp-rec-thumb img { transition: none; }
 }
 body.reduce-motion .wp-rec-thumb img { transition: none; }
+
+/* Feature 8: PiP window owns playback — the main player suspends
+   behind the watch placeholder (or, browsing elsewhere, disappears
+   entirely) so only the always-on-top window shows the episode.
+   Minimal player CSS in this sheet because styles.css is another
+   round's file; everything PiP-window-side lives in pip.css. */
+#player-root.pip-out {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  pointer-events: none;
+}
+#player-root.pip-out .player-shell { display: none; }
+
+/* Feature 8: movable mini — the bar is the drag handle. */
+.p-mini-bar { cursor: grab; }
+.p-mini-bar:active { cursor: grabbing; }
+.p-mini-bar button { cursor: pointer; }
+
+/* Feature 8: mini Up next overlay over the card, above the mini bar. */
+.p-mini-upnext {
+  position: absolute;
+  left: 0; right: 0; bottom: 44px;
+  z-index: 6;
+  max-height: 152px;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  padding: 8px;
+  background: rgba(12, 10, 14, 0.86);
+  backdrop-filter: blur(14px) saturate(1.15);
+  -webkit-backdrop-filter: blur(14px) saturate(1.15);
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+.p-mini-upnext[hidden] { display: none; }
+#player-root:not(.mini) .p-mini-upnext { display: none; }
+.p-mini-upnext-head {
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: rgba(255, 255, 255, 0.66);
+  padding: 2px 8px 6px;
+}
+.p-mini-upnext-empty {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.78);
+  padding: 8px;
+}
+.p-mini-upnext-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+.p-mini-upnext-row:hover { background: rgba(255, 255, 255, 0.1); }
+.p-mini-upnext-no {
+  flex: 0 0 30px;
+  font-size: 12px;
+  font-weight: 800;
+  color: rgba(255, 255, 255, 0.66);
+  font-variant-numeric: tabular-nums;
+}
+.p-mini-upnext-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

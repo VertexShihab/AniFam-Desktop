@@ -64,16 +64,14 @@
   overflow: hidden;
   border: 1px solid var(--line-2);
   border-radius: var(--r-lg);
-  /* Same material as the app around it (MovieBox efd67c3, user
-     2026-12-20: flat grey card read as a different theme): poster
-     tint wash over a translucent card, frosted like the sidebar/
-     home glass, so the sheet takes the current page's colour. */
-  background:
-    radial-gradient(120% 90% at 50% 0%,
-      color-mix(in srgb, rgb(var(--tint-rgb)) 26%, transparent), transparent 62%),
-    color-mix(in srgb, var(--card) 84%, transparent);
-  -webkit-backdrop-filter: blur(28px) saturate(1.35);
-  backdrop-filter: blur(28px) saturate(1.35);
+  /* Same material as the app around it: no extra tint wash of its
+     own (user 2026-12-21: background one colour, settings another —
+     the --tint-rgb radial painted the sheet blue over a warm page).
+     The sheet is plain glass over the page backdrop, like the
+     sidebar, so its colour IS the app background's colour. */
+  background: color-mix(in srgb, var(--bg) 72%, transparent);
+  -webkit-backdrop-filter: blur(28px) saturate(1.1);
+  backdrop-filter: blur(28px) saturate(1.1);
   box-shadow: var(--shadow-lg);
   opacity: 0;
   transform: translateY(14px);
@@ -84,10 +82,7 @@
 [data-theme="light"] .stg {
   /* Glass Pill in light: tinted glass over the page, category
      column a white wash over it, cards the near-white. */
-  background:
-    radial-gradient(120% 90% at 50% 0%,
-      color-mix(in srgb, rgb(var(--tint-rgb)) 14%, transparent), transparent 62%),
-    color-mix(in srgb, var(--bg-2) 88%, transparent);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
   --stg-nav-fill: rgba(255, 255, 255, 0.28);
   --stg-card-fill: var(--card);
   --stg-card-line: var(--line);
@@ -106,18 +101,9 @@
   flex-direction: column;
   min-height: 0;
   padding: 14px 12px 10px;
-  /* Sidebar material: glass fill over the tint, not a grey slab. */
-  background:
-    linear-gradient(180deg,
-      color-mix(in srgb, rgb(var(--tint-rgb)) 16%, transparent), transparent 220px),
-    var(--stg-nav-fill);
+  /* Sidebar material: plain glass fill, no tint wash. */
+  background: var(--stg-nav-fill);
   border-right: 1px solid var(--line);
-}
-[data-theme="light"] .stg-nav {
-  background:
-    linear-gradient(180deg,
-      color-mix(in srgb, rgb(var(--tint-rgb)) 10%, transparent), transparent 220px),
-    var(--stg-nav-fill);
 }
 
 .stg-search {
@@ -566,16 +552,10 @@ body.reduce-motion .stg-sheet { transform: none; }
 .stg.stg-scrolling {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
-  background:
-    radial-gradient(120% 90% at 50% 0%,
-      color-mix(in srgb, rgb(var(--tint-rgb)) 26%, transparent), transparent 62%),
-    color-mix(in srgb, var(--card) 94%, transparent);
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
 }
 [data-theme="light"] .stg.stg-scrolling {
-  background:
-    radial-gradient(120% 90% at 50% 0%,
-      color-mix(in srgb, rgb(var(--tint-rgb)) 14%, transparent), transparent 62%),
-    color-mix(in srgb, var(--bg-2) 95%, transparent);
+  background: color-mix(in srgb, var(--bg) 95%, transparent);
 }
 .stg.stg-scrolling .stg-column,
 .stg.stg-scrolling .stg-nav-scroll > * { pointer-events: none; }
@@ -586,3 +566,125 @@ body.reduce-motion .stg-sheet { transform: none; }
 .stg.stg-scrolling .stg-dd-btn,
 .stg.stg-scrolling .stg-step-btn,
 .stg.stg-scrolling .stg-head-btn { transition: none; }
+
+/* Theme preset gallery (round 80): marketplace-style cards inside
+   the Appearance column — preview mock drawn from the preset's
+   own colours, name + one-line description, swatch row and the
+   Apply/Applied button. Two across in the centred 760px column,
+   one across when the sheet narrows. The applied card carries
+   the accent edge; everything else is the sheet's glass tokens,
+   so both themes keep their stock contrast. */
+.thm-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.thm-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--stg-card-line);
+  border-radius: var(--r-lg);
+  background: var(--ov-1);
+  cursor: pointer;
+  transition: border-color var(--fast) var(--ease), transform var(--fast) var(--ease);
+}
+[data-theme="light"] .thm-card { background: rgba(0, 0, 0, 0.03); }
+.thm-card:hover { border-color: var(--line-2); transform: translateY(-1px); }
+.thm-card.on {
+  border-color: var(--accent-edge);
+  box-shadow: inset 0 0 0 1px var(--accent-edge);
+}
+.thm-preview {
+  position: relative;
+  height: 76px;
+  border-radius: var(--r);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.thm-preview-bar {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 22%;
+  background: rgba(255, 255, 255, 0.07);
+  border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+.thm-preview-line {
+  position: absolute;
+  left: 30%;
+  height: 7px;
+  border-radius: var(--pill);
+  background: rgba(255, 255, 255, 0.55);
+}
+.thm-preview-line.wide { top: 16px; width: 46%; }
+.thm-preview-line:not(.wide) { top: 30px; width: 32%; background: rgba(255, 255, 255, 0.28); }
+.thm-preview-pill {
+  position: absolute;
+  left: 30%;
+  bottom: 14px;
+  width: 52px;
+  height: 16px;
+  border-radius: var(--pill);
+}
+.thm-preview-light {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+}
+.thm-preview-light > span {
+  width: 14px;
+  height: 8px;
+  border-radius: var(--pill);
+}
+.thm-meta { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.thm-meta b { font-size: 14px; font-weight: 600; color: var(--text); }
+.thm-meta em { font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.thm-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: auto;
+}
+.thm-swatches { display: flex; gap: 6px; }
+.thm-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 1px solid var(--line-2);
+}
+.thm-apply { min-width: 84px; }
+.thm-apply:disabled { opacity: 1; cursor: default; }
+@media (max-width: 640px) {
+  .thm-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .thm-card { transition: none; }
+  .thm-card:hover { transform: none; }
+}
+body.reduce-motion .thm-card { transition: none; }
+body.reduce-motion .thm-card:hover { transform: none; }
+.stg.stg-scrolling .thm-card { transition: none; }
+
+/* Aeri dark premium pass (2026-12-21): quieter glass steps inside the
+   sheet, matching Aeri's white-alpha scale (nav hover 0.05, selected
+   0.10, search fill 0.09, card fill below the old 0.06 so rows sit
+   on the sheet colour the user asked to match the background).
+   Dark only; light sheet values above are untouched. */
+[data-theme="dark"] .stg {
+  --stg-nav-fill: rgba(255, 255, 255, 0.02);
+  --stg-card-fill: rgba(255, 255, 255, 0.04);
+  --stg-card-line: rgba(255, 255, 255, 0.04);
+  --stg-selected: rgba(255, 255, 255, 0.10);
+  --stg-search-fill: rgba(255, 255, 255, 0.09);
+}

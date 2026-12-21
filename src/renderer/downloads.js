@@ -4,6 +4,7 @@ import { clear, el, empty, img, quietEmpty, skeletonRowItems, toast } from "./do
 import { icon } from "./icons.js";
 import { closeModal, openModal, openSignIn } from "./modal.js";
 import { sortDownloadedQueue } from "./queue-logic.js";
+import { createVirtualList } from "./virtual-list.js";
 
 const QUALITY = 1080;
 const QUALITIES = [1080, 720, 480, 360];
@@ -17,6 +18,10 @@ const DEFAULTS = { quality: QUALITY, subLangs: [DEFAULT_SUB_LANG] };
 const active = new Map();
 let offs = [];
 let repaint = null;
+/* Round 80: the Downloads list is windowed (virtual-list.js) once it
+   grows past the threshold; the live instance is tracked so leaving
+   the page tears its scroll listeners down with the rest. */
+let currentVList = null;
 
 function subscribe() {
   if (!window.desktop?.onDownloadProgress) return;
@@ -71,6 +76,8 @@ export function teardown() {
   offs.forEach((off) => off?.());
   offs = [];
   repaint = null;
+  currentVList?.destroy();
+  currentVList = null;
 }
 
 /* --------------------------------- helpers -------------------------------- */
@@ -1347,6 +1354,23 @@ export async function downloadsView(target, { play, animeId }) {
   target.append(headWrap, body);
   subscribe();
 
+  /* Round 80: the heading element is reused across structural renders,
+     only its children change. It carries .section's
+     content-visibility, whose intrinsic-size estimate (360px) is far
+     taller than the real heading (64px): a fresh heading built while
+     the user is scrolled to the bottom of a long list inflated the
+     page by ~324px and shoved the scroll position with it. The reused
+     element keeps its remembered real height while offscreen. */
+  let headEl = null;
+  function setHead(children) {
+    if (!headEl) headEl = el("div", { class: "section head-row" });
+    headEl.replaceChildren(...children.filter(Boolean));
+    if (headEl.parentNode !== headWrap) {
+      clear(headWrap);
+      headWrap.append(headEl);
+    }
+  }
+
   let booted = false;
   // The entries on disk only change when a download finishes, fails or is
   // deleted. Progress ticks (several a second now, round 30) update the
@@ -1359,6 +1383,35 @@ export async function downloadsView(target, { play, animeId }) {
   let repaintFull = false;
   let repaintToken = 0;
   let cardEls = new Map();
+  // Round 80: state each progress card was last structurally rendered
+  // with, including cards currently windowed out of the DOM. A tick
+  // whose state differs (pause landed, a new download appeared) needs
+  // a structural render even when that card is offscreen, or the bulk
+  // row's counts would go stale.
+  let cardStates = new Map();
+
+  /* Round 80: windowed list (see virtual-list.js). Items are
+     descriptors { key, height, render } built by render() below; the
+     row element itself is only created when the row is near the
+     viewport. Heights are the measured row heights (88px thumb +
+     padding/borders for cards/tiles; the episode row grows a line
+     when it carries an "Available until" date) and the module
+     corrects them from the real row once rendered. cardEls tracks
+     just the progress cards currently in the DOM, for tick updates. */
+  currentVList?.destroy();
+  const vlist = createVirtualList({
+    container: body,
+    estimateHeight: (item) => item.height,
+    renderItem: (item) => item.render(),
+    keyOf: (item) => item.key,
+    onWindow: (rendered) => {
+      cardEls = new Map();
+      for (const [key, rec] of rendered) {
+        if (key.startsWith("dl:")) cardEls.set(key.slice(3), rec.el);
+      }
+    },
+  });
+  currentVList = vlist;
 
   // Cards read in state order — downloading, waiting, paused — then by
   // episode number. (Map insertion order is event-arrival order, which
@@ -1379,12 +1432,17 @@ export async function downloadsView(target, { play, animeId }) {
     return pos;
   }
 
-  /** Progress-tick repaint: bar + status line only, no rebuild. */
+  /** Progress-tick repaint: bar + status line only, no rebuild.
+      Round 80: a card windowed out of the DOM is skipped — it is
+      built from the live state when scrolled to — but a state change
+      or a brand-new download still forces the structural render, so
+      the bulk row and card order stay truthful. */
   function updateInPlace() {
-    if (!cardEls.size) return false;
     const pos = queuePositions();
     for (const [id, p] of active) {
-      if (!updateCardInPlace(cardEls.get(id), p, pos.get(id) || 0)) return false;
+      if (cardStates.get(id) !== p.state) return false;
+      const card = cardEls.get(id);
+      if (card && !updateCardInPlace(card, p, pos.get(id) || 0)) return false;
     }
     return true;
   }
@@ -1455,19 +1513,18 @@ export async function downloadsView(target, { play, animeId }) {
     const incomplete = entries.filter((e) => !e.ready && e.state);
     const groups = groupByAnime(ready);
     const totalBytes = ready.reduce((n, e) => n + (e.bytes || 0), 0);
-    // Build detached, swap in once: appending card by card to the live
-    // list re-runs layout bookkeeping per card on every progress tick.
-    const frag = document.createDocumentFragment();
-    cardEls = new Map();
+    // Round 80: rows are descriptors handed to the windowed list; only
+    // the rows near the viewport become DOM. A structural render
+    // rebuilds the visible window (forceRerender) exactly as it used
+    // to rebuild the whole list, and leaves scroll position alone.
+    cardStates = new Map();
 
     /* ------------------------- one anime's episodes ------------------------- */
     if (animeId != null && animeId !== "") {
       const group = groups.find((g) => String(g.animeId) === String(animeId));
       const back = el("button", { class: "btn small" }, "‹  All downloads");
       back.onclick = () => (location.hash = "#/downloads");
-      const heading = el(
-        "div",
-        { class: "section head-row" },
+      setHead([
         back,
         group?.poster ? img(api.assetUrl(group.poster), group.title, "dl-head-poster") : null,
         el(
@@ -1477,98 +1534,106 @@ export async function downloadsView(target, { play, animeId }) {
           el("div", { class: "dl-meta" }, `${(group?.items.length || 0)} episode${group?.items.length === 1 ? "" : "s"} · ${fmtBytes(group?.bytes || 0)}`)
         ),
         el("span", { class: "grow" }),
-        el("button", { class: "btn small", onclick: () => window.desktop.downloadReveal(String(animeId)) }, "Open folder")
-      );
-      clear(headWrap);
-      headWrap.append(heading);
+        el("button", { class: "btn small", onclick: () => window.desktop.downloadReveal(String(animeId)) }, "Open folder"),
+      ]);
 
       if (!group?.items.length) {
         body.classList.remove("dl-empty");
-        body.replaceChildren(
-          quietEmpty({
-            iconName: "download",
-            title: "No downloaded episodes",
-            sub: "Episodes you download for this anime will appear here.",
-          })
-        );
+        vlist.setItems([], {
+          prefix: [
+            quietEmpty({
+              iconName: "download",
+              title: "No downloaded episodes",
+              sub: "Episodes you download for this anime will appear here.",
+            }),
+          ],
+          forceRerender: true,
+        });
         return;
       }
-      for (const e of group.items) {
-        frag.append(
-          episodeRow(
-            e,
-            () => play({ ...e, offline: offlineSource(e, port) }),
-            async () => {
-              await api.releaseDownload(e.id).catch(() => {});
-              await window.desktop.downloadRemove(e.id);
-              toast("Deleted " + (e.epTitle || `episode ${e.epNumber}`));
-              render();
-            }
-          )
-        );
-      }
-      body.replaceChildren(frag);
+      vlist.setItems(
+        group.items.map((e) => ({
+          key: `ep:${e.id}`,
+          // 68px plain; the "Available until" line adds 21px.
+          height: e.keepUntil ? 89 : 68,
+          render: () =>
+            episodeRow(
+              e,
+              () => play({ ...e, offline: offlineSource(e, port) }),
+              async () => {
+                await api.releaseDownload(e.id).catch(() => {});
+                await window.desktop.downloadRemove(e.id);
+                toast("Deleted " + (e.epTitle || `episode ${e.epNumber}`));
+                render();
+              }
+            ),
+        })),
+        { forceRerender: true }
+      );
       return;
     }
 
     /* ----------------------------- all downloads ---------------------------- */
-    const head = el(
-      "div",
-      { class: "section head-row" },
+    setHead([
       el("h2", { style: "margin:0" }, "Downloads"),
       ready.length ? el("span", { class: "dl-meta" }, `${ready.length} episode${ready.length === 1 ? "" : "s"} · ${fmtBytes(totalBytes)}`) : null,
       el("span", { class: "grow" }),
-      entries.length ? el("button", { class: "btn small", onclick: () => window.desktop.downloadReveal() }, "Open folder") : null
-    );
-    clear(headWrap);
-    headWrap.append(head);
+      entries.length ? el("button", { class: "btn small", onclick: () => window.desktop.downloadReveal() }, "Open folder") : null,
+    ]);
 
     body.classList.toggle("dl-empty", !groups.length && !active.size && !incomplete.length);
     const bulk = bulkActionsRow(render, incomplete);
-    if (bulk) frag.append(bulk);
+    const prefix = bulk ? [bulk] : [];
+    const items = [];
 
-    const pos = queuePositions();
     const addCard = (id, p) => {
-      const card = progressCard(
-        id,
-        p,
-        async () => {
-          await window.desktop.downloadPause(id).catch(() => {});
-          const cur = active.get(id);
-          if (cur) active.set(id, { ...cur, state: "paused", speed: 0 });
-          render(false);
-        },
-        async () => {
-          const cur = active.get(id);
-          if (cur && cur.state === "paused" && cur.confirmed) {
-            const res = await window.desktop.downloadResume(id).catch(() => null);
-            if (res?.ok) {
-              active.set(id, { ...cur, state: "downloading" });
+      cardStates.set(id, p.state);
+      items.push({
+        key: `dl:${id}`,
+        height: 114,
+        // Built when the row scrolls near, so read the live progress
+        // then — a card windowed out during ticks must not appear
+        // with the numbers from when the list last rendered.
+        render: () =>
+          progressCard(
+            id,
+            active.get(id) || p,
+            async () => {
+              await window.desktop.downloadPause(id).catch(() => {});
+              const cur = active.get(id);
+              if (cur) active.set(id, { ...cur, state: "paused", speed: 0 });
               render(false);
-              return;
-            }
-          }
-          const entry =
-            p.entry ||
-            incomplete.find((e) => String(e.id) === id) ||
-            { id, ...(p.meta || {}), done: p.done, segments: p.total, bytes: p.doneBytes };
-          await resumeEntry(entry);
-          render(false);
-        },
-        async () => {
-          try {
-            await window.desktop.downloadRemove(id);
-            await api.releaseDownload(id).catch(() => {});
-            active.delete(id);
-          } catch {
-            toast("Could not cancel that download");
-          }
-          render();
-        },
-        pos.get(id) || 0
-      );
-      cardEls.set(id, card);
-      frag.append(card);
+            },
+            async () => {
+              const cur = active.get(id);
+              if (cur && cur.state === "paused" && cur.confirmed) {
+                const res = await window.desktop.downloadResume(id).catch(() => null);
+                if (res?.ok) {
+                  active.set(id, { ...cur, state: "downloading" });
+                  render(false);
+                  return;
+                }
+              }
+              const entry =
+                p.entry ||
+                incomplete.find((e) => String(e.id) === id) ||
+                { id, ...(p.meta || {}), done: p.done, segments: p.total, bytes: p.doneBytes };
+              await resumeEntry(entry);
+              render(false);
+            },
+            async () => {
+              try {
+                await window.desktop.downloadRemove(id);
+                await api.releaseDownload(id).catch(() => {});
+                active.delete(id);
+              } catch {
+                toast("Could not cancel that download");
+              }
+              render();
+            },
+            queuePositions().get(id) || 0
+          ),
+      });
     };
     for (const [id, p] of sortedActive()) addCard(id, p);
     // Parked downloads (failed / paused / interrupted, not running):
@@ -1583,7 +1648,7 @@ export async function downloadsView(target, { play, animeId }) {
       // heading above it (the nav already says where you are).
       clear(headWrap);
       body.classList.add("dl-empty");
-      frag.append(
+      prefix.push(
         quietEmpty({
           iconName: "download",
           title: "No downloads yet",
@@ -1593,11 +1658,19 @@ export async function downloadsView(target, { play, animeId }) {
         })
       );
     }
-    for (const g of groups) frag.append(animeTile(g, () => (location.hash = `#/downloads/${g.animeId}`)));
+    for (const g of groups) {
+      items.push({
+        key: `tile:${g.animeId}`,
+        height: 114,
+        render: () => animeTile(g, () => (location.hash = `#/downloads/${g.animeId}`)),
+      });
+    }
 
-    if (root && (groups.length || active.size || incomplete.length))
-      frag.append(el("p", { class: "muted small-note" }, `Stored in ${root}`));
-    body.replaceChildren(frag);
+    const suffix =
+      root && (groups.length || active.size || incomplete.length)
+        ? [el("p", { class: "muted small-note" }, `Stored in ${root}`)]
+        : [];
+    vlist.setItems(items, { prefix, suffix, forceRerender: true });
   }
 
   repaint = scheduleRepaint;

@@ -1,0 +1,335 @@
+/* Feature 8: always-on-top PiP window (pip.html / pip.js).
+ *
+ * The video chrome is white-on-black in both themes, exactly like the
+ * main player (styles.css pins the player subtree dark for the same
+ * reason: it draws over video). The panel under the video is ordinary
+ * app surface, so it follows the theme tokens from styles.css
+ * (--card / --text / --line …) and flips with [data-theme="light"].
+ * Buttons reuse .pbtn and settings rows reuse .pm-field/.pm-chips/
+ * .pm-chip from styles.css — no second button language. */
+
+html, body.pip-body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #000;
+  font-family: "Inter", "DM Sans", system-ui, sans-serif;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+#pip-root {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  background: #000;
+}
+
+#pip-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  background: #000;
+  overflow: hidden;
+}
+#pip-stage.idle { cursor: none; }
+
+#pip-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+}
+/* Cues sized for the small window, not viewport height (the mini card
+   rule in styles.css does the same at 12px; PiP is bigger). Colour /
+   background follow the saved subtitle style via CSS vars pip.js sets. */
+#pip-video::cue {
+  font-size: var(--pip-cue-size, 15px);
+  color: var(--pip-cue-color, #fff);
+  background-color: var(--pip-cue-bg, rgba(0, 0, 0, 0.55));
+  text-shadow: 0 0.1em 0.24em rgba(0, 0, 0, 0.92);
+}
+
+#pip-poster {
+  position: absolute;
+  inset: -32px;
+  background-size: cover;
+  background-position: center 30%;
+  filter: blur(26px) brightness(0.45) saturate(1.2);
+  transform: scale(1.08);
+  opacity: 0;
+  transition: opacity var(--slow) var(--ease);
+  pointer-events: none;
+}
+#pip-stage.loading #pip-poster { opacity: 1; }
+
+/* ---- top bar: drag region, title, CC/Cast/settings/Up next/expand/close ---- */
+#pip-top {
+  position: absolute;
+  top: 0; left: 0; right: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 8px 14px 12px;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.62), transparent);
+  transition: opacity var(--slow) var(--ease);
+}
+#pip-title-wrap { min-width: 0; pointer-events: none; }
+#pip-title {
+  color: #fff;
+  font-size: 13.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.65);
+}
+#pip-sub {
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.65);
+}
+.pip-grow { flex: 1; }
+#pip-top .pbtn { width: 34px; height: 34px; }
+#pip-top .pbtn.on { color: var(--accent-soft); }
+/* CC state is the glyph itself, never accent (main player round 34). */
+#pip-cc.on { color: #fff; }
+
+/* ---- bottom transport ---- */
+#pip-bottom {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 14px 8px 6px;
+  background: linear-gradient(0deg, rgba(0, 0, 0, 0.62), transparent);
+  transition: opacity var(--slow) var(--ease);
+}
+#pip-bottom .pbtn { width: 34px; height: 34px; }
+.pip-time {
+  color: #fff;
+  font-size: 11.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.7);
+  padding: 0 2px;
+  flex: 0 0 auto;
+}
+
+#pip-seek, #pip-vol {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 4px;
+  border-radius: var(--pill);
+  background: rgba(255, 255, 255, 0.28);
+  outline: none;
+  cursor: pointer;
+}
+#pip-seek { flex: 1 1 auto; min-width: 40px; margin: 0 6px; }
+#pip-vol { flex: 0 0 62px; margin-right: 4px; }
+#pip-seek::-webkit-slider-thumb, #pip-vol::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px; height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  border: none;
+  box-shadow: 0 1px 6px rgba(0, 0, 0, 0.55);
+}
+#pip-seek::-moz-range-thumb, #pip-vol::-moz-range-thumb {
+  width: 12px; height: 12px; border-radius: 50%;
+  background: #fff; border: none;
+}
+
+/* Idle chrome: picture only, like the main player. A panel, a paused
+   frame, the countdown or an error keeps the chrome up (pip.js). */
+#pip-stage.idle #pip-top,
+#pip-stage.idle #pip-bottom {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ---- loading / error / countdown / toast ---- */
+#pip-loading, #pip-error, #pip-countdown {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  padding: 20px;
+  color: #fff;
+}
+#pip-loading[hidden], #pip-error[hidden], #pip-countdown[hidden] { display: none; }
+#pip-error, #pip-countdown { background: rgba(5, 2, 8, 0.55); }
+.pip-spinner {
+  width: 34px; height: 34px;
+  border-radius: 50%;
+  border: 3px solid rgba(255, 255, 255, 0.22);
+  border-top-color: #fff;
+  animation: pip-spin 0.8s linear infinite;
+}
+@keyframes pip-spin { to { transform: rotate(360deg); } }
+#pip-stage-label { font-size: 12.5px; font-weight: 600; text-shadow: 0 1px 8px rgba(0, 0, 0, 0.7); }
+#pip-error-text { font-size: 13px; font-weight: 600; max-width: 340px; line-height: 1.45; }
+.pip-next-kicker {
+  font-size: 10.5px; font-weight: 800; letter-spacing: 0.12em;
+  text-transform: uppercase; color: rgba(255, 255, 255, 0.72);
+}
+#pip-countdown-title { font-size: 15px; font-weight: 750; }
+#pip-countdown-count { font-size: 12px; color: rgba(255, 255, 255, 0.8); }
+.pip-error-btns { display: flex; gap: 8px; }
+.pip-btn {
+  padding: 8px 16px;
+  border-radius: var(--pill);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  background: rgba(12, 10, 14, 0.55);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.pip-btn:hover { background: rgba(255, 255, 255, 0.16); }
+.pip-btn.primary { background: #fff; color: #050208; border-color: #fff; }
+.pip-btn.primary:hover { background: rgba(255, 255, 255, 0.88); }
+
+#pip-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 58px;
+  transform: translateX(-50%);
+  z-index: 7;
+  max-width: calc(100% - 32px);
+  padding: 7px 14px;
+  border-radius: var(--pill);
+  background: rgba(12, 10, 14, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+#pip-toast[hidden] { display: none; }
+
+#pip-resize {
+  position: absolute;
+  right: 0; bottom: 0;
+  width: 18px; height: 18px;
+  z-index: 8;
+  cursor: nwse-resize;
+}
+
+/* ---- panel under the video: theme surface ---- */
+#pip-panel {
+  flex: 0 0 248px;
+  display: flex;
+  flex-direction: column;
+  background: var(--card);
+  color: var(--text);
+  border-top: 1px solid var(--line);
+  min-height: 0;
+}
+#pip-panel[hidden] { display: none; }
+#pip-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px 6px;
+}
+#pip-panel-title { font-size: 13px; font-weight: 750; }
+.pip-panel-x {
+  width: 28px; height: 28px;
+  border: 0; border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex; align-items: center; justify-content: center;
+  cursor: pointer;
+}
+.pip-panel-x:hover { background: var(--ov-2); color: var(--text); }
+#pip-panel-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 2px 14px 14px;
+  scrollbar-width: thin;
+}
+.pip-panel-empty { color: var(--muted); font-size: 12.5px; padding: 10px 0; }
+
+/* Up next rows */
+.pip-ep {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: var(--r);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.pip-ep:hover { background: var(--ov-1); }
+.pip-ep-no {
+  flex: 0 0 34px;
+  font-size: 12px;
+  font-weight: 800;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pip-ep-body { flex: 1; min-width: 0; }
+.pip-ep-title {
+  font-size: 13px;
+  font-weight: 650;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pip-ep-meta { font-size: 11px; color: var(--muted); font-weight: 600; }
+.pip-ep-badge {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 3px 7px;
+  border-radius: var(--pill);
+  background: var(--ov-1);
+  color: var(--muted);
+}
+.pip-ep-badge.dl { color: var(--ok); }
+
+/* Settings rows in the panel: .pm-field comes from styles.css; the
+   subtitle-language chips wrap instead of squeezing into one track. */
+#pip-panel .pm-field { margin-bottom: 6px; }
+#pip-panel .pm-field-label { flex-basis: 78px; white-space: nowrap; }
+#pip-panel .pm-field .pm-chip { padding: 6px 2px; }
+.pip-sub-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.pip-sub-chips .pm-chip {
+  border: 1px solid var(--line);
+  border-radius: var(--pill);
+  padding: 6px 11px;
+  font-size: 11.5px;
+}
+.pip-sub-chips .pm-chip.on { border-color: transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  .pip-spinner { animation-duration: 1.6s; }
+  #pip-top, #pip-bottom, #pip-poster { transition: none; }
+}

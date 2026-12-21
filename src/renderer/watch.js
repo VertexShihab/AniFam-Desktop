@@ -119,9 +119,21 @@ export class WatchPage {
     this._paintRecommended(animeError);
   }
 
-  setMini(on) {
+  /* mode: "mini" (in-page card) or "pip" (feature 8 always-on-top
+     window) — same placeholder surface, copy names where playback is.
+     The button restores either (player.exitMini asks PiP to return). */
+  setMini(on, mode = "mini") {
     this.miniPlaceholder.hidden = !on;
     if (on) {
+      const strong = this.miniPlaceholder.querySelector("strong");
+      const span = this.miniPlaceholder.querySelector("span");
+      if (mode === "pip") {
+        if (strong) strong.textContent = "Playing in picture-in-picture";
+        if (span) span.textContent = "The episode keeps playing in the always-on-top window.";
+      } else {
+        if (strong) strong.textContent = "Playing in the mini player";
+        if (span) span.textContent = "The episode keeps playing in the corner card.";
+      }
       const poster = api.assetUrl(this.anime?.banner || this.anime?.poster || this.ctx?.poster);
       this.miniPlaceholder.querySelector(".wp-mini-poster").style.backgroundImage =
         poster ? `url("${poster.replace(/"/g, "%22")}")` : "";

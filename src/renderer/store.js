@@ -1,3 +1,10 @@
+// Side effect only: themes.js reapplies a persisted theme
+// preset's surface vars at boot and on theme flips. It rides on
+// store.js because app.js boot-loads this module while
+// settings.js (where presets are picked) is lazy — see themes.js.
+import "./themes.js";
+import { mergeList } from "./listio.js";
+
 const PKEY = "anifam.progress";
 const LKEY = "anifam.list";
 
@@ -187,6 +194,17 @@ export function toggleList(anime) {
   }
   addToList(anime);
   return true;
+}
+
+/** Merges imported My List items (CSV/JSON, listio.js) into the
+ *  local list, existing entries winning — an import only adds
+ *  what is missing, never deletes or overwrites. Local list
+ *  only: the signed-in account list lives on the server and is
+ *  not written here. Returns { added, skipped }. */
+export function mergeImportedList(incoming) {
+  const { list, added, skipped } = mergeList(getList(), incoming);
+  if (added) write(LKEY, list);
+  return { added, skipped };
 }
 
 /* ------------------------- new-episode tracking --------------------------- */
