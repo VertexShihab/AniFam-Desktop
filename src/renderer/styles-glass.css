@@ -908,7 +908,8 @@ body.reduce-motion .arrive { animation: none !important; }
 /* Text selection was the browser default before R41 (red alpha is the
    ytm-rs treatment, kept in dark). */
 [data-theme="light"] ::selection { background: Highlight; color: HighlightText; }
-[data-theme="light"] ::-webkit-scrollbar { width: 11px; height: 11px; }
+/* Scrollbar size is the shared 11px base rule now — a light-only
+   11px vs dark 10px shifted layout 1px on theme switch. */
 
 /* Pastel tint mixes: the poster hue at a few percent into the light
    surfaces, plus the soft radial wash on #view (pre-R41 verbatim).
@@ -1194,9 +1195,10 @@ body.settings-open #bg-art .bg-layer { will-change: auto; }
    the hero gradient buried its art, and cards/hero/rank numerals
    carried borders and lift Aeri does not use. Quiet chrome, the
    poster carries the colour. */
-[data-theme="dark"] {
-  --gutter: 36px;
-}
+/* Layout parity (2026-12-21, user report): dark gutter was 36px vs
+   light 30px, so hero/cards shifted 6px per side on theme switch.
+   No dark --gutter override: both themes use the base 30px, layout
+   identical, only colour/glass differ. */
 /* Backdrop: Kawarp is a 64x64 texture domain-warped, so colour pools
    survive; a 90px CSS blur erased them. 52px keeps the pools soft
    without flattening, saturation/dim stay Aeri's page values. */

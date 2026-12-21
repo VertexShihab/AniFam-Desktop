@@ -247,7 +247,9 @@ button, input, select { font: inherit; color: inherit; }
 /* One scrollbar for every scroller in the app. Anything that did not get its
    own rules — modals, popovers, suggestion lists, subtitle boxes — used to fall
    back to the platform's chunky light one. */
-::-webkit-scrollbar { width: 10px; height: 10px; }
+/* 11px in BOTH themes (light's size): dark was 10px, which shifted
+   every page 1px sideways on theme switch (2026-12-21 report). */
+::-webkit-scrollbar { width: 11px; height: 11px; }
 ::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
 ::-webkit-scrollbar-thumb {
   background: var(--ov-2);
