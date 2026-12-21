@@ -1284,3 +1284,82 @@ body.settings-open #bg-art .bg-layer { will-change: auto; }
   background: rgba(255, 255, 255, 0.28);
   background-clip: content-box;
 }
+
+/* ==========================================================================
+   Round 90 (2026-12-22): integrated title bar, from Aeri's actual code
+   (ytm-rs-local src/ui/titlebar.rs + shell.rs top_bar). User: AniFam's
+   title bar read as a separate strip from the whole app (light theme
+   screenshot: white frosted bar + hairlines), Aeri's does not.
+   Aeri: HEIGHT 56 top row is the title bar, no fill / border / blur at
+   rest — logo, nav arrows, search and the window-button notch sit on
+   the app backdrop itself; only once the page scrolls does frost fade
+   in behind the row and melt out 20px below it (MIN_TOP_BLUR 24,
+   TOP_FROST_BELOW 20), never ending in a line. The sidebar likewise
+   has no panel fill or divider in Aeri's shell, so brand, nav and
+   content share one backdrop. Same here, both themes: the light
+   frosted top bar / Glass Pill sidebar fill and every hairline around
+   the top row are gone; hover/active pills and the notch are untouched.
+   ========================================================================== */
+#topbar,
+[data-theme="light"] #topbar {
+  background: transparent;
+  background-image: none;
+  border-bottom: 0;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: none;
+}
+#topbar.lifted,
+[data-theme="light"] #topbar.lifted {
+  border-bottom: 0;
+  box-shadow: none;
+}
+/* Scroll frost: blurred backdrop behind the row, fading out below it
+   so scrolled content dissolves instead of hitting a strip edge. */
+#topbar::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -20px 0;
+  z-index: -1;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 240ms ease-out;
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-mask-image: linear-gradient(180deg, #000 56px, transparent 100%);
+  mask-image: linear-gradient(180deg, #000 56px, transparent 100%);
+}
+[data-theme="dark"] #topbar::before {
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.18), rgba(0, 0, 0, 0));
+}
+[data-theme="light"] #topbar::before {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.35), rgba(255, 255, 255, 0));
+}
+#topbar.lifted::before { opacity: 1; }
+/* Sidebar shares the backdrop: no panel fill, blur, divider or edge
+   shadow in either theme or collapse state. */
+#sidebar,
+[data-theme="light"] #sidebar,
+[data-theme="dark"] #sidebar {
+  background: transparent;
+  background-image: none;
+  border-right: 0;
+  box-shadow: none;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* The scroll-time blur lightening must not bring the strip back. */
+body.is-scrolling #sidebar,
+body.is-scrolling #topbar,
+html[data-theme="light"] body.is-scrolling #sidebar,
+html[data-theme="light"] body.is-scrolling #topbar {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+/* Accessibility fallbacks still win: opaque chrome when the OS asks
+   for reduced transparency. */
+@media (prefers-reduced-transparency: reduce) {
+  [data-theme="light"] #sidebar, [data-theme="light"] #topbar { background: #f6f4f8; }
+  [data-theme="dark"] #sidebar, [data-theme="dark"] #topbar { background: #0c0a0e; }
+  #topbar::before { display: none; }
+}

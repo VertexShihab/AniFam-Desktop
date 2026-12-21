@@ -21,6 +21,7 @@
 @font-face { font-family: "Manrope"; font-style: normal; font-weight: 400 800; font-display: swap; src: url("assets/fonts/manrope.woff2") format("woff2"); }
 @font-face { font-family: "Outfit"; font-style: normal; font-weight: 400 800; font-display: swap; src: url("assets/fonts/outfit.woff2") format("woff2"); }
 @font-face { font-family: "Sora"; font-style: normal; font-weight: 400 800; font-display: swap; src: url("assets/fonts/sora.woff2") format("woff2"); }
+@font-face { font-family: "Space Grotesk"; font-style: normal; font-weight: 400 700; font-display: swap; src: url("assets/fonts/space-grotesk.woff2") format("woff2"); }
 @font-face { font-family: "Poppins"; font-style: normal; font-weight: 400; font-display: swap; src: url("assets/fonts/poppins-400.woff2") format("woff2"); }
 @font-face { font-family: "Poppins"; font-style: normal; font-weight: 500; font-display: swap; src: url("assets/fonts/poppins-500.woff2") format("woff2"); }
 @font-face { font-family: "Poppins"; font-style: normal; font-weight: 600; font-display: swap; src: url("assets/fonts/poppins-600.woff2") format("woff2"); }

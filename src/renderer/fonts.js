@@ -20,6 +20,7 @@ export const FONTS = [
   { id: "outfit", name: "Outfit", family: '"Outfit"', desc: "Geometric and bold" },
   { id: "poppins", name: "Poppins", family: '"Poppins"', desc: "Round and playful" },
   { id: "sora", name: "Sora", family: '"Sora"', desc: "Futuristic and distinct" },
+  { id: "space-grotesk", name: "Space Grotesk", family: '"Space Grotesk"', desc: "Techy with a sharp edge" },
 ];
 
 export const DEFAULT_FONT = "dm-sans";
