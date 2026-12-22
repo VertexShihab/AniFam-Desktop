@@ -5,7 +5,7 @@ import { el, img } from "./dom.js";
 import { attachHoverPreview } from "./hover-preview.js";
 
 /** The poster card used by every shelf and grid in the app. */
-export function card(item, { familyCheck = true } = {}) {
+export function card(item, { familyCheck = true, onFamilyBlocked = null } = {}) {
   const prog = store.animeProgress(item.id);
   const pct = prog && prog.duration ? Math.min(100, (prog.time / prog.duration) * 100) : 0;
   const metaLine = [item.type, item.sub ? `${item.sub} sub` : null, item.dub ? `${item.dub} dub` : null]
@@ -42,7 +42,16 @@ export function card(item, { familyCheck = true } = {}) {
   attachHoverPreview(node, item);
   if (familyCheck && needsFamilyCheck(item)) {
     familyVerdict(item, api.getAnime).then((adult) => {
-      if (adult && isFamilyMode()) node.remove();
+      if (!adult || !isFamilyMode()) return;
+      /* Round 100 (user screenshot 2026-12-22): removing only the
+         card left its .rank-item wrapper + numeral behind, so
+         Trending showed orphan numbers paired up (34, 56) with
+         empty slots where hidden titles had been. A ranked shelf
+         passes onFamilyBlocked to drop the whole slot, renumber
+         and backfill; anywhere else, drop a rank wrapper if one
+         somehow wraps this card, else just the card. */
+      if (onFamilyBlocked) onFamilyBlocked(node);
+      else (node.closest(".rank-item") || node).remove();
     });
   }
   return node;
@@ -52,19 +61,42 @@ export function row(items, limit = 22) {
   return el("div", { class: "row-items" }, familyFilter(items).slice(0, limit).map((it) => card(it)));
 }
 
-/** Same shelf, with the chart position drawn behind each poster. */
+/** Same shelf, with the chart position drawn behind each poster.
+    Family mode can hide a title after the shelf paints (the async
+    R+ detail check in card()); the slot must go with it, the rest
+    renumber 1..N, and the next title in line backfills so the
+    chart still shows `limit` posters when the list has them. */
 export function rankedRow(items, limit = 10) {
-  return el(
-    "div",
-    { class: "rank-row" },
-    familyFilter(items).slice(0, limit).map((item, i) => {
+  const queue = familyFilter(items).slice(limit);
+  const rowEl = el("div", { class: "rank-row" });
+  const renumber = () => {
+    [...rowEl.querySelectorAll(".rank-item")].forEach((slot, i) => {
+      const no = slot.querySelector(".rank-no");
+      if (!no) return;
       const rank = String(i + 1);
-      return el(
-        "div",
-        { class: "rank-item" },
-        el("span", { class: "rank-no", "data-two": rank.length > 1 ? "" : null }, rank),
-        card(item)
-      );
-    })
-  );
+      no.textContent = rank;
+      if (rank.length > 1) no.setAttribute("data-two", "");
+      else no.removeAttribute("data-two");
+    });
+  };
+  const makeSlot = (item) => {
+    const slot = el(
+      "div",
+      { class: "rank-item" },
+      el("span", { class: "rank-no" }, ""),
+      card(item, {
+        onFamilyBlocked: () => {
+          slot.remove();
+          while (rowEl.querySelectorAll(".rank-item").length < limit && queue.length) {
+            rowEl.append(makeSlot(queue.shift()));
+          }
+          renumber();
+        },
+      })
+    );
+    return slot;
+  };
+  for (const item of familyFilter(items).slice(0, limit)) rowEl.append(makeSlot(item));
+  renumber();
+  return rowEl;
 }
