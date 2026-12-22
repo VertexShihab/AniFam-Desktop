@@ -138,10 +138,12 @@
   -webkit-app-region: drag;
 }
 .side-brand .mark { width: 30px; height: 30px; object-fit: contain; }
-/* Single logo (user, 2026-12-03): the sidebar brand uses logo-light.png in
-   BOTH themes — no theme swap. (logo.png and logo-light.png are byte-
-   identical, so this changes nothing visually; the swap rule is gone so
-   the two themes can never drift apart.) */
+[data-theme="light"] .side-brand .mark,
+[data-theme="light"] .stg-about-mark { content: url("logo-light.png"); }
+/* A2 Poster logo (user pick, 2026-12-23): the in-app mark follows the
+   theme — dark tile on dark, light tile on light. The player top bar
+   keeps the dark tile (player chrome pins dark) and the Windows app
+   icon is the dark tile, which reads on both taskbar themes. */
 /* Dark Plum rail: the logo carries a subtle red glow, as in the mockup. */
 
 

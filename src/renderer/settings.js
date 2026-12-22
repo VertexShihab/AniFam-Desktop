@@ -1483,7 +1483,7 @@ function aboutSections(user, signedIn) {
   const brandNode = el(
     "div",
     { class: "stg-row stg-about-brand" },
-    el("img", { class: "stg-about-mark", src: "logo-light.png", alt: "" }),
+    el("img", { class: "stg-about-mark", src: "logo-dark.png", alt: "" }),
     el(
       "span",
       { class: "pf-sw-text" },

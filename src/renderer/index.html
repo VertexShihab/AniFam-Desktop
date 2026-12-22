@@ -7,6 +7,7 @@
       content="default-src 'self' tauri: asset:; img-src 'self' https: data: tauri: asset:; media-src 'self' https: blob: http://127.0.0.1:*; connect-src 'self' tauri: asset: ipc: http://ipc.localhost https: blob: http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self'; worker-src 'self' blob:;"
     />
     <title>AniFam</title>
+    <link rel="icon" type="image/png" href="logo-dark.png" />
     <link rel="preload" href="assets/fonts/inter-Regular.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="assets/fonts/dm-sans.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="modulepreload" href="app.js" />
@@ -38,7 +39,7 @@
              in theme.js); the toggle is wired in app.js. History is
              still injected by app.js after My List (round 15). -->
         <div class="side-brand" data-nav="#/" data-tauri-drag-region="deep" title="AniFam — Home">
-          <img class="mark" src="logo-light.png" alt="AniFam" /><span class="brand-word">AniFam</span>
+          <img class="mark" src="logo-dark.png" alt="AniFam" /><span class="brand-word">AniFam</span>
         </div>
         <nav id="nav" aria-label="Sections">
           <a href="#/" data-nav="#/" data-icon="home" title="Home (Ctrl+1)"><span class="nav-ico"></span><span class="nav-label">Home</span></a>
@@ -102,7 +103,7 @@
         <div class="p-vignette"></div>
 
         <div class="player-top" data-tauri-drag-region="deep">
-          <div class="p-tb-brand" aria-hidden="true" data-tauri-drag-region="false"><img class="p-tb-mark" src="logo-light.png" alt=""><span class="p-tb-word">AniFam</span></div>
+          <div class="p-tb-brand" aria-hidden="true" data-tauri-drag-region="false"><img class="p-tb-mark" src="logo-dark.png" alt=""><span class="p-tb-word">AniFam</span></div>
           <span class="grow"></span>
           <div class="win-controls" role="group" aria-label="Window controls">
             <button id="p-win-min" class="win-btn" type="button" title="Minimise" aria-label="Minimise"></button>
