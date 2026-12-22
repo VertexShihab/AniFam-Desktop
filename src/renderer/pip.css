@@ -112,7 +112,7 @@ html, body.pip-body {
   display: flex;
   align-items: center;
   gap: 2px;
-  padding: 14px 8px 6px;
+  padding: 14px 20px 6px 8px; /* right pad clears the 18px resize corner */
   background: linear-gradient(0deg, rgba(0, 0, 0, 0.62), transparent);
   transition: opacity var(--slow) var(--ease);
 }
@@ -137,7 +137,7 @@ html, body.pip-body {
   cursor: pointer;
 }
 #pip-seek { flex: 1 1 auto; min-width: 40px; margin: 0 6px; }
-#pip-vol { flex: 0 0 62px; margin-right: 4px; }
+#pip-vol { flex: 0 1 62px; width: 62px; min-width: 0; margin-right: 4px; } /* min-width:0 — a range input's intrinsic 129px otherwise pushes volume off-screen at PiP's 320px minimum width */
 #pip-seek::-webkit-slider-thumb, #pip-vol::-webkit-slider-thumb {
   -webkit-appearance: none;
   appearance: none;

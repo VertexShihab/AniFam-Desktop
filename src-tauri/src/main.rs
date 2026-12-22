@@ -1124,8 +1124,18 @@ fn pip_payload_ok(payload: &serde_json::Value) -> bool {
 /// the playback state to resume from. Created from Rust, not JS, so the
 /// renderer needs no window-creation permission; the window itself only
 /// needs drag/resize/listen (capabilities/default.json).
+///
+/// MUST stay `async`: Tauri runs synchronous commands on the main
+/// thread, and creating a WebView2 window there deadlocks on Windows
+/// (wry#583 — the builder waits on the very message loop the blocked
+/// command is sitting in). Shipped sync in v2.3.47–v2.3.52, the PiP
+/// window came up as a blank "(Not Responding)" ghost with no video,
+/// and every later main-thread command (minimise / maximise / close)
+/// queued behind the deadlock, so the whole app looked unclosable.
+/// An async command runs off the main thread; the builder then posts
+/// window creation to the free message loop and completes.
 #[tauri::command]
-fn pip_open(
+async fn pip_open(
     app: AppHandle,
     state: State<'_, PipState>,
     payload: serde_json::Value,
@@ -1158,6 +1168,12 @@ fn pip_open(
     .always_on_top(true)
     .skip_taskbar(true)
     .resizable(true)
+    // No maximise/minimise: double-clicking the drag bar (or dragging
+    // to the top edge) would maximise PiP over the whole screen, and
+    // a minimised skip-taskbar window has no taskbar/Alt-Tab entry to
+    // bring it back from. Move + resize stay; expand/close return it.
+    .maximizable(false)
+    .minimizable(false)
     .focused(true)
     // Same UA as the main window (tauri.conf.json): the builder-created
     // window does not inherit the config window's userAgent.
@@ -1289,6 +1305,25 @@ fn pip_panel(app: AppHandle, open: bool) {
         (height - PIP_PANEL_HEIGHT).max(180.0)
     };
     let _ = win.set_size(tauri::LogicalSize::new(width, next));
+    // Growing downward from a PiP parked at the bottom edge would push
+    // the panel off-screen (under the taskbar / past the monitor), so
+    // slide the window up just enough to keep the panel in the work
+    // area of the monitor it is on. Best-effort: any failure leaves
+    // the window where the user put it.
+    if open {
+        if let (Ok(Some(monitor)), Ok(pos)) = (win.current_monitor(), win.outer_position()) {
+            let area = monitor.work_area();
+            let area_bottom = (area.position.y as f64 + area.size.height as f64) / scale;
+            let x = pos.x as f64 / scale;
+            let y = pos.y as f64 / scale;
+            if y + next > area_bottom {
+                let _ = win.set_position(tauri::LogicalPosition::new(
+                    x,
+                    (area_bottom - next).max(area.position.y as f64 / scale),
+                ));
+            }
+        }
+    }
 }
 
 /* --------------------------- window / theme -------------------------------- */
