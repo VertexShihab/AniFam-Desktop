@@ -3424,6 +3424,7 @@ export class Player {
     this.miniUpNextEl.hidden = true;
     this.miniBar.hidden = true;
     this.root.classList.remove("mini", "idle", "clean");
+    this._clearMiniPos();
     this.root.classList.add("pip-out");
     this._ambientSync();
     // Watch-page placeholder, same surface as mini. A shell that
@@ -3585,6 +3586,7 @@ export class Player {
     this._trackRect = null;
     this.root.classList.remove("mini");
     this.miniBar.hidden = true;
+    this._clearMiniPos();
     // The shell re-mounts the watch page / slot before chrome wakes.
     this.hooks.onExitMini?.();
     this._wake();
@@ -3647,6 +3649,19 @@ export class Player {
   _applyMiniPos() {
     const pos = prefs().miniPos;
     if (pos && isFinite(pos.x) && isFinite(pos.y)) this._placeMini(pos.x, pos.y);
+  }
+
+  /* Leaving mini (expand, PiP pop-out, close) must drop the drag
+     position: the inline left/top that placed the card would otherwise
+     keep offsetting the full-size shell inside its watch-page slot,
+     leaving a black player with only a sliver of video at the slot's
+     edge (promo-video bug, 2026-12-23). The remembered spot stays in
+     prefs and _applyMiniPos restores it on the next enterMini. */
+  _clearMiniPos() {
+    this.shell.style.left = "";
+    this.shell.style.top = "";
+    this.shell.style.right = "";
+    this.shell.style.bottom = "";
   }
 
   /* Mini Up next (feature 8): the next episodes over the card. The
@@ -3913,6 +3928,7 @@ export class Player {
       this.miniMode = false;
       this.root.classList.remove("mini");
       this.miniBar.hidden = true;
+      this._clearMiniPos();
     }
     this._miniUpNextOpen = false;
     if (this.miniUpNextEl) this.miniUpNextEl.hidden = true;

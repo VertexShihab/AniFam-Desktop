@@ -35,7 +35,12 @@
     "targets": [
       "msi",
       "nsis"
-    ]
+    ],
+    "windows": {
+      "nsis": {
+        "installerIcon": "icons/icon.ico"
+      }
+    }
   },
   "identifier": "net.anifam.desktop",
   "plugins": {
@@ -48,5 +53,5 @@
     }
   },
   "productName": "AniFam",
-  "version": "2.3.55"
+  "version": "2.3.56"
 }
