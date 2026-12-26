@@ -131,6 +131,102 @@ fn load_close_to_tray(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
+
+/// Window size/position/maximized restore (speed round 2026-12-26).
+/// Persisted by Rust in app-data, like close-to-tray, so the window
+/// opens where it was left instead of the 1440x900 default every
+/// launch. Saved on resize/move (throttled) and on close; never
+/// while fullscreen (F11) or minimized, so a fullscreen exit or a
+/// tray hide cannot overwrite the real geometry.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+struct WindowState {
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    maximized: bool,
+}
+
+fn window_state_path(app: &AppHandle) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .unwrap_or_else(|_| std::env::temp_dir().join("anifam"))
+        .join("window-state.json")
+}
+
+fn save_window_state(window: &Window) {
+    if window.label() != "main"
+        || window.is_fullscreen().unwrap_or(false)
+        || window.is_minimized().unwrap_or(false)
+    {
+        return;
+    }
+    // Throttle: a drag-resize fires dozens of events a second.
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    if now.saturating_sub(LAST.load(Ordering::SeqCst)) < 500 {
+        return;
+    }
+    LAST.store(now, Ordering::SeqCst);
+    let (Ok(size), Ok(pos)) = (window.inner_size(), window.outer_position()) else {
+        return;
+    };
+    let state = WindowState {
+        width: size.width,
+        height: size.height,
+        x: pos.x,
+        y: pos.y,
+        maximized: window.is_maximized().unwrap_or(false),
+    };
+    let path = window_state_path(window.app_handle());
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string(&state) {
+        let _ = std::fs::write(&path, text);
+    }
+}
+
+fn restore_window_state(app: &AppHandle) {
+    let Some(win) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(window_state_path(app)) else {
+        return;
+    };
+    let Ok(state) = serde_json::from_str::<WindowState>(&text) else {
+        return;
+    };
+    // Sanity bounds: a stale state from a removed monitor or a
+    // corrupt file must not open the app off-screen or microscopic.
+    if state.width < 940 || state.height < 620 || state.width > 7680 || state.height > 4320 {
+        return;
+    }
+    let on_screen = win
+        .available_monitors()
+        .map(|monitors| {
+            monitors.iter().any(|m| {
+                let mp = m.position();
+                let ms = m.size();
+                state.x < mp.x + ms.width as i32
+                    && state.x + state.width as i32 > mp.x
+                    && state.y < mp.y + ms.height as i32
+                    && state.y + 80 > mp.y
+            })
+        })
+        .unwrap_or(true);
+    if on_screen {
+        let _ = win.set_position(tauri::PhysicalPosition::new(state.x, state.y));
+    }
+    let _ = win.set_size(tauri::PhysicalSize::new(state.width, state.height));
+    if state.maximized {
+        let _ = win.maximize();
+    }
+}
+
 fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
@@ -1824,6 +1920,9 @@ fn main() {
                 });
             }
 
+            // Reopen at last session's size/position/maximized.
+            restore_window_state(app.handle());
+
             // Close-to-tray from the last session: restore the tray
             // icon before the window can be closed into it.
             if load_close_to_tray(app.handle()) {
@@ -1860,6 +1959,9 @@ fn main() {
         .on_window_event(|window, event| {
             let app = window.app_handle();
             match event {
+                WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                    save_window_state(window);
+                }
                 WindowEvent::CloseRequested { api, .. } => {
                     // Close-to-tray is the MAIN window's behaviour only:
                     // applying it to the PiP window would hide PiP instead
@@ -1867,6 +1969,7 @@ fn main() {
                     if window.label() != "main" {
                         return;
                     }
+                    save_window_state(window);
                     let hide_to_tray = app
                         .try_state::<TrayState>()
                         .map(|state| {

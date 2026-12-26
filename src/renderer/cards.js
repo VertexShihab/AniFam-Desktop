@@ -5,7 +5,7 @@ import { el, img } from "./dom.js";
 import { attachHoverPreview } from "./hover-preview.js";
 
 /** The poster card used by every shelf and grid in the app. */
-export function card(item, { familyCheck = true, onFamilyBlocked = null } = {}) {
+export function card(item, { familyCheck = true, onFamilyBlocked = null, eager = false } = {}) {
   const prog = store.animeProgress(item.id);
   const pct = prog && prog.duration ? Math.min(100, (prog.time / prog.duration) * 100) : 0;
   const metaLine = [item.type, item.sub ? `${item.sub} sub` : null, item.dub ? `${item.dub} dub` : null]
@@ -30,7 +30,7 @@ export function card(item, { familyCheck = true, onFamilyBlocked = null } = {}) 
         }
       },
     },
-    el("div", { class: "art" }, img(api.assetUrl(item.poster), "", "")),
+    el("div", { class: "art" }, img(api.assetUrl(item.poster), "", "", eager ? { loading: "eager", fetchpriority: "high" } : {})),
     el("div", { class: "t" }, item.title),
     el("div", { class: "s" }, metaLine),
     pct > 2 ? el("div", { class: "progress" }, el("i", { style: `width:${pct}%` })) : null
@@ -58,7 +58,8 @@ export function card(item, { familyCheck = true, onFamilyBlocked = null } = {}) 
 }
 
 export function row(items, limit = 22) {
-  return el("div", { class: "row-items" }, familyFilter(items).slice(0, limit).map((it) => card(it)));
+  // First shelf-full paints eager; the rest stay lazy (speed round).
+  return el("div", { class: "row-items" }, familyFilter(items).slice(0, limit).map((it, i) => card(it, { eager: i < 6 })));
 }
 
 /** Same shelf, with the chart position drawn behind each poster.
@@ -79,12 +80,13 @@ export function rankedRow(items, limit = 10) {
       else no.removeAttribute("data-two");
     });
   };
-  const makeSlot = (item) => {
+  const makeSlot = (item, eager = false) => {
     const slot = el(
       "div",
       { class: "rank-item" },
       el("span", { class: "rank-no" }, ""),
       card(item, {
+        eager,
         onFamilyBlocked: () => {
           slot.remove();
           while (rowEl.querySelectorAll(".rank-item").length < limit && queue.length) {
@@ -96,7 +98,7 @@ export function rankedRow(items, limit = 10) {
     );
     return slot;
   };
-  for (const item of familyFilter(items).slice(0, limit)) rowEl.append(makeSlot(item));
+  familyFilter(items).slice(0, limit).forEach((item, i) => rowEl.append(makeSlot(item, i < 6)));
   renumber();
   return rowEl;
 }

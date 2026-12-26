@@ -102,6 +102,21 @@ pub struct ApiRequest {
 pub struct ApiResponse {
     pub status: u16,
     pub body: Option<serde_json::Value>,
+    /// `Retry-After` in seconds when the server sent the numeric form
+    /// (429/503); the renderer backs off by it instead of guessing.
+    pub retry_after_secs: Option<u64>,
+}
+
+/// Numeric `Retry-After` only; the HTTP-date form is left to the
+/// caller's own backoff.
+fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    headers
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()?
+        .trim()
+        .parse::<u64>()
+        .ok()
 }
 
 fn http_client() -> &'static reqwest::blocking::Client {
@@ -222,6 +237,7 @@ pub fn api_request(req: ApiRequest) -> Result<ApiResponse, String> {
         .send()
         .map_err(|e| format!("request to {url} failed: {e}"))?;
     let status = res.status().as_u16();
+    let retry_after_secs = parse_retry_after(res.headers());
     let text = res
         .text()
         .map_err(|e| format!("failed to read response from {url}: {e}"))?;
@@ -230,7 +246,7 @@ pub fn api_request(req: ApiRequest) -> Result<ApiResponse, String> {
     } else {
         serde_json::from_str(&text).ok()
     };
-    Ok(ApiResponse { status, body })
+    Ok(ApiResponse { status, body, retry_after_secs })
 }
 
 #[cfg(test)]
@@ -285,6 +301,19 @@ mod tests {
             timeout_ms: 0,
         };
         assert_eq!(build_url(&req), "https://anifam.net/api/v1/app/search");
+    }
+
+    #[test]
+    fn retry_after_numeric_header_parses() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert(reqwest::header::RETRY_AFTER, "120".parse().unwrap());
+        assert_eq!(parse_retry_after(&headers), Some(120));
+        headers.insert(
+            reqwest::header::RETRY_AFTER,
+            "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(parse_retry_after(&headers), None);
+        assert_eq!(parse_retry_after(&reqwest::header::HeaderMap::new()), None);
     }
 
     #[test]

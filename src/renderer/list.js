@@ -164,8 +164,12 @@ export async function listView(view, params) {
   const base = build();
   let filters = { ...base };
 
-  // The router's shell skeleton stays up while genres load (round
-  // 46: no second, differently-shaped skeleton).
+  // Speed round: the first browse page does not depend on the genre
+  // list (filters come from the route), so both run together instead
+  // of genres-then-browse serially. The router's shell skeleton
+  // stays up meanwhile (round 46: no second loading shape).
+  const firstPage = api.browse({ ...facetsFor(filters), page: 1 });
+  firstPage.catch(() => {}); // load() below owns the error paint
   const genres = (await api.getGenres().catch(() => [])) || [];
   // A newer route may have taken over while the genres were loading.
   if (!isNavCurrent(gen)) return;
@@ -225,7 +229,7 @@ export async function listView(view, params) {
     )
   );
 
-  async function load(reset) {
+  async function load(reset, prefetched = null) {
     if (reset) {
       page = 1;
       shown = 0;
@@ -235,7 +239,7 @@ export async function listView(view, params) {
     }
     let resp;
     try {
-      resp = await api.browse({ ...facetsFor(filters), page });
+      resp = await (prefetched || api.browse({ ...facetsFor(filters), page }));
     } catch (e) {
       if (!reset) return;
       clear(grid);
@@ -249,7 +253,7 @@ export async function listView(view, params) {
     // One connected append for the page of cards, not one live append
     // per card (same pattern as the episode list).
     const frag = document.createDocumentFragment();
-    for (const it of got) frag.append(card(it));
+    got.forEach((it, i) => frag.append(card(it, { eager: reset && page === 1 && i < 12 })));
     grid.append(frag);
     shown += got.length;
     hasMore = !!meta.has_more;
@@ -270,5 +274,5 @@ export async function listView(view, params) {
   }
 
   paintFilter();
-  load(true);
+  load(true, firstPage);
 }

@@ -1791,7 +1791,7 @@ async function searchView(q) {
         )
       );
     }
-    grid.append(...shown.map(card));
+    grid.append(...shown.map((it, i) => card(it, { eager: i < 12 })));
     count.textContent = items.length
       ? `${shown.length} of ${items.length}${hasMore ? "+" : ""} titles`
       : "";
@@ -2456,6 +2456,46 @@ async function runRoute(gen) {
   }
 }
 
+/* Speed round (2026-12-26): instant back. The data layer now paints
+   revisits from its memory/disk cache (api.js SWR), so a back
+   navigation's content is back in the same frame; what was still
+   missing is the place on the page. Track a hash stack mirroring
+   the browser history the top-bar back/forward buttons walk, save
+   each page's scroll as it is left, and restore it on back/forward
+   only — a fresh nav click still lands at the top, as before.
+   Settings is a sheet over the page, never a stack entry. */
+const navStack = [location.hash || "#/"];
+let navIndex = 0;
+let currentHash = location.hash || "#/";
+const scrollByHash = new Map();
+let scrollRestoreGen = 0;
+
+function restoreScroll(target) {
+  if (!target) return;
+  const gen = navToken();
+  const mine = ++scrollRestoreGen;
+  const deadline = performance.now() + 2000;
+  let userMoved = false;
+  const cancel = () => { userMoved = true; };
+  view.addEventListener("wheel", cancel, { once: true, passive: true });
+  view.addEventListener("touchstart", cancel, { once: true, passive: true });
+  const step = () => {
+    if (userMoved || mine !== scrollRestoreGen || navToken() !== gen) return;
+    // Content paints in stages (shell, then rows); keep aiming until
+    // the page is tall enough to hold the saved position.
+    const max = view.scrollHeight - view.clientHeight;
+    if (max >= target - 4 || performance.now() > deadline) {
+      view.scrollTop = Math.min(target, Math.max(0, max));
+      if (Math.abs(view.scrollTop - target) > 4 && performance.now() <= deadline) {
+        requestAnimationFrame(step);
+      }
+      return;
+    }
+    requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
 window.addEventListener("hashchange", () => {
   // Closing the settings sheet restores the backdrop's hash; the
   // backdrop never unmounted, so that one change must not re-route
@@ -2471,10 +2511,26 @@ window.addEventListener("hashchange", () => {
     route();
     return;
   }
+  const hash = location.hash || "#/";
+  scrollByHash.set(currentHash, view.scrollTop);
+  let restore = 0;
+  if (hash === navStack[navIndex - 1]) {
+    navIndex -= 1;
+    restore = scrollByHash.get(hash) || 0;
+  } else if (hash === navStack[navIndex + 1]) {
+    navIndex += 1;
+    restore = scrollByHash.get(hash) || 0;
+  } else if (hash !== currentHash) {
+    navStack.length = navIndex + 1;
+    navStack.push(hash);
+    navIndex += 1;
+  }
+  currentHash = hash;
   view.scrollTop = 0;
   topbar.classList.remove("lifted");
   offlineRetryCount = 0;
   route();
+  if (restore) restoreScroll(restore);
 });
 
 // The sheet announces its close (scrim, X, Esc); the router puts the

@@ -29,10 +29,11 @@ export function setToken(token) {
 }
 
 class ApiError extends Error {
-  constructor(status, message, body) {
+  constructor(status, message, body, retryAfterSecs = null) {
     super(message);
     this.status = status;
     this.body = body;
+    this.retryAfterSecs = retryAfterSecs;
   }
 }
 
@@ -93,20 +94,21 @@ async function rawRequest(baseUrl, path, { method = "GET", body, query, form } =
     // failed fetch.
     throw new Error(typeof e === "string" ? e : e?.message || String(e));
   }
-  const { status, body: payload } = result;
+  const { status, body: payload, retry_after_secs: retryAfterSecs } = result;
   if (status < 200 || status >= 300) {
     const msg =
       payload?.message ||
       payload?.error ||
       (payload?.errors ? Object.values(payload.errors).flat()[0] : null) ||
       `${status}`;
-    throw new ApiError(status, msg, payload);
+    throw new ApiError(status, msg, payload, retryAfterSecs ?? null);
   }
   return payload;
 }
 
 /** Only a dead mirror is worth retrying — a rejected request never is. */
-const worthRetrying = (e) => !e.status || e.status === 408 || e.status >= 500;
+const worthRetrying = (e) =>
+  !e.status || e.status === 408 || e.status === 429 || e.status >= 500;
 
 /* ------------------------------ reachability ------------------------------ */
 
@@ -131,18 +133,41 @@ window.addEventListener("online", () => noteReachable(true));
 window.addEventListener("offline", () => noteReachable(false));
 
 /* --------------------------------- caching -------------------------------- */
+/* Speed round (2026-12-26): three layers over the catalogue GETs.
+   1. In-memory stale-while-revalidate: a revisit paints from memory at
+      once (no skeleton flash, no network wait); past the TTL the stale
+      copy still paints and a background revalidate refreshes memory +
+      disk for the next visit.
+   2. The localStorage disk cache below (40 entries / 400 KB each) now
+      also paints first on cold start instead of only serving offline:
+      a disk copy younger than a day returns immediately while the
+      network refresh runs behind it.
+   3. In-flight dedup: identical GETs in flight at once (hover prefetch
+      + click, family check + detail open) share one request.
+   Only the shared catalogue is cached. Anything under me/ or auth/
+   belongs to a signed-in account and must not outlive the session
+   that fetched it. */
 
 const CACHE_PREFIX = "anifam.cache.";
 const CACHE_INDEX = CACHE_PREFIX + "index";
 const CACHE_MAX = 40;
+const DISK_MAX_AGE_MS = 24 * 60 * 60 * 1000;
 
-// Only the shared catalogue is cached. Anything under me/ or auth/ belongs to a
-// signed-in account and must not outlive the session that fetched it.
 const cacheable = (path, opts) =>
   !opts?.body &&
   !/^(me\/|auth\/|community\/|w2g\/)/.test(path) &&
   !/\/comments/.test(path) &&
   /^(home|config|genres|browse|search|schedule|gifs|anime\/|episodes\/)/.test(path);
+
+// How long a memory copy counts as fresh. Catalogue furniture (genres,
+// config) barely moves; home/browse/search turn over faster; a title
+// page and its episode list sit in between. Stale copies still paint
+// instantly — the TTL only decides when a background refresh starts.
+const ttlFor = (path) => {
+  if (/^(config|genres|gifs)/.test(path)) return 10 * 60 * 1000;
+  if (/^(anime|episodes)\//.test(path)) return 2 * 60 * 1000;
+  return 45 * 1000;
+};
 
 const cacheKeyFor = (path, opts) => {
   const qs = opts?.query
@@ -150,6 +175,9 @@ const cacheKeyFor = (path, opts) => {
     : "";
   return CACHE_PREFIX + path + (qs ? "?" + qs : "");
 };
+
+const memCache = new Map(); // cacheKey -> { at, data }
+const inflight = new Map(); // dedupKey -> Promise
 
 function cacheRead(key) {
   try {
@@ -179,8 +207,9 @@ function cacheWrite(key, data) {
   }
 }
 
-/** Drops everything we cached for the shared catalogue. */
+/** Drops everything we cached for the shared catalogue (memory + disk). */
 export function clearCache() {
+  memCache.clear();
   try {
     for (const key of JSON.parse(localStorage.getItem(CACHE_INDEX) || "[]")) localStorage.removeItem(key);
     localStorage.removeItem(CACHE_INDEX);
@@ -189,12 +218,45 @@ export function clearCache() {
   }
 }
 
+/** A mutation that changes what a cached title page shows (rating,
+    list status) drops that title's cached copies, so the next open
+    re-reads instead of painting the pre-mutation state. */
+function invalidateAnime(id) {
+  if (!id) return;
+  for (const key of [...memCache.keys()]) {
+    if (key.startsWith(`${CACHE_PREFIX}anime/${id}`)) memCache.delete(key);
+  }
+  try {
+    const index = JSON.parse(localStorage.getItem(CACHE_INDEX) || "[]");
+    const keep = index.filter((k) => !k.startsWith(`${CACHE_PREFIX}anime/${id}`));
+    for (const key of index) if (!keep.includes(key)) localStorage.removeItem(key);
+    localStorage.setItem(CACHE_INDEX, JSON.stringify(keep));
+  } catch {
+    /* memory copy is already gone; disk is only a paint shortcut */
+  }
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Wait before walking to the next mirror: the server's Retry-After
+    when it sent one (capped, a page load cannot sit out a long ban —
+    the next mirror is a different host anyway), else exponential
+    backoff with jitter so four dead mirrors are not hammered in a
+    tight loop. */
+function retryDelayMs(err, attempt) {
+  if (err?.retryAfterSecs) return Math.min(err.retryAfterSecs * 1000, 5000);
+  const body = err?.body;
+  const hinted = body?.retry_after_secs ?? body?.retry_after;
+  if (Number.isFinite(hinted) && hinted > 0) return Math.min(hinted * 1000, 5000);
+  return Math.min(300 * 2 ** attempt, 2000) + Math.random() * 200;
+}
+
 // Try the remembered mirror first, then walk the rest of the list.
-async function request(path, opts) {
+async function fetchFromMirrors(path, opts, cacheKey) {
   const order = base ? [base, ...MIRRORS.filter((m) => m !== base)] : MIRRORS.slice();
-  const cacheKey = cacheable(path, opts) ? cacheKeyFor(path, opts) : null;
   let lastErr;
-  for (const m of order) {
+  for (let i = 0; i < order.length; i++) {
+    const m = order[i];
     try {
       const data = await rawRequest(m, path, opts);
       if (base !== m) {
@@ -202,12 +264,11 @@ async function request(path, opts) {
         localStorage.setItem("anifam.base", m);
       }
       noteReachable(true);
-      // Round 38: the cache write stringifies the whole payload (the
-      // home response is the big one) and writes it to localStorage —
-      // work the page render should not wait behind. Defer it to idle;
-      // the cache only exists for a later offline visit, so landing a
-      // beat after the paint changes nothing the user can see.
       if (cacheKey) {
+        memCache.set(cacheKey, { at: Date.now(), data });
+        // The disk write stringifies the whole payload (the home
+        // response is the big one) — work the page render should not
+        // wait behind. Defer it to idle.
         const write = () => cacheWrite(cacheKey, data);
         if (window.requestIdleCallback) requestIdleCallback(write, { timeout: 3000 });
         else setTimeout(write, 0);
@@ -216,6 +277,7 @@ async function request(path, opts) {
     } catch (e) {
       lastErr = e;
       if (!worthRetrying(e)) break;
+      if (i < order.length - 1) await sleep(retryDelayMs(e, i));
     }
   }
   if (lastErr?.status === 401 && getToken()) {
@@ -231,6 +293,62 @@ async function request(path, opts) {
     if (cached) return cached.data;
   }
   throw lastErr || new Error("No mirror reachable");
+}
+
+async function request(path, opts) {
+  const method = opts?.method || "GET";
+  const cacheKey = cacheable(path, opts) ? cacheKeyFor(path, opts) : null;
+
+  if (method !== "GET") {
+    const data = await fetchFromMirrors(path, opts, null);
+    const rated = path.match(/^anime\/(\d+)\/rating$/);
+    const listed = path.match(/^me\/watchlist\/(\d+)$/);
+    if (rated) invalidateAnime(rated[1]);
+    if (listed) invalidateAnime(listed[1]);
+    return data;
+  }
+
+  const dedupKey = cacheKey || `${path}?${JSON.stringify(opts?.query || {})}`;
+
+  // Cache first: a caller arriving while a background refresh runs
+  // still paints the stale copy instead of queueing on the network.
+  if (cacheKey) {
+    const mem = memCache.get(cacheKey);
+    if (mem) {
+      if (Date.now() - mem.at >= ttlFor(path)) {
+        // Stale: paint now, refresh behind it for the next visit.
+        const refresh = fetchFromMirrors(path, opts, cacheKey).catch(() => null);
+        inflight.set(dedupKey, refresh);
+        refresh.finally(() => {
+          if (inflight.get(dedupKey) === refresh) inflight.delete(dedupKey);
+        });
+      }
+      return mem.data;
+    }
+    const disk = cacheRead(cacheKey);
+    if (disk && Date.now() - disk.at < DISK_MAX_AGE_MS) {
+      // Cold start / first visit this session: paint the disk copy
+      // now, refresh behind it. Memory is seeded with the disk
+      // timestamp so the refresh is not skipped as "fresh".
+      memCache.set(cacheKey, { at: disk.at, data: disk.data });
+      const refresh = fetchFromMirrors(path, opts, cacheKey).catch(() => null);
+      inflight.set(dedupKey, refresh);
+      refresh.finally(() => {
+        if (inflight.get(dedupKey) === refresh) inflight.delete(dedupKey);
+      });
+      return disk.data;
+    }
+  }
+
+  // Dedup: the same GET already in flight is shared, cacheable or not.
+  if (inflight.has(dedupKey)) return inflight.get(dedupKey);
+  const promise = fetchFromMirrors(path, opts, cacheKey);
+  inflight.set(dedupKey, promise);
+  try {
+    return await promise;
+  } finally {
+    if (inflight.get(dedupKey) === promise) inflight.delete(dedupKey);
+  }
 }
 
 /** Turn a relative asset path from the API into a loadable URL. */

@@ -1286,6 +1286,43 @@ function dataSections(user, signedIn) {
     )
   );
 
+  /* Catalogue cache (speed round): home/browse/title copies kept on
+     this PC so pages paint instantly and cold start shows content.
+     Bounded (40 entries); clearing only costs one fresh load. */
+  const cacheStatus = el("p", { class: "stg-note" }, "");
+  const cacheNode = el(
+    "div",
+    { class: "stg-row stack" },
+    el(
+      "span",
+      { class: "pf-sw-text" },
+      el("b", {}, "Page cache"),
+      el("em", {}, "Home, browse and title pages are kept on this PC so they open instantly. Clear it if a page ever looks out of date.")
+    ),
+    el(
+      "div",
+      { class: "stg-ctl" },
+      el(
+        "div",
+        { class: "bk-row" },
+        el(
+          "button",
+          {
+            class: "btn",
+            type: "button",
+            onclick: () => {
+              api.clearCache();
+              cacheStatus.textContent = "Page cache cleared — pages will load fresh next visit.";
+              backdropDirty = true;
+            },
+          },
+          "Clear page cache"
+        )
+      ),
+      cacheStatus
+    )
+  );
+
   return [
     {
       title: "Backup",
@@ -1300,6 +1337,12 @@ function dataSections(user, signedIn) {
           node: listNode,
           hay: "My List export import csv json spreadsheet tracker titles file merge",
         },
+      ],
+    },
+    {
+      title: "Cache",
+      rows: [
+        { node: cacheNode, hay: "Cache clear page cache storage fresh reload catalogue" },
       ],
     },
   ];

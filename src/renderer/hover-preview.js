@@ -370,6 +370,10 @@ export function attachHoverPreview(card, item) {
       if (myGen !== gen) return;
       preloadArt(api.assetUrl(item.banner || item.poster));
       detailFor(item.id);
+      // The detail page awaits episodes alongside the detail record;
+      // warming both here makes the click paint from cache (api.js
+      // dedup + SWR), not just the preview.
+      api.getEpisodes(item.id).catch(() => {});
       statusFor(item.id);
     }, PREFETCH_MS);
     hoverTimer = setTimeout(() => show(card, item, myGen), HOVER_MS);
