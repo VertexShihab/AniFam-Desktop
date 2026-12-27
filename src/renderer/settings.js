@@ -57,7 +57,7 @@ import { FAMILY_MODE_KEY, isFamilyMode } from "./family.js";
 
 // Where the user left Settings, kept across repaints (a failed account
 // save, the auth refresh landing) so neither resets their place.
-let activeTab = "playback";
+let activeTab = "appearance";
 let query = "";
 // Set while the sheet is open, so a failed save can repaint it in
 // place without a navigation.
@@ -91,22 +91,16 @@ let listStatus = null;
 // The Export logs row's last result line, same idea.
 let logStatus = null;
 
+// Flat nav, YouTube app order (Shihab 2026-12-27): Appearance is
+// a single option — theme presets and font live inside it, no
+// separate Theme/Font entries.
 const GROUPS = [
-  ["Watching", [
+  ["", [
+    ["appearance", "Appearance", "droplet"],
+    ["general", "General", "gear"],
     ["playback", "Playback", "playOutline"],
     ["subtitles", "Subtitles", "subtitles"],
     ["content", "Content", "shield"],
-  ]],
-  ["Look", [
-    ["appearance", "Appearance", "droplet"],
-    // Appearance's two big galleries live on their own pages under
-    // it (user 2026-12-21: not everything crammed into Appearance) —
-    // indented sub-rows in the nav, current pick shown beside them.
-    ["themes", "Theme presets", "gridView", "sub"],
-    ["fonts", "Font", "edit", "sub"],
-  ]],
-  ["App", [
-    ["general", "General", "gear"],
     ["data", "My data", "download"],
     ["shortcuts", "Shortcuts", "keyboard"],
     ["about", "About", "info"],
@@ -120,9 +114,7 @@ const TAB_DESC = {
   playback: "Autoplay, quality, speed and how the picture fills the player.",
   subtitles: "Language and how subtitle text looks, with a live preview.",
   content: "What shows up in the catalogue on this computer.",
-  appearance: "Theme, accent colour and motion. Applied the moment you pick it.",
-  themes: "Curated looks that set accent and background tint together.",
-  fonts: "One font for the whole app, in every theme.",
+  appearance: "Theme, presets, accent and font. Applied the moment you pick it.",
   general: "Sidebar, episode order and how AniFam behaves on Windows.",
   data: "Backups and your list, kept on this computer.",
   shortcuts: "Keyboard shortcuts for the app and the player.",
@@ -593,10 +585,10 @@ function contentSections() {
   ];
 }
 
-function appearanceSections(part = "appearance") {
+function appearanceSections() {
   const themeRow = row(
-    "Theme",
-    "Auto follows your Windows setting.",
+    "Appearance",
+    "Auto follows Windows.",
     segmented(
       [["auto", "Auto"], ["dark", "Dark"], ["light", "Light"]],
       theme.getTheme(),
@@ -785,8 +777,6 @@ function appearanceSections(part = "appearance") {
       applyThemePreset(preset.id);
       markAccent();
       markGallery();
-      const v = document.querySelector('.stg-nav-row[data-tab="themes"] .stg-nav-value');
-      if (v) v.textContent = preset.name.replace(" (default)", "");
     };
     applyBtn.onclick = apply;
     // The whole card is the tap target, marketplace-style; the
@@ -860,8 +850,6 @@ function appearanceSections(part = "appearance") {
     const apply = () => {
       setFont(font.id);
       markFonts();
-      const v = document.querySelector('.stg-nav-row[data-tab="fonts"] .stg-nav-value');
-      if (v) v.textContent = font.name;
     };
     applyBtn.onclick = apply;
     card.onclick = (e) => { if (e.target !== applyBtn) apply(); };
@@ -896,37 +884,18 @@ function appearanceSections(part = "appearance") {
     hay: `Font typeface app font ${FONTS.map((f) => f.name).join(" ")}`,
   };
 
-  // Jump rows on the Appearance page itself: the current pick and a
-  // chevron into the sub-page, so the galleries are discoverable
-  // without scrolling one long page.
-  const jumpRow = (tab, title, value) => {
-    const node = el(
-      "button",
-      {
-        class: "stg-link-row",
-        type: "button",
-        onclick: () => document.querySelector(`.stg-nav-row[data-tab="${tab}"]`)?.click(),
-      },
-      el("span", { class: "pf-sw-text" }, el("b", {}, title)),
-      el("span", { class: "stg-link-value" }, value),
-      el("span", { class: "stg-link-chev", "aria-hidden": "true", html: icon("chevronRight", 15) })
-    );
-    return { node, hay: "customize look" };
-  };
-  const appliedPreset = THEME_PRESETS.find((p) => p.id === getAppliedPresetId());
-  const appliedFont = FONTS.find((f) => f.id === getFont());
-
-  const sections = {
-    appearance: [
+  // Single Appearance page (YouTube layout): Theme card first,
+  // then the preset gallery, then the font picker — no separate
+  // Theme/Font pages.
+  return [
     {
-      title: "Appearance",
-      note: "Kept on this computer and applied the moment you pick it.",
+      title: "Theme",
       rows: [
         themeRow,
         accentRow,
         toggleRow(
           "Reduce motion",
-          "Calmer transitions and no decorative movement.",
+          "Turns off page transitions and decorative movement.",
           document.body.classList.contains("reduce-motion"),
           (checked) => {
             document.body.classList.toggle("reduce-motion", checked);
@@ -937,29 +906,14 @@ function appearanceSections(part = "appearance") {
       ],
     },
     {
-      title: "Customize",
-      rows: [
-        jumpRow("themes", "Theme presets", appliedPreset?.name || "Poster (default)"),
-        jumpRow("fonts", "Font", appliedFont?.name || "DM Sans"),
-      ],
-    },
-    ],
-    themes: [
-    {
       title: "Theme presets",
-      note: "Applies instantly in dark and light, and stays until you pick another.",
       rows: [galleryRow],
     },
-    ],
-    fonts: [
     {
       title: "Font",
-      note: "One font for the whole app — every theme, the player and picture-in-picture.",
       rows: [fontRow],
     },
-    ],
-  };
-  return sections[part] || sections.appearance;
+  ];
 }
 
 /* Reset every device setting back to its default. Account, My List,
@@ -1563,9 +1517,7 @@ const BUILDERS = {
   playback: playbackSections,
   subtitles: subtitleSections,
   content: contentSections,
-  appearance: () => appearanceSections("appearance"),
-  themes: () => appearanceSections("themes"),
-  fonts: () => appearanceSections("fonts"),
+  appearance: appearanceSections,
   general: generalSections,
   data: dataSections,
   shortcuts: shortcutSections,
@@ -1764,17 +1716,7 @@ function renderSheet(user, signedIn) {
         ? "Settings"
         : searching
           ? "Search results"
-          : activeTab === "themes" || activeTab === "fonts"
-            ? `Appearance › ${TAB_LABEL[activeTab]}`
-            : TAB_LABEL[activeTab];
-    // Sub-row current picks (preset / font name) stay fresh after an
-    // Apply on their pages.
-    const presetName = THEME_PRESETS.find((p) => p.id === getAppliedPresetId())?.name;
-    const fontName = FONTS.find((f) => f.id === getFont())?.name;
-    for (const [id, node] of navRows) {
-      const value = node.querySelector(".stg-nav-value");
-      if (value) value.textContent = id === "themes" ? (presetName || "").replace(" (default)", "") : id === "fonts" ? fontName || "" : "";
-    }
+          : TAB_LABEL[activeTab];
     backBtn.hidden = !(narrow && narrowPage && !searching);
     for (const [id, node] of navRows) {
       const on = !searching && id === activeTab;
@@ -1872,7 +1814,7 @@ function renderSheet(user, signedIn) {
   const nav = el("nav", { class: "stg-nav", "aria-label": "Settings categories" }, searchBox);
   const navScroll = el("div", { class: "stg-nav-scroll" });
   for (const [group, tabs] of GROUPS) {
-    navScroll.append(el("div", { class: "stg-nav-group" }, group));
+    if (group) navScroll.append(el("div", { class: "stg-nav-group" }, group));
     for (const [id, label, ico, kind] of tabs) {
       const node = el(
         "button",

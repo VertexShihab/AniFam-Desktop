@@ -13,14 +13,15 @@
 
 .stg-overlay {
   position: fixed;
-  top: var(--topbar-h, 56px);
-  right: 0;
-  bottom: 0;
-  left: 0;
+  inset: 0;
   z-index: 90;
   display: grid;
   place-items: center;
-  padding: 0 32px 20px;
+  /* Sheet room still starts under the title bar (top padding), but
+     the scrim covers the whole window — title bar and notch dim
+     with the app instead of reading as a separate bright strip
+     (Shihab 2026-12-27). */
+  padding: var(--topbar-h, 56px) 32px 20px;
   /* The sheet never rubber-bands or swipe-drags with the pointer:
      only its panes scroll, and only vertically (user report
      2026-12-20: content dragged right/left/down inside the sheet). */
@@ -33,6 +34,21 @@
   background: rgba(0, 0, 0, 0.45);
   opacity: 0;
   transition: opacity 160ms linear;
+}
+/* The title-bar strip of the scrim must not eat clicks: window
+   controls, theme toggle and drag stay usable, only dimmed. The
+   scrim element itself starts below the bar; its ::before paints
+   the strip above with pointer-events off. */
+.stg-scrim { top: var(--topbar-h, 56px); }
+.stg-scrim::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  height: var(--topbar-h, 56px);
+  background: rgba(0, 0, 0, 0.45);
+  pointer-events: none;
 }
 .stg-overlay.open .stg-scrim { opacity: 1; }
 
@@ -471,7 +487,7 @@
    category with a back chevron. A search from the list keeps the
    search box over its results. */
 @media (max-width: 859px) {
-  .stg-overlay { padding: 0; }
+  .stg-overlay { padding: var(--topbar-h, 56px) 0 0; }
   .stg {
     width: 100%;
     height: 100%;

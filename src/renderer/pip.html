@@ -1,7 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" style="background:#000;color-scheme:dark">
 <head>
   <meta charset="utf-8" />
+  <!-- Black first paint: the window is transparent (opacity slider),
+       so without this the first frame can flash white before pip.css
+       lands. Inline, before every stylesheet. -->
+  <style>html,body{background:#000;margin:0}#pip-root,#pip-stage{background:#000}</style>
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <!-- Same CSP as index.html: the PiP window loads the same renderer
        modules, the same proxy/loopback media and the same posters. -->
@@ -66,7 +70,7 @@
       <!-- Bottom transport: prev / play / next, seek, time, volume. -->
       <footer id="pip-bottom">
         <button id="pip-prev" class="pbtn" type="button" title="Previous episode (P)" aria-label="Previous episode"></button>
-        <button id="pip-play" class="pbtn" type="button" title="Play/Pause (Space)" aria-label="Play or pause"></button>
+        <button id="pip-play" class="pbtn" type="button" title="Play/Pause" aria-label="Play or pause"></button>
         <button id="pip-next" class="pbtn" type="button" title="Next episode (N)" aria-label="Next episode"></button>
         <span id="pip-cur" class="pip-time">0:00</span>
         <input id="pip-seek" type="range" min="0" max="1000" value="0" step="1" aria-label="Seek" />
@@ -75,11 +79,23 @@
         <input id="pip-vol" type="range" min="0" max="100" value="100" step="1" aria-label="Volume" />
       </footer>
 
+      <!-- Player settings: a floating sheet inside the stage, top-right
+           (YouTube Option A). Opening it never grows the window; the
+           sheet body scrolls when the stage is short. -->
+      <section id="pip-settings-sheet" hidden aria-label="Player settings">
+        <div class="pip-sheet-head">
+          <span>Player settings</span>
+          <button id="pip-settings-close" class="pip-panel-x" type="button" aria-label="Close player settings"></button>
+        </div>
+        <div id="pip-settings-body"></div>
+      </section>
+
       <div id="pip-resize" aria-hidden="true" title="Resize"></div>
     </div>
 
     <!-- Panel under the video (window grows via pip_panel): Up next
-         list, player settings, or the cast picker — one at a time. -->
+         list or the cast picker — one at a time. Player settings is
+         the floating sheet above and never grows the window. -->
     <section id="pip-panel" hidden>
       <div id="pip-panel-head">
         <span id="pip-panel-title">Up next</span>

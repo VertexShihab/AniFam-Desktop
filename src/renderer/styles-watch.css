@@ -34,6 +34,20 @@
 }
 .wp-side::-webkit-scrollbar { display: none; }
 
+/* Cinema mode (YouTube theatre port, T / Cinema button): player spans
+   full page width, Recommended below beside title/episodes column.
+   display:contents lets slot break out without re-parenting player. */
+@media (min-width: 1241px) {
+  body.cinema .wp { display: grid; grid-template-columns: minmax(0,1fr) 392px; column-gap: 28px; align-items: start; }
+  body.cinema .wp-main { display: contents; }
+  body.cinema .wp-slot { grid-column: 1 / -1; grid-row: 1; width: min(100%, calc((100vh - var(--topbar-h) - 40px) * 16 / 9)); margin: 0 auto; }
+  body.cinema .wp-title { grid-column: 1; grid-row: 2; }
+  body.cinema .wp-meta { grid-column: 1; grid-row: 3; }
+  body.cinema .wp-actions { grid-column: 1; grid-row: 4; }
+  body.cinema .wp-episodes-host { grid-column: 1; grid-row: 5; }
+  body.cinema .wp-side { grid-column: 2; grid-row: 2 / span 4; width: auto; }
+}
+
 /* Narrow windows: Recommended stacks under the episodes instead of
    squeezing the player. */
 @media (max-width: 1240px) {
@@ -204,17 +218,20 @@
   border-width: clamp(2px, 0.45cqh, 3px);
 }
 
-/* Bottom bar in the mock's order: play, ±10s, volume, then prev/next,
-   download, aspect, mini, fullscreen on the right. CC/Cast/settings
-   stay in the top cluster. Applies in fullscreen too, so the bar
-   never rearranges when the player grows. */
-#player-root .controls .vol-wrap { order: 1; }
+/* Bottom bar order (2026-12-27, Shihab): play, ±10s, volume, PiP on
+   the left, then prev/next, download, cinema, mini, fullscreen on
+   the right. CC/Aspect/Cast/settings sit in the top cluster.
+   Applies in fullscreen too, so the bar never rearranges when the
+   player grows. PiP shares order 1 with the volume wrap; DOM order
+   (inserted right after it) keeps it after Volume. */
+#player-root .controls .vol-wrap,
+#player-root .controls #p-pip { order: 1; }
 #player-root .controls .grow { order: 2; }
 #player-root .controls .ctrl-div { display: none; }
 #player-root .controls #p-prev,
 #player-root .controls #p-next,
 #player-root .controls #p-dl,
-#player-root .controls #p-aspect,
+#player-root .controls #p-cinema,
 #player-root .controls #p-mini,
 #player-root .controls #p-full { order: 3; }
 

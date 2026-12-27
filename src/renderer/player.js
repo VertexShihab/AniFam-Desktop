@@ -113,6 +113,8 @@ const MINI_SVG = (size) =>
    leaving the frame — this one pops OUT of the app into its own
    always-on-top window, the mini card stays inside the page. Same
    24px grid / 1.75 stroke as MINI_SVG. */
+const CINEMA_SVG = (size) =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/></svg>`;
 const PIP_SVG = (size) =>
   `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" ` +
   `stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">` +
@@ -164,6 +166,7 @@ const KEYS_GUIDE = () =>
       ["F", "Fullscreen"],
       ["F11", "Window fullscreen"],
       ["I", "Picture-in-picture"],
+      ["T", "Cinema · Default view"],
       ["Esc", "Close menu · player"],
     ].flatMap(([k, t]) => [el("kbd", {}, k), el("span", {}, t)])
   );
@@ -494,19 +497,23 @@ export class Player {
     this.party = null;
     this.menuOpen = false;
     this.miniMode = false;
+    this.cinema = prefs().cinema === true;
     this.pipOn = false;
     // Feature 8: the always-on-top PiP window (pip.html). pipWindow is
     // true while that window owns playback and this player is suspended
     // behind its placeholder; _pipPending covers the handshake between
-    // pip_open resolving and PiP's first state report (only then does
-    // this player suspend, so a PiP that fails to load never silences
-    // the main player). _pipLastState is PiP's freshest report — the
-    // resume point if the window dies without returning.
+    // pip_open resolving and PiP's first READY report (first frame
+    // there; only then does this player suspend, so a PiP still
+    // loading — or one that fails to load — never silences the main
+    // player). _pipLastState is PiP's freshest report — the resume
+    // point if the window dies without returning.
     this.pipWindow = false;
     this._pipPending = false;
     this._pipPendingTimer = null;
+    this._pipPendingSince = 0;
     this._pipLastState = null;
     this._pipQualityHeight = null;
+    this._pipStartHeight = null;
     this._miniUpNextOpen = false;
     this.menuFocus = "speed";
     this.keysOpen = false;
@@ -690,6 +697,8 @@ export class Player {
     window.desktop?.onPipState?.((state) => this._onPipState(state));
     window.desktop?.onPipReturn?.((payload) => this._onPipReturn(payload));
     window.desktop?.onPipClosed?.((payload) => this._onPipReturn(payload));
+    // Prewarm hidden PiP window (YouTube port) so first PiP click is instant.
+    setTimeout(() => window.desktop?.pipPrewarm?.().catch(() => {}), 4000);
   }
 
   /* ------------------------------ wiring ------------------------------ */
@@ -730,15 +739,20 @@ export class Player {
     // Aspect button (round 36): one click cycles one RVX mode and toasts
     // its name — settings never opens. Round 39 removed the sheet's
     // Aspect row; this button and A / Shift+A are the way in now.
-    // Sits left of Mini, the Himitsu/VertexTV order (aspect, mini,
-    // fullscreen); created here like the mini button, index.html stays
-    // untouched. _paintAspect keeps title/aria naming the live mode.
+    // 2026-12-27 (Shihab): moved to the top-right cluster beside CC
+    // (CC, Aspect, Cast, gear — appended with the cluster below);
+    // created here like the mini button, index.html stays untouched.
+    // _paintAspect keeps title/aria naming the live mode.
     this.aspectBtn = el("button", { id: "p-aspect", class: "pbtn", type: "button", title: "Aspect ratio (A)", "aria-label": "Aspect ratio", html: ASPECT_SVG(18), onclick: () => this._cycleAspect(1) });
     // PiP button (feature 8): pops playback out into the always-on-top
     // PiP window (pip.html) with CC/Cast/settings at its top and an Up
-    // next panel. Sits between Mini (in-page card) and Fullscreen.
+    // next panel. 2026-12-27 (Shihab): bottom-left cluster, right
+    // after Volume.
     this.pipBtn = el("button", { id: "p-pip", class: "pbtn", type: "button", title: "Picture-in-picture — always on top (I)", "aria-label": "Picture in picture", html: PIP_SVG(18), onclick: () => this._togglePip() });
-    $("p-full").before(this.aspectBtn, this.miniBtn, this.pipBtn);
+    this.cinemaBtn = el("button", { id: "p-cinema", class: "pbtn", type: "button", onclick: () => this._toggleCinema() });
+    $("p-full").before(this.cinemaBtn, this.miniBtn);
+    document.querySelector("#player-root .controls .vol-wrap").after(this.pipBtn);
+    this._paintCinema();
     // Mini bar: the only chrome the floating card keeps. Built here for the
     // same reason — index.html is not this round's file. Feature 8 adds
     // Up next (list overlay in the card) and pop-out to the PiP window;
@@ -768,7 +782,7 @@ export class Player {
     // video where the source watermark sits. The nodes move, so their
     // listeners (wired below) move with them; index.html is untouched.
     this.topActions = el("div", { id: "p-top-actions", class: "player-top-actions" });
-    this.topActions.append($("p-subs"), $("p-cast"), $("p-settings"));
+    this.topActions.append($("p-subs"), this.aspectBtn, $("p-cast"), $("p-settings"));
     $("p-party").after(this.topActions);
     this.skipBtn.replaceChildren(el("span", { html: icon("next", 16) }), this.skipLabel);
 
@@ -1278,6 +1292,7 @@ export class Player {
       // Mini is an intermediate state: the first Escape restores the full
       // player, the next one closes it.
       else if (this.miniMode) this.exitMini();
+      else if (this.cinema) this._toggleCinema();
       // In fullscreen Chromium eats the first Escape to exit fullscreen
       // and the page never sees it, so this branch only runs windowed —
       // and _onFullscreenChange() tells the user the next Escape closes.
@@ -1368,6 +1383,9 @@ export class Player {
         break;
       case "KeyI":
         this._togglePip();
+        break;
+      case "KeyT":
+        if (!this.miniMode) this._toggleCinema();
         break;
       // Escape is handled above, before the input guard (see _key top).
       case "BrowserBack":
@@ -1852,6 +1870,20 @@ export class Player {
     // Windowed subtitle shifting: once the playhead has moved well away
     // from the shifted window, shift the next stretch (see
     // _applySubDelay). Checked here because timeupdate is the heartbeat.
+    // Stuck-cue watchdog: if the showing track still paints a cue
+    // whose window the playhead has left (seek/episode/track switch
+    // races in the cue layer), force one repaint by toggling mode.
+    const showing = this.subTracks[this.subIndex]?.el.track;
+    if (showing?.activeCues?.length) {
+      const t = v.currentTime || 0;
+      for (const cue of showing.activeCues) {
+        if (cue.endTime < t - 0.75 || cue.startTime > t + 0.75) {
+          showing.mode = "disabled";
+          showing.mode = "showing";
+          break;
+        }
+      }
+    }
     if (
       this._subDelayDirty &&
       this._subDelayWindowT != null &&
@@ -3308,6 +3340,23 @@ export class Player {
      the watch-page placeholder once PiP reports in, and expand/close
      returns the live state to resume from here. Native PiP stays as
      the fallback when the window cannot open (browser, old backend). */
+  _paintCinema() {
+    document.body.classList.toggle("cinema", !!this.cinema);
+    if (this.cinemaBtn) {
+      this.cinemaBtn.innerHTML = CINEMA_SVG(18);
+      this.cinemaBtn.title = this.cinema ? "Default view (T)" : "Cinema mode (T)";
+      this.cinemaBtn.setAttribute("aria-label", this.cinema ? "Default view" : "Cinema mode");
+      this.cinemaBtn.setAttribute("aria-pressed", String(!!this.cinema));
+      this.cinemaBtn.classList.toggle("on", !!this.cinema);
+    }
+  }
+  _toggleCinema() {
+    this.cinema = !this.cinema;
+    savePrefs({ cinema: this.cinema });
+    this._paintCinema();
+    this._toast(this.cinema ? "Cinema mode" : "Default view", 1200);
+  }
+
   async _togglePip() {
     if (this.pipWindow || this._pipPending) {
       this._requestPipReturn();
@@ -3331,6 +3380,7 @@ export class Player {
     }
     const state = this._pipHandoffState();
     this._pipPending = true;
+    this._pipPendingSince = Date.now();
     this._pipLastState = state;
     try {
       await window.desktop.pipOpen(state);
@@ -3338,8 +3388,15 @@ export class Player {
       this._pipPending = false;
       return this._togglePipNative();
     }
-    // PiP has 8s to report in; until it does, this player keeps
-    // playing, so a PiP window that fails to load never silences it.
+    this._armPipPendingTimer();
+  }
+
+  /* PiP has 8s of silence before it counts as failed; until its first
+   * ready report this player keeps playing, so a PiP window that
+   * fails to load never silences it. Loading heartbeats re-arm the
+   * timer (a slow stream can take longer than 8s to first frame),
+   * capped at 30s from open so a hung PiP still gives up. */
+  _armPipPendingTimer() {
     clearTimeout(this._pipPendingTimer);
     this._pipPendingTimer = setTimeout(() => {
       if (!this._pipPending) return;
@@ -3354,6 +3411,14 @@ export class Player {
       this.hls && this.hls.autoLevelEnabled === false && this.levels?.length
         ? this.levels[this.hls.currentLevel]?.height || null
         : null;
+    // Height actually playing right now, Auto included, so PiP starts
+    // at the same rendition instead of ramping up from the lowest.
+    const startHeight =
+      (this.hls && this.levels?.length
+        ? this.levels[this.hls.currentLevel]?.height
+        : null) ||
+      this.video.videoHeight ||
+      null;
     return {
       ctx: { ...this.ctx },
       adjacent: this.adjacent,
@@ -3365,6 +3430,7 @@ export class Player {
       speed: this.speed,
       serverIndex: this.serverIndex,
       qualityHeight: pinned,
+      startHeight,
       subLabel: this.subIndex >= 0 ? this.subTracks[this.subIndex]?.el.label || null : null,
       subOnLabel:
         this.subTracks[this.subOnIndex]?.el.label ||
@@ -3375,11 +3441,18 @@ export class Player {
     };
   }
 
-  /** PiP's heartbeat. The first report completes the handoff: this
-   *  player suspends (stream torn down, placeholder up) and PiP owns
-   *  playback until it returns. */
+  /** PiP's heartbeat. Only a ready report (first frame there, or
+   *  already playing) completes the handoff: this player suspends
+   *  (stream torn down, placeholder up) and PiP owns playback until
+   *  it returns. A load-start heartbeat must not tear this player
+   *  down before PiP has a picture — it only proves PiP is alive. */
   _onPipState(state) {
     if (!state?.ctx) return;
+    const ready = state.ready === true || state.playing === true;
+    if (this._pipPending && !ready) {
+      if (Date.now() - this._pipPendingSince < 30000) this._armPipPendingTimer();
+      return; // keep the handoff state as the resume point, not time 0
+    }
     this._pipLastState = state;
     if (this._pipPending) {
       this._pipPending = false;
@@ -3461,6 +3534,7 @@ export class Player {
     }
     this._pipLastState = state;
     this._pipQualityHeight = state.qualityHeight || null;
+    this._pipStartHeight = state.startHeight || null;
     if (typeof state.volume === "number") this.video.volume = state.volume;
     this.video.muted = !!state.muted;
     if (state.speed) this.speed = state.speed;
@@ -3477,13 +3551,14 @@ export class Player {
     // right episode; only the watch page title can lag one episode.
     const handled = this.hooks.onPipReturn?.(state.ctx, state);
     if (!handled) {
-      // Expand (or a watch page still mounted under the placeholder)
-      // restores the full player; closing PiP while browsing elsewhere
-      // lands playback in the movable mini card instead.
-      const inSlot = this.root.parentElement?.classList?.contains("wp-slot");
+      // Expand restores the full watch player. Closing PiP (focus
+      // false) lands playback in the movable mini card instead —
+      // even when the root still sits in the watch slot, where the
+      // placeholder shows behind it. Exact time/playing ride along
+      // via _seekAfterLoad either way.
       await this.open({ ...state.ctx });
       this._seekAfterLoad(state.time || 0, state.playing !== false && !this.castActive);
-      if (focus || inSlot) {
+      if (focus) {
         if (this.hooks.onExitPip) this.hooks.onExitPip();
         else this.hooks.onExitMini?.();
       } else {
@@ -4153,7 +4228,16 @@ export class Player {
           })),
         });
         this._applyQualityCap();
-        // Feature 8: a quality pinned in PiP returns pinned here.
+        // Feature 8: start at the height PiP was playing (Auto
+        // included) instead of ramping up; a quality pinned in PiP
+        // still returns pinned here.
+        if (this._pipStartHeight) {
+          const idx = (hls.levels || []).findIndex(
+            (l) => (l.height || 0) === this._pipStartHeight
+          );
+          if (idx >= 0) hls.startLevel = idx;
+          this._pipStartHeight = null;
+        }
         if (this._pipQualityHeight) {
           const idx = (hls.levels || []).findIndex(
             (l) => (l.height || 0) === this._pipQualityHeight
@@ -4288,6 +4372,11 @@ export class Player {
 
   _clearSubtitleTracks() {
     for (const t of this.subTracks) {
+      // Disable BEFORE removing: removing a showing track leaves its
+      // active cue painted on the persistent video element in
+      // WebView2/WebKit (the stuck subtitle line) until something
+      // else repaints the cue layer.
+      if (t.el.track) t.el.track.mode = "disabled";
       if (t.url) URL.revokeObjectURL(t.url);
       t.el.remove();
     }
@@ -4419,9 +4508,9 @@ export class Player {
   }
 
   _applySubModes() {
-    const tracks = this.video.textTracks;
-    for (let i = 0; i < tracks.length; i++) {
-      tracks[i].mode = i === this.subIndex ? "showing" : "disabled";
+    const want = this.subTracks[this.subIndex]?.el.track || null;
+    for (const track of this.video.textTracks) {
+      track.mode = track === want ? "showing" : "disabled";
     }
     this._paintSubs();
     // A track that just became visible (selected, or finished loading)

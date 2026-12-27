@@ -74,6 +74,7 @@
       // the player falls back to native video PiP, and the rest are
       // harmless no-ops (nothing is listening on the other side).
       pipOpen: fail,
+      pipPrewarm: fail,
       pipGetHandoff: function () { return Promise.resolve(null); },
       pipReport: function () { return Promise.resolve(); },
       pipReturn: function () { return Promise.resolve(); },
@@ -261,6 +262,7 @@
     // travels as one JSON payload both ways: pipOpen hands it to PiP,
     // pipReport is PiP's heartbeat back, pipReturn closes PiP and
     // returns the live state for the main player to resume from.
+    pipPrewarm: function () { return invoke('pip_prewarm', {}); },
     pipOpen: function (payload) {
       return invoke('pip_open', { payload: payload });
     },

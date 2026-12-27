@@ -12,9 +12,17 @@
 // next try often worked. Now Rust checks the rate-limit-free
 // releases/latest redirect first, retries transient failures, falls
 // back to the API, and reports a classified error kind; this file
-// caches the last result (auto-check at most every 6 hours, failures
-// back off), shares one in-flight check between the startup and
-// manual paths, and shows a distinct message per failure kind.
+// shares one in-flight check between the startup and manual paths
+// and shows a distinct message per failure kind.
+//
+// Round 58 — "open time a update thakle pop up ase na": round 50 also
+// cached the auto-check for 6 hours and backed failures off 1–12
+// hours, so a release published after the morning check stayed
+// invisible on every reopen until the cache aged out — only the
+// manual check (which always bypassed the cache) ever surfaced it.
+// The redirect check is rate-limit-free and cheap, so the startup
+// check is fresh on every launch again; the cache now only backs
+// the rate-limit wait and a failed-check fallback popup.
 
 import { el, toast } from "./dom.js";
 import { closeModal, openModal } from "./modal.js";
@@ -43,9 +51,6 @@ export async function paintAppVersion() {
 /* ------------------------- check cache / backoff ------------------------ */
 
 const CACHE_KEY = "anifam.update-check.v1";
-const CACHE_TTL_MS = 6 * 60 * 60 * 1000; // auto-check at most every 6 h
-const FAIL_BACKOFF_MS = 60 * 60 * 1000; // first failure: auto waits 1 h
-const FAIL_BACKOFF_MAX_MS = 12 * 60 * 60 * 1000;
 
 function readCache() {
   try {
@@ -64,22 +69,16 @@ function writeCache(patch) {
   }
 }
 
-/** Record a check outcome: successes are cached for the auto-check;
- *  failures arm an exponential backoff (and remember a rate-limit
- *  reset time so even a manual check waits instead of hammering). */
+/** Record a check outcome: the last success is cached so a failed
+ *  startup check can still surface a known update, and a rate-limit
+ *  reset time is remembered so checks wait instead of hammering.
+ *  Failures no longer back the startup check off (round 58): one
+ *  fresh check per launch is the whole point of the popup. */
 function recordOutcome(res) {
   if (res && !res.error) {
-    writeCache({ at: Date.now(), failCount: 0, nextAutoAt: 0, rateLimitedUntil: 0, result: res });
-  } else {
-    const prev = readCache() || {};
-    const failCount = (prev.failCount || 0) + 1;
-    const backoff = Math.min(FAIL_BACKOFF_MS * 2 ** (failCount - 1), FAIL_BACKOFF_MAX_MS);
-    const patch = { failCount, nextAutoAt: Date.now() + backoff };
-    if (res?.error_kind === "rate_limited" && res.retry_after_secs) {
-      patch.rateLimitedUntil = Date.now() + res.retry_after_secs * 1000;
-      patch.nextAutoAt = Math.max(patch.nextAutoAt, patch.rateLimitedUntil);
-    }
-    writeCache(patch);
+    writeCache({ at: Date.now(), rateLimitedUntil: 0, result: res });
+  } else if (res?.error_kind === "rate_limited" && res.retry_after_secs) {
+    writeCache({ rateLimitedUntil: Date.now() + res.retry_after_secs * 1000 });
   }
 }
 
@@ -121,39 +120,63 @@ function dismissedThisSession(latest) {
   }
 }
 
+let pendingDialog = null;
+let pendingObserver = null;
+
+/** Show the update popup, or queue it behind whatever modal is open
+ *  right now (round 58: the old code dropped the popup for the whole
+ *  launch if any modal was up when the check landed). The queued
+ *  popup appears as soon as the modal closes, unless the user has
+ *  dismissed this version for the session in the meantime. */
 function maybeShowDialog(res) {
   if (!res || res.error || !res.update_available) return false;
-  if (document.getElementById("modal-root")?.hidden === false) return false;
   if (dismissedThisSession(res.latest)) return false;
+  const root = document.getElementById("modal-root");
+  if (root && root.hidden === false) {
+    pendingDialog = res;
+    if (!pendingObserver) {
+      pendingObserver = new MutationObserver(() => {
+        if (!root.hidden || !pendingDialog) return;
+        const queued = pendingDialog;
+        pendingDialog = null;
+        maybeShowDialog(queued);
+      });
+      pendingObserver.observe(root, { attributes: true, attributeFilter: ["hidden"] });
+    }
+    return true;
+  }
   showUpdateDialog(res);
   return true;
 }
 
-/** One background check per launch, a few seconds in so launch stays
- *  fast — and only when the cached result is stale: a fresh cached
- *  "update available" shows the dialog with no network at all, a fresh
- *  cached "up to date" (or a failure backoff) skips the check, so
- *  restarting the app no longer fires a GitHub request every time.
- *  A failed check or an up-to-date build shows nothing. */
+/** One fresh background check per launch, a few seconds in so launch
+ *  stays fast (round 58: no cache TTL, no failure backoff — a newer
+ *  release must pop up on open, not up to 6 hours later). The cache
+ *  only steps in when GitHub is rate-limiting us or the fresh check
+ *  fails: a cached "update available" for this same build still
+ *  shows. An up-to-date build shows nothing. */
 export function autoCheckForUpdates() {
   if (autoChecked) return;
   autoChecked = true;
   setTimeout(async () => {
     const cache = readCache();
-    const now = Date.now();
-    if (cache?.result && now - (cache.at || 0) < CACHE_TTL_MS) {
+    const cachedUpdate = async () => {
       // Trust the cache only for the build it was checked from: after
       // updating, the old "update available" must not reappear.
       const current = await appVersion();
-      if (current && cache.result.current === current) {
-        maybeShowDialog(cache.result);
-        return;
-      }
+      return current && cache?.result?.current === current ? cache.result : null;
+    };
+    if (cache?.rateLimitedUntil && Date.now() < cache.rateLimitedUntil) {
+      maybeShowDialog(await cachedUpdate());
+      return;
     }
-    if (cache?.nextAutoAt && now < cache.nextAutoAt) return; // backing off
     const res = await runCheck();
+    if (!res || res.error) {
+      maybeShowDialog(await cachedUpdate());
+      return;
+    }
     maybeShowDialog(res);
-  }, 4000);
+  }, 2500);
 }
 
 /** The manual check from Settings: always a fresh check (the cache

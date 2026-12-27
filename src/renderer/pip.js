@@ -4,8 +4,10 @@
  * floats the bare <video> — AniFam's CC / Cast / player-settings cluster
  * cannot sit at its top and there is no Up next list. This window is a
  * real Tauri window (Rust pip_open: frameless, always_on_top, skip
- * taskbar), so it carries the full top bar and the panel under the
- * video, and stays over other apps.
+ * taskbar), so it carries the full top bar, the Up next / Cast panel
+ * under the video and the floating settings sheet, and stays over
+ * other apps. The window is hidden and reused on return, never
+ * destroyed, so per-session state resets on every handoff.
  *
  * A live HLS stream cannot move between webviews, so this is a lean
  * second player, not player.js moved: it reuses the same play sources
@@ -113,6 +115,8 @@ const S = {
   serverIndex: 0,
   levels: null,
   qualityHeight: null, // pinned rendition height, null = Auto
+  startHeight: null, // height main was playing at handoff (Auto included): first level here, no ramp-up
+  ready: false, // first frame here (canplay/playing): main suspends only then
   subTracks: [], // {el, url, label, lang, def}
   subIndex: -1,
   subOnLabel: null,
@@ -121,7 +125,9 @@ const S = {
   castPaused: false,
   castDevices: [],
   castScanning: false,
-  panel: null, // null | "upnext" | "settings" | "cast"
+  panel: null, // null | "upnext" | "cast" (under-video, window grows)
+  settingsOpen: false, // floating sheet inside the stage, never grows
+  openSelect: null, // null | "speed" | "quality" dropdown in the sheet
   gen: 0,
   hls: null,
   resumeTime: 0,
@@ -161,16 +167,36 @@ function currentState() {
     speed: S.speed,
     serverIndex: S.serverIndex,
     qualityHeight: S.qualityHeight,
+    // Height actually playing (Auto included) so the main player can
+    // start at the same rendition on return instead of ramping up.
+    startHeight:
+      (S.hls && S.levels?.length
+        ? S.levels[S.hls.currentLevel]?.height
+        : null) ||
+      video.videoHeight ||
+      null,
     subLabel: S.subIndex >= 0 ? S.subTracks[S.subIndex]?.label || null : null,
     subOnLabel: S.subOnLabel,
     castActive: S.castActive,
-    ready: true,
+    // Honest ready: main suspends on the first ready/playing report,
+    // not on the load-start heartbeat (its picture stays up until
+    // this window has a frame).
+    ready: S.ready,
   };
 }
 
 function report() {
   if (!S.ctx || S.returning) return;
   window.desktop?.pipReport?.(currentState()).catch(() => {});
+}
+
+/** First frame in this window: report at once so the main player
+ *  suspends now, not on the next heartbeat. */
+function markReady() {
+  hideLoading();
+  if (S.ready) return;
+  S.ready = true;
+  report();
 }
 
 function saveProgressNow(force) {
@@ -206,6 +232,14 @@ function returnToMain(focus) {
   saveProgressNow(true);
   flushProgress();
   const state = S.ctx ? currentState() : null;
+  // The window is hidden and reused, not destroyed: stop playback
+  // here BEFORE handing back, or it keeps playing (audibly) alongside
+  // the main player. State is captured first so `playing` stays true.
+  video.pause();
+  if (S.hls) {
+    S.hls.destroy();
+    S.hls = null;
+  }
   if (state && window.desktop?.pipReturn) {
     window.desktop.pipReturn(state, focus).catch(() => {});
   } else {
@@ -349,8 +383,11 @@ async function loadSource(source, gen = S.gen) {
     hls.on(window.Hls.Events.MANIFEST_PARSED, () => {
       if (gen !== S.gen) return;
       S.levels = hls.levels;
+      video.preservesPitch = true;
+      video.defaultPlaybackRate = S.speed;
+      video.playbackRate = S.speed;
       applyQuality();
-      if (S.panel === "settings") renderPanel();
+      if (S.settingsOpen) paintSettings();
       if (S.wantPlaying && !S.castActive) {
         video.play().catch(() => autoplayBlocked());
       }
@@ -379,9 +416,16 @@ function autoplayBlocked() {
 }
 
 /** Pinned quality wins; Auto keeps the Settings quality cap, like the
- *  main player's _applyQualityCap. */
+ *  main player's _applyQualityCap. Either way the first level is the
+ *  height the main player was already playing (startHeight, Auto
+ *  included) so PiP does not ramp up from the lowest rendition. */
 function applyQuality() {
   if (!S.hls || !S.levels?.length) return;
+  if (S.startHeight) {
+    const idx = S.levels.findIndex((l) => (l.height || 0) === S.startHeight);
+    if (idx >= 0) S.hls.startLevel = idx;
+    S.startHeight = null; // first level only; ABR owns it after that
+  }
   if (S.qualityHeight) {
     const idx = S.levels.findIndex((l) => (l.height || 0) === S.qualityHeight);
     if (idx >= 0) {
@@ -482,7 +526,7 @@ async function loadSubtitles(subs, gen) {
   S.subIndex = S.wantSubsOff ? -1 : onIndex;
   applySubModes();
   paintSubs();
-  if (S.panel === "settings") renderPanel();
+  if (S.settingsOpen) paintSettings();
 }
 
 /** Per-anime subtitle delay (main player item 7), read-only here. */
@@ -707,15 +751,18 @@ function startCountdown(ep) {
 }
 
 /* ------------------------------- panel -------------------------------- */
+/* Up next / Cast live in the panel under the video (the window grows
+ * via pipPanel). Player settings is the floating sheet inside the
+ * stage and never grows the window; the two never show at once. */
 
 function setPanel(panel) {
   const wasOpen = !!S.panel;
   S.panel = S.panel === panel ? null : panel;
   const open = !!S.panel;
+  if (open) closeSettings();
   $("pip-panel").hidden = !open;
   for (const [id, name] of [
     ["pip-upnext", "upnext"],
-    ["pip-settings", "settings"],
     ["pip-cast", "cast"],
   ]) {
     $(id).classList.toggle("on", S.panel === name || (name === "cast" && !!S.castActive));
@@ -733,12 +780,35 @@ function setPanel(panel) {
 function renderPanel() {
   const body = $("pip-panel-body");
   if (!S.panel) return;
-  $("pip-panel-title").textContent =
-    S.panel === "upnext" ? "Up next" : S.panel === "settings" ? "Player settings" : "Cast to TV";
+  $("pip-panel-title").textContent = S.panel === "upnext" ? "Up next" : "Cast to TV";
   body.replaceChildren();
   if (S.panel === "upnext") renderUpNext(body);
-  else if (S.panel === "settings") renderSettings(body);
   else renderCast(body);
+}
+
+/* --------------------------- settings sheet ---------------------------- */
+
+function closeSettings() {
+  if (!S.settingsOpen) return;
+  S.settingsOpen = false;
+  S.openSelect = null;
+  $("pip-settings-sheet").hidden = true;
+  $("pip-settings").classList.remove("on");
+}
+
+function toggleSettings() {
+  if (S.settingsOpen) {
+    closeSettings();
+    wake();
+    return;
+  }
+  // Switching from Up next / Cast: shrink the window back first.
+  if (S.panel) setPanel(S.panel);
+  S.settingsOpen = true;
+  $("pip-settings-sheet").hidden = false;
+  $("pip-settings").classList.add("on");
+  paintSettings();
+  wake(true);
 }
 
 function renderUpNext(body) {
@@ -810,7 +880,12 @@ function chip(label, active, onclick, disabled) {
       class: "pm-chip" + (active ? " on" : ""),
       type: "button",
       disabled: !!disabled,
-      onclick,
+      // Sheet/panel clicks never bubble to the outside-click closer;
+      // a re-render also detaches the target before document sees it.
+      onclick: (e) => {
+        e.stopPropagation();
+        onclick?.(e);
+      },
     },
     label
   );
@@ -825,19 +900,152 @@ function field(label, chips) {
   );
 }
 
-function renderSettings(body) {
+function applyPipOpacity() {
+  const v = Math.min(100, Math.max(35, Number(localStorage.getItem("anifam.pipOpacity")) || 100));
+  document.getElementById("pip-root").style.opacity = String(v / 100);
+  return v;
+}
+const fmtSpeed = (sp) => `${Math.round(sp * 100) / 100}×`;
+
+function applySpeed(sp) {
+  if (sp === "" || sp == null) return false;
+  const next = Math.min(8, Math.max(0.1, Number(sp)));
+  if (!isFinite(next)) return false;
+  S.speed = Math.round(next * 100) / 100;
+  video.preservesPitch = true;
+  video.defaultPlaybackRate = S.speed;
+  video.playbackRate = S.speed;
+  savePrefs({ speed: S.speed });
+  report();
+  return true;
+}
+
+/** Speed / Quality dropdown box: button naming the current value, menu
+ *  in flow under it (three rows visible, then scroll; the active row
+ *  is scrolled into view on open). `footer` (custom speed) sticks to
+ *  the menu's bottom edge. Every click stops propagation — the sheet's
+ *  outside-click closer must never see sheet clicks, and a re-render
+ *  detaches the target before document would. */
+function selectField(label, key, options, footer, currentLabel) {
+  const open = S.openSelect === key;
+  const current = options.find((o) => o.active);
+  const btn = el(
+    "button",
+    {
+      class: "pip-select-btn" + (open ? " on" : ""),
+      type: "button",
+      "aria-haspopup": "listbox",
+      "aria-expanded": String(open),
+      title: label,
+      onclick: (e) => {
+        e.stopPropagation();
+        S.openSelect = open ? null : key;
+        paintSettings();
+      },
+    },
+    el("span", {}, current?.label || currentLabel || ""),
+    el("span", { class: "pip-select-chev", html: icon("chevronDown", 14) })
+  );
+  const box = el("div", { class: "pip-select" }, btn);
+  if (open) {
+    const menu = el(
+      "div",
+      { class: "pip-select-menu" + (footer ? " has-footer" : ""), role: "listbox" },
+      options.map((o) =>
+        el(
+          "button",
+          {
+            class: "pip-select-row" + (o.active ? " on" : ""),
+            type: "button",
+            role: "option",
+            "aria-selected": String(!!o.active),
+            onclick: (e) => {
+              e.stopPropagation();
+              S.openSelect = null;
+              o.onclick();
+              paintSettings();
+            },
+          },
+          el("span", {}, o.label),
+          o.active
+            ? el("span", { class: "pip-select-check", html: icon("check", 14) })
+            : null
+        )
+      ),
+      footer || null
+    );
+    menu.addEventListener("click", (e) => e.stopPropagation());
+    box.append(menu);
+    // Active row into view inside the menu's own scroll, not the sheet's.
+    requestAnimationFrame(() => {
+      const row = menu.querySelector(".pip-select-row.on");
+      if (row) menu.scrollTop = Math.max(0, row.offsetTop - menu.clientHeight / 2 + row.offsetHeight / 2);
+    });
+  }
+  return el(
+    "div",
+    { class: "pm-field" },
+    el("span", { class: "pm-field-label" }, label),
+    box
+  );
+}
+
+function customSpeedFooter() {
+  const input = el("input", {
+    type: "number",
+    min: "0.1",
+    max: "8",
+    step: "0.05",
+    value: String(S.speed),
+    "aria-label": "Custom speed",
+  });
+  const apply = () => {
+    if (!applySpeed(input.value)) {
+      input.value = String(S.speed);
+      return;
+    }
+    S.openSelect = null;
+    paintSettings();
+  };
+  input.addEventListener("click", (e) => e.stopPropagation());
+  input.addEventListener("keydown", (e) => {
+    e.stopPropagation();
+    if (e.code === "Enter") apply();
+  });
+  return el(
+    "div",
+    { class: "pip-custom-speed" },
+    input,
+    el(
+      "button",
+      {
+        type: "button",
+        onclick: (e) => {
+          e.stopPropagation();
+          apply();
+        },
+      },
+      "Apply"
+    )
+  );
+}
+
+function paintSettings() {
+  const body = $("pip-settings-body");
+  body.replaceChildren();
+
   body.append(
-    field(
+    selectField(
       "Speed",
-      SPEEDS.map((sp) =>
-        chip(sp === 1 ? "1×" : `${sp}×`, S.speed === sp, () => {
-          S.speed = sp;
-          video.playbackRate = sp;
-          savePrefs({ speed: sp });
-          renderPanel();
-          report();
-        })
-      )
+      "speed",
+      SPEEDS.map((sp) => ({
+        label: fmtSpeed(sp),
+        active: S.speed === sp,
+        onclick: () => applySpeed(sp),
+      })),
+      customSpeedFooter(),
+      // A custom speed names itself even with no row active.
+      fmtSpeed(S.speed)
     )
   );
 
@@ -846,25 +1054,38 @@ function renderSettings(body) {
   );
   if (heights.length > 1) {
     body.append(
-      field("Quality", [
-        chip("Auto", !S.qualityHeight, () => {
-          S.qualityHeight = null;
-          if (S.hls) S.hls.currentLevel = -1;
-          applyQuality();
-          renderPanel();
-          report();
-        }),
-        ...heights.map((h) =>
-          chip(`${h}p`, S.qualityHeight === h, () => {
+      selectField("Quality", "quality", [
+        {
+          label: "Auto",
+          active: !S.qualityHeight,
+          onclick: () => {
+            S.qualityHeight = null;
+            if (S.hls) S.hls.currentLevel = -1;
+            applyQuality();
+            report();
+          },
+        },
+        ...heights.map((h) => ({
+          label: `${h}p`,
+          active: S.qualityHeight === h,
+          onclick: () => {
             S.qualityHeight = h;
             applyQuality();
-            renderPanel();
             report();
-          })
-        ),
+          },
+        })),
       ])
     );
   }
+
+  const op = applyPipOpacity();
+  const slider = el("input", { type: "range", min: "35", max: "100", step: "5", value: String(op), "aria-label": "PiP opacity" });
+  slider.addEventListener("click", (e) => e.stopPropagation());
+  slider.addEventListener("input", () => {
+    localStorage.setItem("anifam.pipOpacity", slider.value);
+    applyPipOpacity();
+  });
+  body.append(field("Opacity", [slider]));
 
   const tracks = S.ctx?.tracks?.length ? S.ctx.tracks : [S.ctx?.track || "sub"];
   if (tracks.length > 1 && !S.ctx?.offline) {
@@ -878,6 +1099,7 @@ function renderSettings(body) {
             const playing = !video.paused;
             S.serverIndex = 0;
             await loadEpisode({ ...S.ctx, track: t, offline: undefined }, { time, playing });
+            if (S.settingsOpen) paintSettings();
           })
         )
       )
@@ -895,7 +1117,7 @@ function renderSettings(body) {
             S.resumeTime = video.currentTime;
             S.wantPlaying = !video.paused;
             await loadSource(S.sources[i], ++S.gen);
-            renderPanel();
+            if (S.settingsOpen) paintSettings();
             report();
           })
         )
@@ -908,7 +1130,7 @@ function renderSettings(body) {
     field("Subtitles", [
       chip("Off", !subsOn, () => {
         selectSubtitle(-1);
-        renderPanel();
+        paintSettings();
       }),
       chip(
         "On",
@@ -916,7 +1138,7 @@ function renderSettings(body) {
         () => {
           const onIndex = S.subTracks.findIndex((t) => t.label === S.subOnLabel);
           selectSubtitle(onIndex >= 0 ? onIndex : 0);
-          renderPanel();
+          paintSettings();
         },
         !S.subTracks.length
       ),
@@ -934,7 +1156,7 @@ function renderSettings(body) {
           S.subTracks.map((t, i) =>
             chip(t.label || `Track ${i + 1}`, S.subIndex === i, () => {
               selectSubtitle(i);
-              renderPanel();
+              paintSettings();
             })
           )
         )
@@ -1069,7 +1291,11 @@ function onCastButton() {
 
 function paintPlay() {
   const paused = S.castActive ? S.castPaused : video.paused;
-  $("pip-play").innerHTML = icon(paused ? "play" : "pause", 18);
+  const btn = $("pip-play");
+  btn.innerHTML = icon(paused ? "play" : "pause", 18);
+  // No "(Space)": Space is swallowed in PiP, the button is the pause.
+  btn.title = paused ? "Play" : "Pause";
+  btn.setAttribute("aria-label", paused ? "Play" : "Pause");
 }
 
 function paintMute() {
@@ -1108,18 +1334,52 @@ async function togglePlay() {
   else video.pause();
 }
 
-/* Idle chrome, like the main player: playing + no panel + no countdown
- * + no error hides the bars; any pointer move wakes them. */
+/* Idle chrome, like the main player: playing + no panel/sheet + no
+ * countdown + no error hides the bars; any pointer move wakes them. */
 let idleTimer = null;
+function chromeHeld() {
+  return (
+    video.paused ||
+    !!S.panel ||
+    S.settingsOpen ||
+    !!S.countdown ||
+    !$("pip-error").hidden
+  );
+}
 function wake(keep = false) {
-  stage.classList.remove("idle");
+  stage.classList.remove("idle", "chrome-hidden");
   clearTimeout(idleTimer);
   if (keep) return;
   idleTimer = setTimeout(() => {
-    if (!video.paused && !S.panel && !S.countdown && $("pip-error").hidden) {
-      stage.classList.add("idle");
-    }
+    if (!chromeHeld()) stage.classList.add("idle");
   }, 2600);
+}
+
+/* YouTube PiP click rule: a clean click NEVER pauses — it toggles the
+ * chrome (visible hides, hidden shows). The 200ms wait lets a
+ * double-click expand back to AniFam without a chrome flicker, and a
+ * drag (>5px) is not a click at all. Pause is the button only. */
+let clickTimer = null;
+let downAt = null;
+function onVideoClick(e) {
+  if (downAt && Math.hypot(e.clientX - downAt.x, e.clientY - downAt.y) > 5) return;
+  if (S.settingsOpen) return; // outside click closes the sheet instead
+  if (clickTimer) {
+    // Second click inside the window: the dblclick handler expands.
+    clearTimeout(clickTimer);
+    clickTimer = null;
+    return;
+  }
+  clickTimer = setTimeout(() => {
+    clickTimer = null;
+    const hidden =
+      stage.classList.contains("idle") || stage.classList.contains("chrome-hidden");
+    if (hidden) wake();
+    else if (!chromeHeld()) {
+      clearTimeout(idleTimer);
+      stage.classList.add("chrome-hidden");
+    }
+  }, 200);
 }
 
 function wire() {
@@ -1132,6 +1392,8 @@ function wire() {
   $("pip-prev").innerHTML = icon("prev", 18);
   $("pip-next").innerHTML = icon("next", 18);
   $("pip-panel-close").innerHTML = icon("close", 15);
+  $("pip-settings-close").innerHTML = icon("close", 15);
+  video.preservesPitch = true;
   paintPlay();
   paintMute();
   paintSubStyle();
@@ -1139,12 +1401,33 @@ function wire() {
   const saved = prefs();
   if (typeof saved.volume === "number") video.volume = saved.volume;
   video.muted = !!saved.muted;
+  video.defaultPlaybackRate = S.speed;
   video.playbackRate = S.speed;
   paintMute();
 
+  applyPipOpacity();
   $("pip-cc").onclick = () => toggleSubtitles();
   $("pip-cast").onclick = () => onCastButton();
-  $("pip-settings").onclick = () => setPanel("settings");
+  $("pip-settings").onclick = (e) => {
+    e.stopPropagation();
+    toggleSettings();
+  };
+  $("pip-settings-close").onclick = (e) => {
+    e.stopPropagation();
+    closeSettings();
+    wake();
+  };
+  // Backstop: no click inside the sheet ever reaches the closer.
+  $("pip-settings-sheet").addEventListener("click", (e) => e.stopPropagation());
+  document.addEventListener("click", (e) => {
+    if (!S.settingsOpen) return;
+    // A paintSettings re-render detaches the clicked node before this
+    // handler runs; a detached target is a sheet click, not outside.
+    if (!e.target?.isConnected) return;
+    if (e.target.closest?.("#pip-settings-sheet, #pip-settings")) return;
+    closeSettings();
+    wake();
+  });
   $("pip-upnext").onclick = () => setPanel("upnext");
   $("pip-expand").onclick = () => returnToMain(true);
   $("pip-close").onclick = () => returnToMain(false);
@@ -1166,8 +1449,15 @@ function wire() {
     if (ep) playEpisode(ep);
   };
 
-  video.addEventListener("click", () => togglePlay());
-  video.addEventListener("dblclick", () => returnToMain(true));
+  video.addEventListener("pointerdown", (e) => {
+    downAt = { x: e.clientX, y: e.clientY };
+  });
+  video.addEventListener("click", onVideoClick);
+  video.addEventListener("dblclick", () => {
+    clearTimeout(clickTimer);
+    clickTimer = null;
+    returnToMain(true);
+  });
   video.addEventListener("play", () => {
     dismissCountdown();
     paintPlay();
@@ -1180,8 +1470,10 @@ function wire() {
     saveProgressNow(true);
     report();
   });
-  video.addEventListener("playing", hideLoading);
-  video.addEventListener("canplay", hideLoading);
+  video.addEventListener("playing", markReady);
+  video.addEventListener("canplay", markReady);
+  // A paused handoff may never reach canplay; first frame data counts.
+  video.addEventListener("loadeddata", markReady);
   video.addEventListener("waiting", () => {
     // Only a real stall earns the spinner; a seek decode does not.
     setTimeout(() => {
@@ -1252,13 +1544,14 @@ function wire() {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     const tag = e.target?.tagName;
     if (tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable) return;
+    // Typing (custom speed) is not a shortcut; Esc still closes.
+    if (tag === "INPUT" && e.target.type !== "range" && e.code !== "Escape") return;
     switch (e.code) {
       case "Space":
-      case "KeyK":
-        if (tag === "INPUT" && e.target.type !== "range") return;
+        // Swallowed: pause is the button only, and Space must not
+        // activate a focused button or scroll either. No KeyK toggle.
         e.preventDefault();
-        togglePlay();
-        break;
+        return;
       case "ArrowRight":
         if (video.duration) video.currentTime = Math.min(video.duration, video.currentTime + 10);
         break;
@@ -1291,7 +1584,8 @@ function wire() {
         step(-1);
         break;
       case "Escape":
-        if (S.panel) setPanel(S.panel);
+        if (S.settingsOpen) closeSettings();
+        else if (S.panel) setPanel(S.panel);
         else if (S.countdown) dismissCountdown();
         else returnToMain(true);
         break;
@@ -1308,6 +1602,13 @@ function wire() {
 /* -------------------------------- boot --------------------------------- */
 
 function applyHandoff(state) {
+  // The window is hidden and reused across PiP sessions: a returning
+  // flag left set by the last return would guard report()/close and
+  // make the second open dead. Every new handoff starts clean.
+  S.returning = false;
+  S.ready = false;
+  closeSettings();
+  if (S.panel) setPanel(S.panel);
   if (!state?.ctx) {
     showError("Nothing is playing. Open an episode in AniFam, then pop it out to PiP.");
     $("pip-retry").hidden = true;
@@ -1316,14 +1617,20 @@ function applyHandoff(state) {
   $("pip-retry").hidden = false;
   S.serverIndex = state.serverIndex || 0;
   S.qualityHeight = state.qualityHeight || null;
+  S.startHeight = state.startHeight || state.qualityHeight || null;
   S.subOnLabel = state.subOnLabel || state.subLabel || null;
   S.wantSubsOff = state.subLabel == null && !!state.subOnLabel;
   if (typeof state.volume === "number") video.volume = state.volume;
   video.muted = !!state.muted;
   if (state.speed) {
     S.speed = state.speed;
+    video.preservesPitch = true;
+    video.defaultPlaybackRate = state.speed;
     video.playbackRate = state.speed;
   }
+  S.castActive = null;
+  S.castPaused = false;
+  paintCast();
   paintMute();
   loadEpisode(state.ctx, { time: state.time || 0, playing: state.playing !== false });
 }

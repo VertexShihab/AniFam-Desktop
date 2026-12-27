@@ -1201,6 +1201,8 @@ struct PipState {
     handoff: Mutex<Option<serde_json::Value>>,
     last: Mutex<Option<serde_json::Value>>,
     clean_close: AtomicBool,
+    /// Prewarmed PiP window exists hidden; visible is the truth.
+    visible: AtomicBool,
 }
 
 const PIP_LABEL: &str = "pip";
@@ -1247,6 +1249,7 @@ async fn pip_open(
         // Already floating: hand it the new episode and bring it forward
         // instead of stacking a second PiP window.
         let _ = app.emit("pip:handoff", payload);
+        state.visible.store(true, Ordering::SeqCst);
         let _ = win.show();
         let _ = win.set_focus();
         return Ok(());
@@ -1270,7 +1273,8 @@ async fn pip_open(
     // bring it back from. Move + resize stay; expand/close return it.
     .maximizable(false)
     .minimizable(false)
-    .focused(true)
+    .focused(false)
+    .transparent(true)
     // Same UA as the main window (tauri.conf.json): the builder-created
     // window does not inherit the config window's userAgent.
     .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
@@ -1293,6 +1297,24 @@ async fn pip_open(
     }
 
     builder.build().map_err(|e| e.to_string())?;
+    state.visible.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+/// Prewarm hidden PiP window (YouTube port): first click reuses it.
+#[tauri::command]
+async fn pip_prewarm(app: AppHandle, state: State<'_, PipState>) -> Result<(), String> {
+    if app.get_webview_window(PIP_LABEL).is_some() { return Ok(()); }
+    state.clean_close.store(true, Ordering::SeqCst);
+    tauri::WebviewWindowBuilder::new(&app, PIP_LABEL, tauri::WebviewUrl::App("pip.html".into()))
+        .title("AniFam — Picture in picture")
+        .inner_size(PIP_WIDTH, PIP_HEIGHT)
+        .min_inner_size(320.0, 180.0)
+        .decorations(false).always_on_top(true).skip_taskbar(true).resizable(true)
+        .maximizable(false).minimizable(false).focused(false).visible(false)
+        .transparent(true)
+        .user_agent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+        .build().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -1335,8 +1357,9 @@ fn pip_return(
         "pip:return",
         serde_json::json!({ "state": last, "focus": focus }),
     );
+    state.visible.store(false, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window(PIP_LABEL) {
-        let _ = win.close();
+        let _ = win.hide();
     }
     if focus {
         show_main_window(&app);
@@ -1349,7 +1372,7 @@ fn pip_return(
 /// is returned directly so the main player never waits on a dead window.
 #[tauri::command]
 fn pip_request_return(app: AppHandle, state: State<'_, PipState>) {
-    if app.get_webview_window(PIP_LABEL).is_some() {
+    if state.visible.load(Ordering::SeqCst) && app.get_webview_window(PIP_LABEL).is_some() {
         let _ = app.emit("pip:return-request", true);
     } else {
         state.clean_close.store(true, Ordering::SeqCst);
@@ -1374,8 +1397,9 @@ fn pip_close(window: Window, app: AppHandle, state: State<'_, PipState>) {
         let last = state.last.lock().unwrap().clone();
         let _ = app.emit("pip:closed", serde_json::json!({ "state": last }));
     }
+    state.visible.store(false, Ordering::SeqCst);
     if let Some(win) = app.get_webview_window(PIP_LABEL) {
-        let _ = win.close();
+        let _ = win.hide();
     }
 }
 
@@ -2046,6 +2070,7 @@ fn main() {
             social_cancel,
             open_external,
             pip_open,
+            pip_prewarm,
             pip_get_handoff,
             pip_report,
             pip_return,
