@@ -1,12 +1,11 @@
-# AniFam — Windows & Linux (Tauri v2 / Rust)
+# AniFam — Windows (Tauri v2 / Rust)
 
-AniFam for PC — the Windows and Linux version of the AniFam Android app
-for watching anime. Same Liquid Glass design, player, downloads, Sub/Dub,
-community and watchparty — rebuilt with Rust + Tauri, so the Windows
-installer is only about 4 MB.
+AniFam for PC — the Windows version of the AniFam Android app for watching
+anime. Same Liquid Glass design, player, downloads, Sub/Dub, community and
+watchparty — rebuilt with Rust + Tauri, so the Windows installer stays small.
 
 **[Download the latest release](https://github.com/VertexShihab/AniFam-Desktop/releases/latest)**
-— Windows setup (.exe) / MSI, Linux .deb / AppImage.
+— Windows setup (.exe) or MSI.
 
 ## Screenshots
 
@@ -14,13 +13,17 @@ installer is only about 4 MB.
 | --- | --- |
 | ![Home — dark theme](docs/screenshots/home-dark.jpg) | ![Home — light theme](docs/screenshots/home-light.jpg) |
 
-| Details (dark) | Player |
+| Details (light) | Player |
 | --- | --- |
-| ![Anime details — dark theme](docs/screenshots/details-dark.jpg) | ![Player with playback settings](docs/screenshots/player.jpg) |
+| ![Anime details — light theme](docs/screenshots/details-light.png) | ![Player with playback settings](docs/screenshots/player.jpg) |
 
-| Settings (light) | Community (light) |
+| Settings (dark) | Settings (light) |
 | --- | --- |
-| ![Settings — light theme](docs/screenshots/settings-light.png) | ![Community — light theme](docs/screenshots/community-light.png) |
+| ![Settings — dark theme](docs/screenshots/settings-dark.png) | ![Settings — light theme](docs/screenshots/settings-light.png) |
+
+| Details (dark) | Community (light) |
+| --- | --- |
+| ![Anime details — dark theme](docs/screenshots/details-dark.jpg) | ![Community — light theme](docs/screenshots/community-light.png) |
 
 ## Credits
 
@@ -35,7 +38,7 @@ cargo tauri build
 ```
 
 Windows installers are built by GitHub Actions (`.github/workflows/build.yml`)
-on `v*` tags; Linux .deb / AppImage are built locally.
+on `v*` tags and published directly to the GitHub Release.
 
 Before any release, run `bash scripts/verify-version.sh [vX.Y.Z]` — it fails
 unless `src-tauri/Cargo.toml`, `src-tauri/tauri.conf.json` and `Cargo.lock`
