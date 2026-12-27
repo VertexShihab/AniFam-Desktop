@@ -13,17 +13,17 @@ watchparty — rebuilt with Rust + Tauri, so the Windows installer stays small.
 | --- | --- |
 | ![Home — dark theme](docs/screenshots/home-dark.jpg) | ![Home — light theme](docs/screenshots/home-light.jpg) |
 
-| Details (light) | Player |
+| Details (dark) | Details (light) |
 | --- | --- |
-| ![Anime details — light theme](docs/screenshots/details-light.png) | ![Player with playback settings](docs/screenshots/player.jpg) |
+| ![Anime details — dark theme](docs/screenshots/details-dark.jpg) | ![Anime details — light theme](docs/screenshots/details-light.jpg) |
 
-| Settings (dark) | Settings (light) |
+| Watch page | Player settings |
 | --- | --- |
-| ![Settings — dark theme](docs/screenshots/settings-dark.png) | ![Settings — light theme](docs/screenshots/settings-light.png) |
+| ![Watch page with episodes and recommendations](docs/screenshots/watch-dark.jpg) | ![Fullscreen player with playback and subtitle settings](docs/screenshots/player-settings.jpg) |
 
-| Details (dark) | Community (light) |
+| History & watch stats (dark) | History & watch stats (light) |
 | --- | --- |
-| ![Anime details — dark theme](docs/screenshots/details-dark.jpg) | ![Community — light theme](docs/screenshots/community-light.png) |
+| ![History and watch stats — dark theme](docs/screenshots/history-dark.jpg) | ![History and watch stats — light theme](docs/screenshots/history-light.jpg) |
 
 ## Credits
 
